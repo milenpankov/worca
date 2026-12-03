@@ -114,6 +114,22 @@ Pull requests (add each number when it opens):
 
 The engine is stored in the scan pick, so automatic re-scans reuse it. A non-Claude engine falls back to its own Workspace scan setting, then the Everyday tasks role, then Worca's default, and asks when none exists.
 
+## Ticket attachments reach the run
+
+**A run started from an issue now has the issue's files.**
+
+A run started from a Jira issue gets the issue's attachments in its files before the first agent starts: every type, up to 20 files, 25 MB each and 100 MB in all. A file over a limit, or one that cannot be downloaded, is skipped and named in the run log and in an "Attachments not copied: …" note at the end of the task.
+
+For plugin authors: list `getTask`'s `attachments` and answer `capabilities().attachments: true`; there is no plugin API bump, and jira-source 0.3.0 does both.
+
+Chips: Jira attachments · every type · 20 files · 25 MB each · 100 MB in all · skipped files named
+
+Read it: [Plugins](../plugins.md)
+
+Pull requests (add each number when it opens):
+
+- A task source's attachments reach the run
+
 ## Sign in saves your GHE.com host first
 
 **Sign in on the GitHub Copilot row now saves an Account and GHE.com host you have not saved yet, so a GHE.com tenant signs in on `<tenant>.ghe.com`, not github.com.**
