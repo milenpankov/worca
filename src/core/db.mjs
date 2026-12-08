@@ -66,7 +66,7 @@ const OPEN_BACKOFF_MS = 15;
 /** Latest schema version. Bump + append a new migration step when the DDL grows.
  *  Exported so migration tests assert "reached the module's current version"
  *  instead of hardcoding the number — a schema bump then touches no test file. */
-export const SCHEMA_VERSION = 113;
+export const SCHEMA_VERSION = 114;
 
 /** store_meta row holding the install's default guardrail set id (JSON string). */
 export const GUARDRAILS_DEFAULT_META_KEY = 'guardrails:default';
@@ -925,7 +925,8 @@ const INCREMENTAL_COLUMNS = {
                             archived_at: 'TEXT',     // v75 (#948 s2): when the chat was archived; NULL = not archived
                             pinned_at: 'TEXT',       // v75 (#948 s2): when the chat was pinned; NULL = not pinned
                             group_id: 'TEXT',        // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
-                            active_design_id: 'TEXT' },  // v110: the chat's active design (designs.id); NULL = its newest design
+                            active_design_id: 'TEXT',  // v110: the chat's active design (designs.id); NULL = its newest design
+                            verbosity: 'TEXT' },     // v114 (#1230): the chat's reply-style override; NULL = follow settings
   shape_features:         { ship_mode: 'TEXT',        // v58 (D24): 'stacked' | 'one'; NULL = not shipped
                             ship_pr_url: 'TEXT',      // v58: the one PR (mode 'one'); NULL otherwise
                             shipped_at: 'TEXT',       // v58: when Ship as ran
@@ -3080,6 +3081,10 @@ export function migrate(db) {
     // v112 (one home for Shaper picks): every Shaper id's node rows move into wf_shape; the card and PATCH /api/config write there
     if (current < 112 && hasSqliteObject(db, 'table', 'config_workflow_nodes')) migrateShaperPicksHome(db);
     // v113 (team metrics name a signed-in person by a key): pipelines.started_by_source — INCREMENTAL_COLUMNS
+    // v114 Chat reply style (#1230): ask_threads.verbosity — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps.
+    // First written as v97, then v102, then v113, before dev took 97–113. A DB this branch stamped 102 has the column
+    // but skips dev's v102 rung: the hoisted repair creates workflow_revisions (INCREMENTAL_TABLES) and adds
+    // workflows.live_version_no, and dev's v103–v112 rungs run. One it stamped 113 gets dev's v113 column the same way.
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {

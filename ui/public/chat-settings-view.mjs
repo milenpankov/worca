@@ -9,6 +9,7 @@
 
 import { makeSwitch } from './switch.mjs';
 import { chip, flagOn as liveFlagOn, onFlagChange as liveOnFlagChange } from './flags.mjs';
+import { VERBOSITY_LEVELS, VERBOSITY_LABELS, isVerbosity } from '../../src/shared/chat-verbosity.mjs';
 import { icon } from './icons.mjs';
 import { leadLabel } from './answerer.mjs';
 import { ROLE_ICONS, NO_ROLE_ICON } from './chat/role-picker.mjs';
@@ -178,6 +179,38 @@ export function renderSummariesToggle({ prefs } = {}, { doc = globalThis.documen
 export function collectSummariesToggle(root) {
   const cb = root && typeof root.querySelector === 'function' ? root.querySelector('input.ask-summaries') : null;
   return { summariseCommands: cb ? cb.checked : true };
+}
+
+/** Settings › Chat "Reply style" (#1230): the user's own Chat reply style, rendered into `host`. Paints the stored value,
+ *  else Default (nothing stored: a team default or Normal applies), and records what it painted in data-initial:
+ *  collectVerbositySelect posts only a change, so a Save of the card never pins a value the user did not pick. */
+export function renderVerbositySelect({ prefs } = {}, host) {
+  if (!host) return;
+  const doc = host.ownerDocument;
+  const painted = isVerbosity(prefs?.verbosity) ? prefs.verbosity : '';
+  const label = h(doc, 'label', 'drow-label', 'Reply style');
+  label.setAttribute('for', 'chatVerbosity');
+  const sel = h(doc, 'select', 'select');
+  sel.id = 'chatVerbosity';
+  sel.dataset.setting = 'chat.verbosity';
+  for (const v of ['', ...VERBOSITY_LEVELS]) {
+    const o = h(doc, 'option', null, v ? VERBOSITY_LABELS[v] : 'Default (follows team / Normal)');
+    o.value = v;
+    sel.appendChild(o);
+  }
+  sel.value = painted;
+  sel.dataset.initial = painted;
+  const ctl = h(doc, 'div', 'drow-control');
+  ctl.appendChild(sel);
+  const hint = h(doc, 'small', 'hint drow-help', "A chat's own pick and a project override win. With Default, a project's team policy may set the style, else Normal.");
+  host.replaceChildren(label, ctl, hint);
+}
+
+/** collectVerbositySelect(host) -> {verbosity} only when the select moved from what it painted, else {}. Default posts
+ *  null, which clears the stored value. */
+export function collectVerbositySelect(host) {
+  const sel = host && typeof host.querySelector === 'function' ? host.querySelector('select#chatVerbosity') : null;
+  return sel && sel.value !== sel.dataset.initial ? { verbosity: sel.value || null } : {};
 }
 
 /** Ask Worca → Web access (docs/guardrails.md "Web access"): off by default; the allowlist is enforced by worca's server. */
