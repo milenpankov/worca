@@ -21,7 +21,7 @@ export const WORK_GUIDES = {
         'A run card offers Start run to begin now, or Schedule… to begin later.',
       ] },
       { id: 'home', title: 'The Chat home', paras: [
-        'Most quick-action tiles only set up the composer, and you still press send. Add project opens the Add project dialog, and Track a run and Explain a diff ask you to pick a run first.',
+        'The tabs under the composer (Build, Review, Design, Automate) hold cards. A card only sets up the composer, and you still press send. More actions opens Add project and the Readiness check, and Track a run and Explain a diff ask you to pick a run first.',
         'Pin the chats you return to, and archive the ones you are done with.',
       ] },
     ],
@@ -35,8 +35,8 @@ export const WORK_GUIDES = {
     title: 'How Design works',
     tour: null,
     steps: [
-      { id: 'library', title: 'The Library', paras: [
-        'Design opens a Library of everything you have made, with a composer on top that asks “What should we design?”.',
+      { id: 'library', title: 'Your designs', paras: [
+        'Design opens on “What should we design?” with your newest designs under it. Show all designs lists every one, and Search designs finds one by name or kind.',
         'Describe what you want, attach a logo or notes, and send.',
       ] },
       { id: 'kinds', title: 'Pick a kind', paras: [
@@ -52,7 +52,9 @@ export const WORK_GUIDES = {
       ] },
     ],
     controls: [
-      { label: 'What should we design?', file: 'ui/public/design/library.mjs' },
+      { label: 'What should we design?', file: 'ui/public/design/studio.mjs' },
+      { label: 'Show all designs', file: 'ui/public/design/designs-grid.mjs' },
+      { label: 'Search designs', file: 'ui/public/design/designs-grid.mjs' },
       { label: 'Rename', file: 'ui/public/design/library.mjs' },
       { label: 'Delete', file: 'ui/public/design/library.mjs' },
     ],
@@ -71,7 +73,7 @@ export const WORK_GUIDES = {
       ], art: {
         kind: 'sample',
         caption: 'Made-up examples, not yours.',
-        items: ['Add a dark mode — Needs you', 'Fix the checkout total — Running', 'Rename the Web shop footer — Recent'],
+        items: ['Add a dark mode: Needs you', 'Fix the checkout total: Running', 'Rename the Web shop footer: Recent'],
       } },
       { id: 'page', title: 'A run’s page', paras: [
         'Open a run for its status line, what it has cost, the changes it made and the workflow graph with each agent’s step.',
@@ -147,7 +149,7 @@ export const WORK_GUIDES = {
         'Pick a date range, then switch between Overview, By person and Cost.',
       ] },
       { id: 'filters', title: 'Filters', paras: [
-        'Filter by cost tag or by person to narrow the numbers.',
+        'Filter by a tag or by person to narrow the numbers.',
         'Runs without that tag, or from someone else, are left out of the totals you see.',
       ] },
       { id: 'export', title: 'Take it with you', paras: [

@@ -51,7 +51,7 @@ test('the full body keeps the narrative + table and embeds the whole payload', (
   assert.match(body, /I expected it under ten minutes/, 'the free text still rides the body');
   assert.match(body, /\| Metric \| Value \|/, 'the compact metrics table survives');
   assert.match(body, /<details>/, 'the JSON is collapsed, not dumped inline');
-  assert.match(body, /<summary>Full JSON report \(schema v1 — 1 step, 1 sub-agent\)<\/summary>/,
+  assert.match(body, /<summary>Full JSON report \(schema v1, 1 step, 1 sub-agent\)<\/summary>/,
     'the summary says what is inside without opening it');
   assert.doesNotMatch(body, /paste the copied JSON/i,
     'nobody is asked to paste anything — that is the whole point');
@@ -99,12 +99,12 @@ test('payload size: a big-but-legal payload ships minified, a too-big one degrad
 });
 
 test('repoSlugFromBugsUrl reduces package.json bugs.url to OWNER/REPO', () => {
-  assert.equal(repoSlugFromBugsUrl('https://github.com/SinishaDjukic/worca-cc/issues'),
-    'SinishaDjukic/worca-cc');
-  assert.equal(repoSlugFromBugsUrl('https://github.com/SinishaDjukic/worca-cc/issues/'),
-    'SinishaDjukic/worca-cc', 'a trailing slash is not part of the repo name');
-  assert.equal(repoSlugFromBugsUrl('https://github.com/SinishaDjukic/worca-cc'),
-    'SinishaDjukic/worca-cc', 'bugs.url may point at the repo itself');
+  assert.equal(repoSlugFromBugsUrl('https://github.com/worca-org/worca/issues'),
+    'worca-org/worca');
+  assert.equal(repoSlugFromBugsUrl('https://github.com/worca-org/worca/issues/'),
+    'worca-org/worca', 'a trailing slash is not part of the repo name');
+  assert.equal(repoSlugFromBugsUrl('https://github.com/worca-org/worca'),
+    'worca-org/worca', 'bugs.url may point at the repo itself');
   assert.equal(repoSlugFromBugsUrl('https://gitlab.com/acme/thing/issues'), '',
     'only github.com is addressable by `gh issue create`');
   assert.equal(repoSlugFromBugsUrl(''), '');

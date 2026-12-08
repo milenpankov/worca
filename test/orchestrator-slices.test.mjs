@@ -3,10 +3,16 @@
 // withdrawn paths, the audit wording, and Approve each slice's plan (L1, L2, L5, L7, F25, F32, F37).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, readFile } from 'node:fs/promises';
+
+// Shaper small runs are on by default; the tests that do not switch them on test the earlier path, so the file locks the flag off.
+{
+  const was = process.env.WORCA_FLAGS;
+  process.env.WORCA_FLAGS = '-shaperSmallRuns';
+  after(() => { if (was === undefined) delete process.env.WORCA_FLAGS; else process.env.WORCA_FLAGS = was; });
+}
+import { rm, writeFile, readFile } from 'node:fs/promises';
 import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { gitDir } from './helpers/git-dir.mjs';
@@ -18,13 +24,14 @@ import { createSliceFeature } from '../src/core/shape/features.mjs';
 import { MOCK_OUTLINE } from '../src/core/engines/mock.mjs';
 import { getTicket } from '../src/core/scheduler.mjs';
 import { readNightDecisions } from '../src/core/night/store.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 
 let sandboxHome;
 const prevEnv = {};
 before(async () => {
-  sandboxHome = await mkdtemp(join(tmpdir(), 'worca-slices-home-'));
+  sandboxHome = tmpDir('worca-slices-home-');
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_TEST_ALLOW_HOME_FALLBACK']) prevEnv[k] = process.env[k];
   process.env.HOME = sandboxHome;
   process.env.USERPROFILE = sandboxHome;
@@ -48,7 +55,7 @@ const isOutline = (q) => q.kind === 'plan' && q.plan?.outline;
 
 /** Start a mock run in slicing mode. Outline asks go to `onOutline(q, orch)`, other plan asks to `onPlan`. */
 function start(opts = {}, onOutline = () => {}, onPlan = (q, orch) => orch.answer(q.id, { decision: 'approve' })) {
-  const { afterSpawn, beforeSpawn, ...rest } = opts;
+  const { afterSpawn, beforeSpawn, position, ...rest } = opts;
   opts = rest;
   const dir = opts.projectDir || gitDir('slices');
   const orch = createOrchestrator({ projectDir: dir, workflowId: 'wf_shape', prompt: PROMPT, claude: { mock: true }, shape: SHAPE, ...opts });
@@ -61,7 +68,8 @@ function start(opts = {}, onOutline = () => {}, onPlan = (q, orch) => orch.answe
     spawns.push({ key: nc.key, slicing: Boolean(ctx.shapeSlicing), note: ctx.shapeOutlineNote?.decision || null,
       feedback: ctx.shapeOutlineNote?.feedback || null, resume: Boolean(ctx.resumeSessionId), scope: Boolean(ctx.shapeSliceScope),
       // the outline file as the spawn starts: its sha, or null when it is missing
-      outlineSha: ctx.shapeSlicing ? shaOf(ctx.shapeSlicing.file) : undefined });
+      outlineSha: ctx.shapeSlicing ? shaOf(ctx.shapeSlicing.file) : undefined,
+      slicingKeys: ctx.shapeSlicing ? Object.keys(ctx.shapeSlicing) : undefined });
     if (beforeSpawn) await beforeSpawn(nc, ctx, spawns.length, orch);
     const r = await real(nc, ctx);
     if (afterSpawn) await afterSpawn(nc, ctx, spawns.length);
@@ -69,6 +77,8 @@ function start(opts = {}, onOutline = () => {}, onPlan = (q, orch) => orch.answe
   };
   orch.on('exec', (e) => execs.push(e));
   orch.on('question', (q) => {
+    // Shaper small runs B2: a marked run's Start step takes Worca's Care pick.
+    if (q.kind === 'care') { setImmediate(() => orch.answer(q.id, { care: { position: position || q.care.pick.position } })); return; }
     if (isOutline(q)) { outlines.push(q); setImmediate(() => onOutline(q, orch)); return; }
     if (q.kind === 'plan') { plans.push(q); setImmediate(() => onPlan(q, orch)); return; }
     if (q.kind === 'clarify' || q.kind === 'questions') setImmediate(() => orch.answer(q.id, { answers: [] }));
@@ -572,6 +582,24 @@ test('D19: slice 2 asks no Clarify question and its Planner gets slice 1\'s answ
   assert.ok(audit(h.orch).some((x) => x.includes("skipped, this slice uses the feature's answers")));
 });
 
+// Finding 7 (PR 1788): Re-plan the rest carries the replaced feature's Clarify answers; its log line names a run.
+test("Re-plan the rest asks no Clarify question again and its log says this run, not this slice, uses the feature's answers", async () => {
+  const pid = `p-replan-clarify-${Date.now()}`;
+  seedPipelineRow({ id: pid });
+  await writeClarify(pid, { questions: { questions: [{ id: 'q1', question: 'Where?', options: ['A', 'B'] }] },
+    answers: { answers: [{ id: 'q1', question: 'Where?', choice: 'B' }], answeredBy: 'local' } });
+  const f = createSliceFeature({ pipelineId: pid, projectDir: gitDir('slices-replan-clarify'), title: 'T', outline: MOCK_OUTLINE,
+    perspectives: SHAPE.perspectives, workflowId: 'wf_shape', approveEach: false });
+  const asked = [];
+  const h = start({ prompt: 'demo', shape: { ...SHAPE, slices: 'off', replaces: f.id } });
+  h.orch.on('question', (q) => asked.push(q.kind));
+  const res = await h.done;
+  assert.equal(res.status, 'done', res.error);
+  assert.ok(!asked.includes('clarify'), `asked: ${asked}`);
+  assert.ok(audit(h.orch).some((x) => x.includes("skipped, this run uses the feature's answers")), audit(h.orch).join('\n'));
+  assert.ok(!audit(h.orch).some((x) => x.includes('this slice uses')));
+});
+
 test('crash orphan: an outline offered again while its feature exists retires it on Don\'t slice', async () => {
   const dir = gitDir('slices-orphan');
   const h = start({ projectDir: dir });
@@ -618,4 +646,81 @@ test('outline approval saves the run\'s pr_auto on the feature; a run with none 
   assert.equal((await plain.done).status, 'done');
   const [g] = featuresOf(plain.orch.getState().id);
   assert.deepEqual([g.pr_open, g.pr_slices, g.pr_source], [null, null, null]);
+});
+
+// A3 The split rules: the flag picks the rule set the outline ask is checked with (ctx.shapeSlicing carries it).
+const NINE = { why: '', slices: Array.from({ length: 9 }, (_, i) => ({ id: `s${i + 1}`, title: `Step ${i + 1} for people`,
+  goal: `People can do step ${i + 1}`, inScope: ['x'], outOfScope: [], acceptance: [`GET /api/s${i + 1} returns 200`],
+  dependsOn: i ? [`s${i}`] : [], estimate: 'medium' })) };
+async function nineSliceAsk(flags) {
+  const prev = process.env.WORCA_FLAGS;
+  if (flags) process.env.WORCA_FLAGS = flags; else process.env.WORCA_FLAGS = '-shaperSmallRuns';
+  try {
+    let wrote = false;
+    const h = start({ afterSpawn: async (nc, ctx) => {
+      if (nc.key !== 'planner' || !ctx.shapeSlicing || wrote) return;
+      wrote = true;
+      await writeFile(ctx.shapeSlicing.file, JSON.stringify(NINE));
+    } }, (q, orch) => orch.answer(q.id, { decision: 'stop' }));
+    assert.equal((await h.done).status, 'stopped');
+    return { check: h.outlines[0].plan.check, keys: h.spawns.find((x) => x.slicing).slicingKeys };
+  } finally {
+    if (prev === undefined) delete process.env.WORCA_FLAGS; else process.env.WORCA_FLAGS = prev;
+  }
+}
+
+test('A3 flag on: a 9-slice outline\'s ask has a passing runs item and no count item; ctx.shapeSlicing adds smallRuns and care', async () => {
+  const { check, keys } = await nineSliceAsk('shaperSmallRuns');
+  const runs = check.items.find((i) => i.id === 'runs');
+  assert.equal(runs.pass, true);
+  assert.equal(check.items.some((i) => i.id === 'count'), false);
+  assert.equal(check.ok, true);
+  assert.deepEqual(keys, ['file', 'size', 'smallRuns', 'care']);
+});
+
+test('A3 flag off: the same outline fails count, and ctx.shapeSlicing keys are dev\'s', async () => {
+  const { check, keys } = await nineSliceAsk(null);
+  const count = check.items.find((i) => i.id === 'count');
+  assert.equal(count.pass, false);
+  assert.equal(count.detail, '9 slices: never more than 8');
+  assert.equal(check.items.some((i) => i.id === 'runs'), false);
+  assert.deepEqual(keys, ['file', 'size']);
+});
+
+
+// Small runs B4 (D3): the split rules follow the run's marker and Care, never the live flag.
+test('B4: ctx.shapeSlicing.care is the run\'s Care and the Planner prompt names its cap (3, 3, 2)', async () => {
+  const { _testing } = await import('../src/core/graph/executor.mjs');
+  const { runClaude } = await import('../src/core/claude-runner.mjs');
+  const prev = process.env.WORCA_FLAGS;
+  process.env.WORCA_FLAGS = 'shaperSmallRuns';
+  try {
+    for (const [position, cap] of [['lean', 3], ['balanced', 3], ['thorough', 2]]) {
+      const prompts = [];
+      _testing.runClaude = (o) => { prompts.push(o.prompt); return runClaude(o); };
+      let care = null;
+      const h = start({ position, beforeSpawn: (nc, ctx) => { if (ctx.shapeSlicing && care === null) care = ctx.shapeSlicing.care; } },
+        (q, orch) => orch.answer(q.id, { decision: 'stop' }));
+      assert.equal((await h.done).status, 'stopped');
+      assert.equal(care, position);
+      assert.ok(prompts.some((p) => p.includes(`each owns 1 to ${cap} agreed requirements`)), position);
+    }
+  } finally {
+    _testing.runClaude = null;
+    if (prev === undefined) delete process.env.WORCA_FLAGS; else process.env.WORCA_FLAGS = prev;
+  }
+});
+
+test('B4: a run started with the flag off keeps dev\'s rules when the flag turns on mid-run', async () => {
+  const prev = process.env.WORCA_FLAGS;
+  process.env.WORCA_FLAGS = '-shaperSmallRuns';
+  try {
+    const h = start({ beforeSpawn: (nc) => { if (nc.key === 'planner') process.env.WORCA_FLAGS = 'shaperSmallRuns'; } },
+      (q, orch) => orch.answer(q.id, { decision: 'stop' }));
+    assert.equal((await h.done).status, 'stopped');
+    assert.deepEqual(h.spawns.find((x) => x.slicing).slicingKeys, ['file', 'size']);
+    assert.equal(h.outlines[0].plan.check.items.some((i) => i.id === 'count'), true, 'dev\'s check');
+  } finally {
+    if (prev === undefined) delete process.env.WORCA_FLAGS; else process.env.WORCA_FLAGS = prev;
+  }
 });

@@ -24,6 +24,8 @@ import { maybeMigrateFromFs } from './migrate-fs-to-db.mjs';
 import { vcsAtUpgrade } from './project-kind.mjs';
 import { backfillHumanHours } from './human-backfill.mjs';
 import { SEED_TEMPLATES, NODE_ID_MAP, FB_WIRE_MAP } from './graph/seed-templates.mjs';
+import { WORKFLOW_REVISIONS_DDL, WORKFLOW_TESTS_DDL, WORKFLOW_TEST_PROJECTS_DDL, WORKFLOW_TEST_CRITERIA_DDL, WORKFLOW_TEST_TABLES,
+  WORKFLOW_TEST_CRITERIA_COLUMNS } from './workflow-tests/schema.mjs';
 import { AGENT_TUNABLES } from '../shared/graph/validate.mjs';
 import { pickTemplateExtras } from '../shared/graph/template.mjs';
 import { GRAPH_PRESENTATION_WORKFLOW, presentationGraphFingerprint, PRESENTATION_SHIPPED_FINGERPRINTS }
@@ -64,7 +66,7 @@ const OPEN_BACKOFF_MS = 15;
 /** Latest schema version. Bump + append a new migration step when the DDL grows.
  *  Exported so migration tests assert "reached the module's current version"
  *  instead of hardcoding the number — a schema bump then touches no test file. */
-export const SCHEMA_VERSION = 102;
+export const SCHEMA_VERSION = 113;
 
 /** store_meta row holding the install's default guardrail set id (JSON string). */
 export const GUARDRAILS_DEFAULT_META_KEY = 'guardrails:default';
@@ -882,16 +884,22 @@ const INCREMENTAL_COLUMNS = {
                             finished_at: 'TEXT',      // v100: when the run first reached done (set once, a rename never moves it); NULL = not done yet or before v100, readers use COALESCE(finished_at, updated_at)
                             credit_key: 'TEXT',       // v100: the run's level-credit key, written once credit is booked; NULL = none
                             rerun_of: 'TEXT',         // Rerun, no version of its own: the id of the run this one was copied from (set at insert, never changed); NULL = not a rerun
-                            extras_names: 'TEXT' },   // Rerun: JSON array of the basenames of the files attached at the start (archive wipes the artifacts rows); NULL = before this column (an archived run's attachments are then unknown); '[]' = none attached
+                            extras_names: 'TEXT',     // Rerun: JSON array of the basenames of the files attached at the start (archive wipes the artifacts rows); NULL = before this column (an archived run's attachments are then unknown); '[]' = none attached
+                            is_test: 'INTEGER' },     // v103 (workflow tests D21/D22): 1 = a test try, hidden from lists, Statistics, metrics; NULL = a normal run
   pipeline_steps:         { session_id: 'TEXT', skills: 'TEXT', graphify_count: 'INTEGER',
                             execution_id: 'TEXT', exec_kind: 'TEXT', agent_key: 'TEXT', ended_at: 'TEXT',
                             exec_trigger: 'TEXT', exec_result: 'TEXT', exec_meta: 'TEXT',
                             human_hours: 'REAL', human_signals: 'TEXT' },   // v33: per-execution human-hours credit + its signals JSON
   sub_agents:             { ui_phase: 'TEXT', skills: 'TEXT', subagent_type: 'TEXT', graphify_count: 'INTEGER',
                             run_model: 'TEXT' },   // v25: the model the child actually ran on
-  workflows:              { domain: 'TEXT', origin: 'TEXT', graph: 'TEXT', archived_at: 'TEXT' },
+  workflows:              { domain: 'TEXT', origin: 'TEXT', graph: 'TEXT', archived_at: 'TEXT',
+                            live_version_no: 'INTEGER' },   // v102: the named version new runs use (NULL = the row itself)
+  wf_test_tries:          { start_commit: 'TEXT', disk_bytes: 'INTEGER',   // v104 (workflow tests 3a): a project try's start and checkout size
+                            setup: 'TEXT', changes: 'TEXT' },              // v104: its setup run (JSON) and its change list (JSON)
+  ...WORKFLOW_TEST_CRITERIA_COLUMNS,   // v105 (workflow tests Part 4): wf_test_examples.criteria, .judge
   config_workflow_nodes:  { ask_questions: 'INTEGER', subagent_model: 'TEXT',   // v25: sub-agent model policy
-                            roles: 'TEXT' },   // v84: JSON { roleKey: { model?, effort? } }, a role-review node's per-role picks; NULL = none
+                            roles: 'TEXT',     // v84: JSON { roleKey: { model?, effort?, engine? } }, a role-review node's per-role picks; NULL = none
+                            engine: 'TEXT' },  // v108 (per-step harness): the harness the node's pick pins; NULL = none (the run's)
   ask_run_links:          { comment_ids: 'TEXT' },        // v22: JSON array of dc_ ids pending at launch
   artifacts:              { step_key: 'TEXT', node_id: 'TEXT', cycle: 'INTEGER', created_at: 'TEXT' }, // per-step attribution
   ask_attachments:        { kind: "TEXT NOT NULL DEFAULT 'text'",  // v27: text | image | binary (#398)
@@ -916,7 +924,8 @@ const INCREMENTAL_COLUMNS = {
                             archived_at: 'TEXT',     // v75 (#948 s2): when the chat was archived; NULL = not archived
                             pinned_at: 'TEXT',       // v75 (#948 s2): when the chat was pinned; NULL = not pinned
                             group_id: 'TEXT',        // v76 (#948 s3): the chat's topic group (ask_chat_groups.id); NULL = ungrouped
-                            verbosity: 'TEXT' },     // v102 (#1230): the chat's reply-style override; NULL = follow settings
+                            active_design_id: 'TEXT',  // v110: the chat's active design (designs.id); NULL = its newest design
+                            verbosity: 'TEXT' },     // v113 (#1230): the chat's reply-style override; NULL = follow settings
   shape_features:         { ship_mode: 'TEXT',        // v58 (D24): 'stacked' | 'one'; NULL = not shipped
                             ship_pr_url: 'TEXT',      // v58: the one PR (mode 'one'); NULL otherwise
                             shipped_at: 'TEXT',       // v58: when Ship as ran
@@ -929,10 +938,15 @@ const INCREMENTAL_COLUMNS = {
                             pr_open: 'TEXT',          // v87: the feature's PR-when-done choice, saved at outline approval; NULL = before v87 (reads as none)
                             pr_slices: 'TEXT',        // v87: 'each' | 'one'
                             pr_source: 'TEXT',        // v87: JSON { open, slices } — where the values came from
-                            pr_outcome: 'TEXT' },     // v87: JSON outcome of the automatic one-PR attempt; NULL = none yet
+                            pr_outcome: 'TEXT',       // v87: JSON outcome of the automatic one-PR attempt; NULL = none yet
+                            care: "TEXT NOT NULL DEFAULT 'balanced'",           // v106 (Shaper small runs A2): the feature's Care position, 'lean' | 'balanced' | 'thorough'
+                            care_chosen_by: "TEXT NOT NULL DEFAULT 'default'",  // v106 (Shaper small runs A2): who chose it, 'default' | 'person' (the person is created_by)
+                            care_worca_pick: 'TEXT',  // v106 (Shaper small runs A2): the position Worca suggested; NULL = no pick
+                            requirement_kinds: 'TEXT' },   // v106 (Shaper small runs A2): JSON { 'R-po-1': {kind:'owned'} | {kind:'confirmed', role} }; NULL = every requirement owned by its run
   shape_feature_slices:   { draft_pr_url: 'TEXT',      // v58 (D24): the PR openSliceDraft opened as a draft
                             kind: 'TEXT' },            // v67 (Shaper s5): 'extra' | 'follow-up' (appendFeatureRun); NULL = from the outline
-  pipeline_events:        { actor: 'TEXT' },         // v38: who did it (identity.mjs actor); NULL = the run itself / before attribution
+  pipeline_events:        { actor: 'TEXT',              // v38: who did it (identity.mjs actor); NULL = the run itself / before attribution
+                            meta: 'TEXT' },             // v109 (Shaper D7): the log record {v, kind, by, source, run, qid?, facts?}; NULL = before the record / an unmarked run
   workspaces:             { metrics_project: 'TEXT',    // v30: team-metrics home (member absolute path); NULL = no home
                             policy_project: 'TEXT',     // v32: team-policy home (member absolute path); NULL = no home
                             map_json: 'TEXT',           // v40: the last scan's { map, synthesis } (workspace map); NULL = none yet
@@ -950,6 +964,11 @@ const INCREMENTAL_COLUMNS = {
                             resume_pipeline_id: 'TEXT',   // v44: a one-off "resume this paused run" ticket (NULL = starts a new run)
                             preset_id: 'TEXT' },   // v63: the run preset this run follows (read at fire time); NULL = none
   projects:               { vcs: 'TEXT' },   // v69: 'git' | 'none' (CONTRACT §1); NULL reads as 'git'
+  wf_test_example_projects: { project_name: 'TEXT' },   // v104 (3a): the pinned project's name, for a project no longer registered
+  // Issue comments as an automation event, no version of their own; reconcileSchema adds them (the base DDL carries them)
+  automation_rules:       { options: 'TEXT' },   // JSON { comments, debounceMinutes }; NULL = none (no comment rounds, no debounce)
+  automation_events:      { due_at: 'TEXT', activity_at: 'TEXT',   // debounce: when a quiet item starts; the newest activity it accounts for
+                            follow_up: 'INTEGER NOT NULL DEFAULT 0' },   // 1 = one more round is owed after the run in progress
   tool_tabs:              { target: 'TEXT' },   // #1064 chat links: a Files tab's target — heals a tool_tabs table an earlier numbering (v84, v87) made without it
 };
 
@@ -1196,6 +1215,7 @@ CREATE TABLE IF NOT EXISTS automation_rules (
   workflow_id   TEXT,                                -- action run: the workflow it starts
   filter        TEXT NOT NULL DEFAULT '{}',          -- JSON { labels, excludeLabels, triggerLabel, allowLogins }
   limits        TEXT NOT NULL DEFAULT '{}',          -- JSON { dailyRuns, maxCostUsd, maxConcurrent }
+  options       TEXT,                                -- JSON { comments, debounceMinutes } (normalizeOptions); NULL = none
   guardrails_id TEXT NOT NULL DEFAULT 'secure',
   origin        TEXT NOT NULL DEFAULT 'rule',        -- rule | auto-handle
   enabled       INTEGER NOT NULL DEFAULT 1,
@@ -1210,7 +1230,7 @@ CREATE TABLE IF NOT EXISTS automation_events (
   rule_id     TEXT NOT NULL,
   project_key TEXT NOT NULL,
   repo        TEXT,
-  subject     TEXT NOT NULL,                         -- issue:o/r#42 | pr:o/r#7 | pr:o/r#7@<head sha> (review)
+  subject     TEXT NOT NULL,                         -- issue:o/r#42 | issue:o/r#42~r2 (a comment's round) | pr:o/r#7 | pr:o/r#7@<head sha> (review)
   kind        TEXT NOT NULL,                         -- issue | pr
   number      INTEGER,
   url         TEXT,
@@ -1220,7 +1240,7 @@ CREATE TABLE IF NOT EXISTS automation_events (
   action      TEXT,
   phase       TEXT,                                  -- propose: plan, then fix once approved
   via         TEXT NOT NULL,                         -- poll | webhook
-  status      TEXT NOT NULL,                         -- skipped | queued | starting | running | awaiting-approval | done | failed
+  status      TEXT NOT NULL,                         -- skipped | debouncing | queued | starting | running | awaiting-approval | done | failed
   reason      TEXT,
   run_id      TEXT,
   pipeline_id TEXT,
@@ -1230,6 +1250,9 @@ CREATE TABLE IF NOT EXISTS automation_events (
   posted      INTEGER NOT NULL DEFAULT 0,
   approved_by TEXT,
   cost_usd    REAL,
+  due_at      TEXT,                                  -- status debouncing: when the item has been quiet long enough to start
+  activity_at TEXT,                                  -- the newest activity (opened, trusted comment, start) this row accounts for
+  follow_up   INTEGER NOT NULL DEFAULT 0,            -- 1 = a trusted comment came in during the run: one more round after it
   created_at  TEXT NOT NULL,
   updated_at  TEXT NOT NULL,
   UNIQUE (rule_id, subject)
@@ -1247,6 +1270,12 @@ CREATE TABLE IF NOT EXISTS automation_cursors (
 CREATE TABLE IF NOT EXISTS automation_deliveries (
   delivery_id TEXT PRIMARY KEY,
   received_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS automation_posted_comments (
+  repo        TEXT NOT NULL,                         -- lower-case owner/name, or the Azure DevOps repository slug
+  comment_id  TEXT NOT NULL,                         -- the id the host gave the comment Worca posted
+  posted_at   TEXT NOT NULL,
+  PRIMARY KEY (repo, comment_id)
 );
 `;
 
@@ -1406,6 +1435,13 @@ CREATE INDEX IF NOT EXISTS idx_shape_feature_notes_feature ON shape_feature_note
 // of a pipelines row whose branch is not valid JSON throw "malformed JSON".
 export const ROUND_OF_EXPR = "json_extract(CASE WHEN json_valid(branch) THEN branch END, '$.roundOf.pipelineId')";
 const ROUND_OF_INDEX_DDL = `CREATE INDEX IF NOT EXISTS idx_pipelines_round_of ON pipelines (${ROUND_OF_EXPR})`;
+
+// v111 (run groups): a feature's tickets are found by these two request paths (featurePipelineIds). Guarded by
+// json_valid like ROUND_OF_EXPR: an unguarded index would make every write of a non-JSON request throw.
+export const SLICE_FEATURE_EXPR = "json_extract(CASE WHEN json_valid(request) THEN request END, '$.shape.slice.feature')";
+export const VERIFY_FEATURE_EXPR = "json_extract(CASE WHEN json_valid(request) THEN request END, '$.shape.verify.featureId')";
+const SLICE_FEATURE_INDEX_DDL = `CREATE INDEX IF NOT EXISTS idx_scheduled_runs_slice_feature ON scheduled_runs (${SLICE_FEATURE_EXPR})`;
+const VERIFY_FEATURE_INDEX_DDL = `CREATE INDEX IF NOT EXISTS idx_scheduled_runs_verify_feature ON scheduled_runs (${VERIFY_FEATURE_EXPR})`;
 
 // v72 Requirements (plans/requirements-design.md §3): product-owner feature specs (FEAT-<seq>), their append-only
 // interview thread, the shared context per project/workspace, and the spend counted toward the limit (D9).
@@ -1631,6 +1667,19 @@ CREATE TABLE IF NOT EXISTS design_cost_ledger (
 CREATE INDEX IF NOT EXISTS design_cost_ledger_ts ON design_cost_ledger(ts);
 `;
 
+// v107 (Shaper small runs A4): one row per finished feature, its Care position and its figures (JSON). Rewritten each
+// time the feature finishes again; no foreign key (like run_group_members). Only src/core/shape/measure.mjs writes it.
+const SHAPE_FIGURES_DDL = `
+CREATE TABLE IF NOT EXISTS shape_feature_figures (
+  feature_id  TEXT PRIMARY KEY,
+  care        TEXT NOT NULL,
+  figures     TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  updated_at  TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_shape_feature_figures_care ON shape_feature_figures(care);
+`;
+
 // v94 Design pictures (D10): one row per picture ask, written once when the ask ends (`made` or `failed`; "making" is a
 // frame only). A remake under the same name adds a row. Reconcile-safe: IF NOT EXISTS + INCREMENTAL_TABLES; no foreign
 // keys. designs.pictures (the design's Pictures switch) comes from INCREMENTAL_COLUMNS.
@@ -1678,9 +1727,11 @@ const INCREMENTAL_TABLES = {
   automation_events:     AUTOMATIONS_DDL,
   automation_cursors:    AUTOMATIONS_DDL,
   automation_deliveries: AUTOMATIONS_DDL,
+  automation_posted_comments: AUTOMATIONS_DDL,   // the comments Worca posted (comment rounds: Worca's own, by id)
   run_groups:        RUN_GROUPS_DDL,
   run_group_members: RUN_GROUPS_DDL,
   ask_chat_groups:   ASK_CHAT_GROUPS_DDL,      // v76 (#948 s3)
+  ...WORKFLOW_TEST_TABLES,   // v102–v105 (workflow tests, src/core/workflow-tests/schema.mjs)
   night_decisions:   NIGHT_DECISIONS_DDL,
   chat_conversations: CHAT_CONVERSATIONS_DDL,
   chat_controls: CHAT_CONVERSATIONS_DDL,
@@ -1706,6 +1757,7 @@ const INCREMENTAL_TABLES = {
   design_cost_ledger: DESIGN_DDL,  // v92
   design_pictures:    DESIGN_PICTURES_DDL,  // v94
   tool_tabs: TOOL_TABS_DDL,  // v97 (#1064)
+  shape_feature_figures: SHAPE_FIGURES_DDL,  // v107 (Shaper small runs A4)
 };
 
 /**
@@ -1725,6 +1777,8 @@ const INCREMENTAL_INDEXES = {
     table: 'scheduled_runs',
     ddl: 'CREATE INDEX IF NOT EXISTS idx_scheduled_runs_after ON scheduled_runs (after_id)',
   },
+  idx_scheduled_runs_slice_feature: { table: 'scheduled_runs', column: 'request', ddl: SLICE_FEATURE_INDEX_DDL },
+  idx_scheduled_runs_verify_feature: { table: 'scheduled_runs', column: 'request', ddl: VERIFY_FEATURE_INDEX_DDL },
   // An expression index on pipelines.branch: a minimal hand-seeded pipelines(id) has no such column to index.
   idx_pipelines_round_of: { table: 'pipelines', column: 'branch', ddl: ROUND_OF_INDEX_DDL },
   // A2: a resumed run finds its start by pipeline id (startByPipelineId); added after req_starts shipped.
@@ -2227,9 +2281,13 @@ function refreshPromoVideoSeed(db) {
   refreshShippedSeed(db, GRAPH_PROMO_VIDEO_WORKFLOW, promoVideoGraphFingerprint, PROMO_VIDEO_SHIPPED_FINGERPRINTS);
 }
 
+/** Agent-only config keys a seed refresh keeps on a card that is still an agent (see mergeShippedSeed). */
+const NODE_KEPT_AGENT_KEYS = ['session', 'timeLimitMinutes', 'idleLimitMinutes'];
+
 /** The pure half of refreshShippedSeed: the shipped shape `t` with the user's settings carried over from the
- *  `stored` row. Carried: the AGENT_TUNABLES and `config.session` on cards that are still agents (membership is
- *  the user's setting; the fingerprint cannot see config, and a session is never topology the refresh owns), the
+ *  `stored` row. Carried: the AGENT_TUNABLES, and `config.session` and the node limits (`timeLimitMinutes`,
+ *  `idleLimitMinutes`) on cards that are still agents (membership and limits are the user's settings; the
+ *  fingerprint cannot see config, and neither is topology the refresh owns), the
  *  stored viewport VERBATIM, and the other template extras (codeGraph, the session settings). A session the new
  *  structure leaves with one step, or non-consecutive, is kept on purpose: the composer shows its V26/V27 issue and
  *  Split, never a silent drop. */
@@ -2238,7 +2296,7 @@ export function mergeShippedSeed(stored, t) {
   const merged = t.nodes.map((n) => {
     const prev = storedNodes.get(n.id);
     if (!prev || !prev.config) return n;
-    const carry = (k) => AGENT_TUNABLES.includes(k) || (k === 'session' && n.kind === 'agent');
+    const carry = (k) => AGENT_TUNABLES.includes(k) || (NODE_KEPT_AGENT_KEYS.includes(k) && n.kind === 'agent');
     const kept = Object.fromEntries(Object.entries(prev.config).filter(([k]) => carry(k)));
     return Object.keys(kept).length ? { ...n, config: { ...(n.config || {}), ...kept } } : n;
   });
@@ -2446,7 +2504,7 @@ function renameStoredModelPins(db, from, to) {
 const auditV24 = (msg) => console.warn(`[worca] V24: ${msg}`);
 
 /** The pipeline_events line + stderr audit a swept v1 run gets. VERBATIM. */
-export const V1_RUN_RETIRED = 'paused on the v1 engine before the graph rework — not resumable';
+export const V1_RUN_RETIRED = 'paused on the v1 engine before the graph rework, so it is not resumable';
 
 /** Absolute path of the OPEN handle's main database file ('' for :memory:). */
 function mainDbFile(db) {
@@ -2503,7 +2561,7 @@ function backupBeforeV24(db) {
     if (usableBackup(bak)) return;
     throw new Error(`worca cannot take the pre-v24 database backup at ${bak}: `
       + `${err && err.message ? err.message : err}. The v2 upgrade rewrites saved `
-      + 'pipelines, so it refuses to run without one — free disk space or make '
+      + 'pipelines, so it refuses to run without one. Free disk space or make '
       + `${dirname(file)} writable and start worca again.`, { cause: err });
   }
 }
@@ -2561,7 +2619,7 @@ export function reconcileV1Workflows(db, { seed = false } = {}) {
   for (const row of live) {
     archive.run(now, row.id);
     report.archived.push(row.id);
-    auditV24(`archived v1 workflow ${row.id} (${row.name}) — v1 templates are not runnable on the graph engine`);
+    auditV24(`archived v1 workflow ${row.id} (${row.name}): v1 templates are not runnable on the graph engine`);
   }
 
   // 2) Seeds — EXISTING DBs only (fresh installs keep Default only, decision D7).
@@ -2575,7 +2633,7 @@ export function reconcileV1Workflows(db, { seed = false } = {}) {
       if (row) {
         if (row.archived_at) {
           report.seedsSkipped.push(t.id);
-          auditV24(`seed ${t.id} skipped — id held by an archived template`);
+          auditV24(`seed ${t.id} skipped: id held by an archived template`);
         }
         continue;                            // a LIVE v2 row with that id is the user's own
       }
@@ -2645,7 +2703,7 @@ export function reconcileV1Workflows(db, { seed = false } = {}) {
         const left = dropStale.run(wfId, oldId).changes;   // 0 unless the rename was ignored
         if (left) {
           report.overlaysDisplaced += left;
-          auditV24(`${wfId}: dropped ${left} stale "${oldId}" overlay row(s) — "${newId}" already carries a newer value`);
+          auditV24(`${wfId}: dropped ${left} stale "${oldId}" overlay row(s); "${newId}" already carries a newer value`);
         }
       }
     }
@@ -2675,7 +2733,7 @@ export function reconcileV1Workflows(db, { seed = false } = {}) {
     for (const r of stranded) {
       reset.run(DEFAULT_ID, r.project_key);
       report.activeReset.push(r.project_key);
-      auditV24(`project ${r.project_key}: active pipeline ${r.active_workflow_id} was archived — reset to wf_default`);
+      auditV24(`project ${r.project_key}: active pipeline ${r.active_workflow_id} was archived, reset to wf_default`);
     }
   }
   return report;
@@ -2716,6 +2774,27 @@ export function sweepV1Runs(db = getDb()) {
     auditV24(`run ${r.id}: ${V1_RUN_RETIRED}`);
   }
   return rows.map((r) => r.id);
+}
+
+/** v112 (one home for Shaper picks): the stored ids whose node rows move into wf_shape, best rank first. A frozen
+ *  literal: a migration is point-in-time and must not follow the shared list if it grows. */
+export const SHAPER_PICK_SOURCES_V112 = Object.freeze(['wf_shape_ux', 'wf_shape_req', 'wf_shape_slice_req', 'wf_shape_verify', 'wf_shape_ux_req', 'wf_shape_ux_slice_req', 'wf_shape_slice']);
+
+/** Copies, per (project, node) with no wf_shape row, the whole row of the best-ranked source into wf_shape, then drops
+ *  every source row. Runs inside the ladder's transaction. */
+function migrateShaperPicksHome(db) {
+  const sources = SHAPER_PICK_SOURCES_V112;
+  const marks = sources.map(() => '?').join(', ');
+  const cols = db.prepare('PRAGMA table_info(config_workflow_nodes)').all().map((c) => c.name).filter((n) => n !== 'workflow_id');
+  const list = cols.join(', ');
+  const rank = `CASE workflow_id ${sources.map((id, i) => `WHEN '${id}' THEN ${i}`).join(' ')} END`;
+  db.prepare(`INSERT INTO config_workflow_nodes (workflow_id, ${list})
+    SELECT 'wf_shape', ${list} FROM (
+      SELECT *, ROW_NUMBER() OVER (PARTITION BY project_key, node_id ORDER BY ${rank}) AS rk
+      FROM config_workflow_nodes s WHERE workflow_id IN (${marks})
+        AND NOT EXISTS (SELECT 1 FROM config_workflow_nodes h WHERE h.workflow_id = 'wf_shape' AND h.project_key = s.project_key AND h.node_id = s.node_id)
+    ) WHERE rk = 1`).run(...sources);
+  db.prepare(`DELETE FROM config_workflow_nodes WHERE workflow_id IN (${marks})`).run(...sources);
 }
 
 /**
@@ -2915,14 +2994,95 @@ export function migrate(db) {
     // INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps (a v92+ DB) or by the v92 DDL above (an older DB).
     // v99: chats with a design are plain chats — a design chat from before (mode 'design') keeps its design (designs.thread_id).
     // A DB stamped v98 by an earlier build of #1064 already ran the reset; running it again changes nothing.
-    if (current < 99) db.exec("UPDATE ask_threads SET mode = NULL WHERE mode = 'design'");
+    // Gated `current < 100`, not `< 99`: a DB feat/workflow-tests-part4 stamped 99 (its Part 4 rung, now v105) never ran
+    // the reset; on a DB dev stamped 99 it runs again and changes nothing (nothing writes mode 'design' since v99).
+    if (current < 100) db.exec("UPDATE ask_threads SET mode = NULL WHERE mode = 'design'");
     // v100 Levels: pipelines.finished_at and pipelines.credit_key — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
     // (comment-only rung, applySchemaV30's shape). First written as v96, then v97.
     // v101: ask_messages.superseded_by (a voice merge hides the turn it replaces) — INCREMENTAL_COLUMNS, added by the hoisted
     // repairSchemaGaps. First written as v89, then v96, v97 and v100 (Requirements 9c took 89; Stillhet and Design took 90–95;
     // the Requirements run note took 96; the tool panel and design chats took 97–99; Levels took 100).
-    // v102 Chat reply style (#1230): ask_threads.verbosity — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps.
-    // First written as v97 (the tool panel, design chats, Levels and the voice merge took 97–101).
+    // A DB that feat/workflow-tests-part4 stamped 101 to 104 (the old numbers of v102–v105) has dev's v96–v100 and the
+    // workflow-tests rungs up to its stamp, but not dev's v101: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) adds
+    // ask_messages.superseded_by. Every workflow-tests rung moved up by one, so such a DB runs each workflow-tests rung above
+    // its stamp (the one it last ran again: IF NOT EXISTS, and the repair is idempotent) and skips none that it lacks.
+    // v102 workflow history + versions (this rung was v78, then v79, then v83, then v84, then v85, then v87, then v89, then v90,
+    // then v96, then v101, on feat/workflow-tests before dev took 78, 79, 83, 84, 85, 86, 87, 88, 89, 90–95, 96–100 and
+    // 101). A DB that branch stamped 96 to 99 (older numbers of v102–v105) has the workflow-tests tables but none of dev's
+    // v96–v101 and skips the dev rungs at or below its stamp: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) adds
+    // req_starts.note / note_overrides, designs.origin_thread_id, pipelines.finished_at / credit_key and
+    // ask_messages.superseded_by from INCREMENTAL_COLUMNS and creates
+    // tool_tabs from INCREMENTAL_TABLES (dev's v97 rung is IF NOT EXISTS), and dev's v99 reset above runs for any DB below 100.
+    // No DB that branch stamped 90 to 92 has dev's Design tables, and one it stamped 92 also skips dev's v92 Design rung
+    // (`current < 92` is false): the hoisted
+    // repairSchemaGaps (current < SCHEMA_VERSION) creates designs (with models_json, pictures and sound_json, so dev's v93
+    // and v95 too), design_builds, design_agents, design_cost_ledger and design_pictures from INCREMENTAL_TABLES, whatever
+    // the stamp; dev's v92 / v94 rungs are IF NOT EXISTS. Dev's v90 and v91 are reserved numbers with no step. A DB that
+    // branch stamped 89 to 91 before it took dev's 9c (its earlier numbering) lacks dev's v89 9c columns (one it stamped 89
+    // also skips dev's v89 rung): the hoisted repairSchemaGaps adds them. A DB that branch stamped 87 has
+    // workflow_revisions but skips dev's v87, which has no step of its own, and runs dev's v88 repair above, which adds
+    // pipelines.pr_auto, workspaces.settings_json and shape_features.pr_* with the A6.1 columns. A DB it stamped 85 also skips
+    // dev's v85 chat rung and dev's v86: the hoisted repairSchemaGaps (current < SCHEMA_VERSION) creates chat_conversations /
+    // chat_controls / chat_deliveries / chat_inbound_seen from INCREMENTAL_TABLES (with header_new_off) and adds
+    // req_features.early_start_reason. A DB it stamped 84 also lacks config_workflow_nodes.roles (and pipelines.review_stats);
+    // one it stamped 83 also lacks ask_messages.engine, and one it stamped 79 also lacks run_groups.name_source: the same
+    // repair adds them, and the v80–v82 rungs above run. A DB it stamped 78 also gets req_helper_messages and
+    // ledger.helper_message_id from INCREMENTAL_TABLES / INCREMENTAL_COLUMNS.
+    if (current < 102) db.exec(WORKFLOW_REVISIONS_DDL);   // v102 workflow history + versions; workflows.live_version_no comes from INCREMENTAL_COLUMNS
+    // v103 workflow tests (this rung was v78, then v80, then v85, then v86, then v88, then v90, then v91, then v97, then
+    // v102, on feat/workflow-tests-part2 before dev took 77/78, 80–83, 84, 85, 86, 87, 88, 89, 90–95, 96–100 and 101 and
+    // Part 1's revisions moved to 79, then 83, then 84, then 85, then 87, then 89, then 90, then 96, then 101, then 102). A
+    // DB that branch stamped 97 or 102 has the wf_test_* tables but none of dev's v96–v101, or only lacks dev's v101: the
+    // hoisted repairSchemaGaps heals it, as for v102. A DB it stamped 91
+    // has the wf_test_* tables but none of dev's Design tables: the hoisted repairSchemaGaps creates them, as for v102. A DB
+    // that branch stamped 88 skips dev's v87 and v88 rungs: the hoisted repairSchemaGaps (current < SCHEMA_VERSION)
+    // adds the PR-when-done and A6.1 columns (their tables exist on it). A DB it stamped 86 runs dev's v88 repair and also
+    // skips dev's v85 and v86 rungs: the hoisted repair creates the chat tables and adds req_features.early_start_reason. A DB
+    // it stamped 85 also lacks config_workflow_nodes.roles: the same repair adds it. A DB it stamped 80 has
+    // workflow_revisions and the wf_test_* tables but skips dev's v80 rung above: the hoisted repairSchemaGaps creates
+    // req_export_setups / req_export_links from INCREMENTAL_TABLES and adds run_groups.name_source and ask_messages.engine;
+    // the v81 / v82 / v85 / v88 rungs run. A DB it stamped 78 also gets req_attachments, req_helper_messages,
+    // ledger.attachment_id / helper_message_id and starts.files_json the same way. The v102 and v103 DDL are IF NOT EXISTS.
+    if (current < 103) db.exec(WORKFLOW_TESTS_DDL);   // v103 workflow tests; pipelines.is_test comes from INCREMENTAL_COLUMNS
+    // v104 workflow tests 3a (this rung was v81, then v86, then v87, then v89, then v91, then v92, then v98, then v103, on
+    // feat/workflow-tests-part3 before dev took 79–101 and Parts 1 and 2 moved to 102 and 103). The repair runs again: a DB
+    // without the tests tables gets wf_test_tries from the hoisted repair's table pass or the v103 rung, without its v104
+    // columns, so it gets them only from this call (v74's pattern). A DB that branch stamped 98 (the old number of this rung)
+    // has every workflow-tests table and column but none of dev's v96–v101: the hoisted repair heals it, as for v102. A DB
+    // that branch stamped 92 has every workflow-tests table and
+    // column but skips dev's v92 Design rung (`current < 92` is false): the hoisted repair creates the Design tables, and
+    // dev's v94 rung runs. A DB dev stamped 92 to 101 has the Design tables and gets the v102–v104 tables here. A DB that branch
+    // stamped 89 skips dev's v87 and v88 rungs; the hoisted repair (and this one) adds the
+    // PR-when-done and A6.1 columns. A DB it stamped 87 runs dev's v88 repair and skips dev's v85 and v86 rungs; the hoisted
+    // repair creates the chat tables and adds req_features.early_start_reason. A DB it stamped 86 also lacks
+    // config_workflow_nodes.roles: the same repair adds it. A DB it stamped 81 skips dev's v81 rung above (the guardrail
+    // default row is not written, so it reads as a new install's Normal, the stricter default); the hoisted repair creates
+    // req_export_setups / req_export_links and adds run_groups.name_source and ask_messages.engine, the v82, v85 and v88
+    // rungs run, and the v102 / v103 / v104 DDL are IF NOT EXISTS.
+    if (current < 104) { db.exec(WORKFLOW_TEST_PROJECTS_DDL); repairSchemaGaps(db, schemaGaps(db)); }
+    // v105 workflow tests Part 4 (your criteria, checked by Worca; this rung was v99, then v104, on feat/workflow-tests-part4
+    // before dev took 96–101 and Parts 1 to 3 moved to 102 to 104). A DB that branch stamped 99 has every workflow-tests
+    // table and column but none of dev's v96–v101 and skips dev's v97 rung: the hoisted repair heals it, as for v102, and dev's v99
+    // reset runs (`current < 100`). IF NOT EXISTS; the repair adds wf_test_examples.criteria and .judge
+    // (INCREMENTAL_COLUMNS) to the v103 table, as v104 did for wf_test_tries.
+    if (current < 105) { db.exec(WORKFLOW_TEST_CRITERIA_DDL); repairSchemaGaps(db, schemaGaps(db)); }
+    // v106 (Shaper small runs A2): shape_features.care, care_chosen_by, care_worca_pick, requirement_kinds — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v107 (Shaper small runs A4): shape_feature_figures, one row per finished feature
+    if (current < 107) db.exec(SHAPE_FIGURES_DDL);
+    // v108 (per-step harness): config_workflow_nodes.engine — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v109 (Shaper D7): pipeline_events.meta — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps
+    // v110 (several designs per chat): ask_threads.active_design_id — INCREMENTAL_COLUMNS
+    // v111 (run groups): expression indexes for a feature's tickets (featurePipelineIds)
+    if (current < 111 && hasSqliteObject(db, 'table', 'scheduled_runs')) {
+      db.exec(SLICE_FEATURE_INDEX_DDL);
+      db.exec(VERIFY_FEATURE_INDEX_DDL);
+    }
+    // v112 (one home for Shaper picks): every Shaper id's node rows move into wf_shape; the card and PATCH /api/config write there
+    if (current < 112 && hasSqliteObject(db, 'table', 'config_workflow_nodes')) migrateShaperPicksHome(db);
+    // v113 Chat reply style (#1230): ask_threads.verbosity — INCREMENTAL_COLUMNS, added by the hoisted repairSchemaGaps.
+    // First written as v97, then v102, before dev took 97–101 and then 102–112. A DB this branch stamped 102 has the column
+    // but skips dev's v102 rung: the hoisted repair creates workflow_revisions (INCREMENTAL_TABLES) and adds
+    // workflows.live_version_no, and dev's v103–v112 rungs run.
     db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`);
     db.exec('COMMIT');
   } catch (err) {

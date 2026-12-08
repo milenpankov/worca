@@ -89,7 +89,7 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     if (next && next.blocked === BLOCKED.pending && st.open) st.pendingTimer = win.setTimeout(() => { if (!st.destroyed) follow(); }, 1500);
     const carry = st.carry;
     st.carry = null;
-    if (!next) { syncIcons(); return; }                    // a page about no project, run or chat keeps the last view
+    if (!next) { stepAside(); return; }
     const changed = viewKey(next) !== viewKey(st.view) || (next.blocked || '') !== (st.view?.blocked || '');
     const prevRun = st.runId;
     st.view = next;
@@ -110,6 +110,21 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     void pullView(next);
   }
 
+  /** A page about no run, chat or project (the Runs list, Workflows, Settings) has no tool icons to reach the panel
+   *  with: the last view's panel leaves with it. Hidden, not closed: its tabs and shells stay, nothing is saved (the
+   *  view is dropped first, so setOpen has no key), and back on that chat, run or project it opens as it was left. A
+   *  guest the page itself opened (an Actions service, a shell) has no view to leave and stays while the page does. */
+  function stepAside() {
+    if (st.view) {
+      st.view = null;
+      st.runId = null;
+      st.guest = null;
+      st.note = '';
+      st.page = 'tab';
+      if (st.open) { hide(); return; }
+    }
+    syncIcons();
+  }
   /** The assistant's tabs that arrived while the panel was closed: their kind's header icon (and the project page's
    *  opener, for a terminal) shows a dot until the person opens the panel (setOpen clears the marks in view). */
   function markFresh(tabs) { if (!st.open) for (const t of tabs) st.fresh.add(t.id); }
@@ -244,7 +259,10 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     // terminal kind knows whether it is turned off, before this picks or opens a tab.
     if (!st.sessionsAsked && typeof refreshSessions === 'function') { st.sessionsAsked = true; await refreshSessions(); }
     const v = currentView();
-    const tab = fresh ? null : model.newest(kind, v);
+    // The kind may pick among its tabs in view (Design: the active design's tab): a tab, 'fresh' for a new one, or
+    // null for the newest.
+    const picked = fresh ? null : def.pick?.(model.tabs().filter((t) => t.kind === kind && inView(t, v)));
+    const tab = fresh || picked === 'fresh' ? null : (picked && typeof picked === 'object' ? picked : model.newest(kind, v));
     if (!tab) return openNew(def, v, {}, null);
     await activate(tab, { focus: true });
     return tab;
@@ -267,10 +285,9 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     const def = registry.get(kind);
     if (!def) return null;
     follow();
-    // follow() keeps the last view on a page about no run, chat or project (Settings): a tab that brings its own
-    // scope (an Actions service's run) goes there as a guest, not into whatever project was open before.
-    const onPage = !!viewOf(getPageContext ? getPageContext() : {});
-    return openNew(def, scope && !onPage ? NO_VIEW : currentView(), state, scope);
+    // A page about no run, chat or project (Settings) has no view (stepAside): a tab that brings its own scope (an
+    // Actions service's run) goes there as a guest; one without says why on the + page.
+    return openNew(def, currentView(), state, scope);
   }
   /** The + page's Suggested rows changed (a service started or stopped): draw it again when it is on screen, keeping
    *  the focus on the row it was on. */
@@ -290,7 +307,10 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     if (st.open && (activeTab()?.kind === kind || cannot)) { hide(); return; }
     showKind(kind);
   }
-  async function closeTab(id) {
+  /** Closes tab `id` (its kind may refuse) and hands the screen to its neighbour when it was shown; the strip button
+   *  then shown takes the keyboard focus, unless `focus` is false (a close the person did not make here, such as another
+   *  window's delete: the focus stays where they are typing). → whether it closed. */
+  async function closeTab(id, { focus = true } = {}) {
     const tab = model.get(id);
     if (!tab) return false;
     const def = registry.get(tab.kind);
@@ -316,7 +336,7 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     }
     await show();
     const focusId = next?.id || (st.open ? activeTab() : model.active(currentView()))?.id;
-    if (focusId) focusStripTab(focusId);
+    if (focusId && focus) focusStripTab(focusId);
     return true;
   }
   function setMax(on) {
@@ -684,6 +704,17 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
     await activate(model.get(hit.id), { focus: true });
     return model.get(hit.id);
   }
+  /** Whether the panel is open for `scope` and which tab is in front there, as the page stands NOW (the page's context
+   *  is read first, as `openIn` does: a chat that just mounted runs before the follow timer). null when the page's side
+   *  is not that scope. Read-only: it opens, hides and activates nothing. */
+  function stateIn(scope) {
+    if (!scope) return null;
+    follow();
+    const side = currentView().side;
+    if (!side || scopeKey(side) !== scopeKey(scope)) return null;
+    // `follow()` opens a panel left open on its own task, so a panel about to open counts as open.
+    return { open: st.open || !!model.isOpenAt(openKeyOf(currentView())), front: model.active(currentView()) || null };
+  }
   /** open_tab brought an open tab forward (an ask-tool-tabs frame with `focus`): EVERY page holding the tab takes
    *  `patch` (so its next mirror PUT keeps the new line instead of overwriting it, review minor 5); with `show` (the
    *  page shows that chat) it also comes forward when the panel is open. The keyboard focus stays where the person
@@ -725,5 +756,6 @@ export function createToolPanel({ doc, win, registry, model, getPageContext, ref
 
   return { root, registry, open, hide, toggle: () => (st.open ? hide() : open({ focus: true })), isOpen: () => st.open,
     showKind, toggleKind, openKind, refreshNewPage, showOverview, showSession, syncSessions, syncIcons, onContextChange, closeScope,
-    pullMirror: () => pullView(currentView()), view: () => currentView(), destroy, openIn, focusTab, pullChat, closeTab };
+    pullMirror: () => pullView(currentView()), view: () => currentView(), destroy, openIn, focusTab, pullChat, closeTab, stateIn,
+    setTabState: (id, patch) => kindApi.setTabState(id, patch) };
 }

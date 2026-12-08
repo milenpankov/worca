@@ -16,7 +16,7 @@
             <button type="button" class="tab on" data-tab="general" data-min-level="simple" aria-pressed="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h8M18 6h2M4 12h2M12 12h8M4 18h8M18 18h2"/><circle cx="15" cy="6" r="2.2"/><circle cx="9" cy="12" r="2.2"/><circle cx="15" cy="18" r="2.2"/></svg>General</button>
             <button type="button" class="tab" data-tab="runs" data-min-level="simple" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4h4"/><path d="M12 8v4l3 2"/></svg>Runs</button>
             <button type="button" class="tab" data-tab="presets" data-min-level="advanced" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 3h12v18l-6-4.5L6 21z"/></svg>Presets</button>
-            <button type="button" class="tab" data-tab="tags" data-min-level="simple" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11V4h7l10.5 10.5-7 7z"/><circle cx="7.5" cy="8" r="1.2"/></svg>Labels &amp; cost tags</button>
+            <button type="button" class="tab" data-tab="tags" data-min-level="simple" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 11V4h7l10.5 10.5-7 7z"></path><circle cx="7.5" cy="8" r="1.2"></circle></svg>Tags</button>
             <button type="button" class="tab" data-tab="automations" data-min-level="advanced" data-flag="gitAutomations" data-flag-chip aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M13 2 4.5 13.5H11L10 22l8.5-11.5H12z"/></svg>Automations</button>
             <button type="button" class="tab" data-tab="ask" data-min-level="advanced" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5H4.5A2.5 2.5 0 0 0 2 7.5v8A2.5 2.5 0 0 0 4.5 18H6v2.2c0 .9 1.1 1.3 1.7.6L10.5 18h6A2.5 2.5 0 0 0 19 15.5v-3"/><path d="M18 2.2Q18.8 5.2 21.8 6Q18.8 6.8 18 9.8Q17.2 6.8 14.2 6Q17.2 5.2 18 2.2z"/></svg>Chat</button>
             <button type="button" class="tab" data-tab="guardrails" data-min-level="advanced" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.4 8-8 9-4.6-1-8-4-8-9V6z"/><path d="M9 12l2 2 4-4.5"/></svg>Guardrails</button>
@@ -31,6 +31,7 @@
               <div>
                 <div class="sub">Machine-wide Worca CC preferences</div>
               </div>
+              <span class="howto-slot" data-howto-slot="settings"></span>
             </div>
 
             <section class="card settings-card" id="appearance-card" data-min-level="simple">
@@ -301,8 +302,8 @@
               <div class="about-row">
                 <span class="about-key">Repository</span>
                 <a class="about-val about-link" id="aboutRepoLink"
-                   href="https://github.com/SinishaDjukic/worca-cc"
-                   target="_blank" rel="noopener noreferrer">github.com/SinishaDjukic/worca-cc</a>
+                   href="https://github.com/worca-org/worca"
+                   target="_blank" rel="noopener noreferrer">github.com/worca-org/worca</a>
               </div>
               <div class="about-row">
                 <span class="about-key">Feedback</span>
@@ -310,15 +311,35 @@
                      static fallback keeps the links usable before /api/settings lands.
                      Anchors only, and neither the label nor the href carries a version string. -->
                 <a class="about-val about-link" id="aboutBugLink"
-                   href="https://github.com/SinishaDjukic/worca-cc/issues/new?labels=bug"
+                   href="https://github.com/worca-org/worca/issues/new?labels=bug"
                    target="_blank" rel="noopener noreferrer">Report a bug</a>
               </div>
               <div class="about-row">
                 <span class="about-key"></span>
                 <a class="about-val about-link" id="aboutIdeaLink"
-                   href="https://github.com/SinishaDjukic/worca-cc/issues/new?labels=enhancement"
+                   href="https://github.com/worca-org/worca/issues/new?labels=enhancement"
                    target="_blank" rel="noopener noreferrer">Suggest an improvement</a>
               </div>
+            </section>
+
+            <!-- Security (docs/security-overview.md): the posture GET /api/security/posture reports, painted by
+                 security-status-view.mjs. Read-only. -->
+            <section class="card settings-card" id="security-card" data-min-level="advanced">
+              <div class="card-head"><div class="label-row"><h2>Security</h2>
+                <button type="button" class="info-tip" aria-label="About the security status">i<span class="tip-content hidden">
+                  What this Worca protects, as its own server can tell. Checks that need the host (the box's networks, its mounts) show as Unknown here: run worca container status on the host for those.
+                </span></button></div></div>
+              <div id="securityStatusBody"><p class="hint">Checking…</p></div>
+            </section>
+
+            <!-- Secret vault (docs/secrets.md, the secretVault flag): state, key store, counts by kind, last check and the
+                 actions, painted by settings/secret-vault-card.mjs. Hidden with the flag off (data-flag). -->
+            <section class="card settings-card" id="secret-vault-card" data-min-level="simple" data-flag="secretVault" hidden>
+              <div class="card-head"><div class="label-row"><h2>Secret vault</h2>
+                <button type="button" class="info-tip" aria-label="About the secret vault">i<span class="tip-content hidden">
+                  Encrypts the keys and tokens Worca saves, with a key the OS key store holds. It protects copies of Worca's files. It is not a sandbox: an agent that runs as you can still reach the key store.
+                </span></button></div></div>
+              <div id="secretVaultBody"><p class="hint">Checking…</p></div>
             </section>
           </section>
           <!-- /pane general -->
@@ -326,14 +347,16 @@
           <!-- ===== TAB: TAGS — run tag rules (Settings › Tags): tag rows and "Require mandatory tags".
                Every level. ===== -->
           <section class="settings-pane hidden" data-tab="tags">
+            <!-- No intro line here: the row holds only How it works, on the same spot as in every other section. -->
+            <div class="topbar"><div></div><span class="howto-slot" data-howto-slot="settings"></span></div>
             <section class="card settings-card" id="tag-dims-settings-card" data-min-level="simple">
-              <div class="card-head"><div class="label-row"><h2>Cost tags</h2></div></div>
+              <div class="card-head"><div class="label-row"><h2>Keys</h2></div></div>
               <p class="hint" id="tagsTeamNote" hidden></p>
               <div class="drows">
                 <div class="drow switch-drow">
-                  <label class="drow-label" for="tagsEnforce">Require mandatory cost tags to start a run</label>
-                  <p class="hint drow-help" id="tagsEnforceNone" hidden>No cost tag is marked Mandatory yet, so runs are not blocked.</p>
-                  <p class="hint drow-help">On: a run cannot start without its mandatory cost tags (pre-filled where they can be). Off: cost tags are optional. A cost tag with values accepts only those values.</p>
+                  <label class="drow-label" for="tagsEnforce">Require mandatory keys to start a run</label>
+                  <p class="hint drow-help" id="tagsEnforceNone" hidden>No key is marked Mandatory yet, so runs are not blocked.</p>
+                  <p class="hint drow-help">On: a run cannot start without a value for each mandatory key (pre-filled where it can be). Off: keys are optional. A key with values accepts only those values.</p>
                   <label class="drow-control" for="tagsEnforce"><input type="checkbox" id="tagsEnforce" data-setting="enforceTags" class="sw-input" role="switch"><span class="switch" aria-hidden="true"></span></label>
                 </div>
                 <div class="drow drow-wide">
@@ -345,14 +368,16 @@
               </div>
             </section><!-- closes #tag-dims-settings-card -->
             <section class="card settings-card" id="labels-settings-card" data-min-level="simple" data-flag="runLabels">
-              <div class="card-head"><div class="label-row"><h2>Labels</h2></div></div>
-              <p class="hint">Labels organise runs. Rename or delete a label here and every run follows.</p>
+              <div class="card-head"><div class="label-row"><h2>Free tags</h2></div></div>
+              <p class="hint">Free tags organise runs. Rename, merge or delete one here and every run follows.</p>
               <p class="hint lbl-set-error" id="labelsSettingsError" role="alert" hidden></p>
               <div id="labelsSettingsList"></div>
             </section>
           </section><!-- /pane tags -->
 
           <section class="settings-pane hidden" data-tab="presets">
+            <!-- No intro line here: the row holds only How it works, on the same spot as in every other section. -->
+            <div class="topbar"><div></div><span class="howto-slot" data-howto-slot="settings"></span></div>
             <section class="card settings-card" id="presets-settings-card" data-min-level="advanced">
               <div class="card-head"><div class="label-row"><h2>Presets</h2></div></div>
               <p class="hint">Named New run setups. Pick one in New run, type a prompt and start: its choices apply to that run only.</p>
@@ -362,6 +387,8 @@
 
           <!-- Git event automations (#711, docs/git-automations.md): per project and workspace, Auto-handle + rules + what they did. -->
           <section class="settings-pane hidden" data-tab="automations">
+            <!-- No intro line here: the row holds only How it works, on the same spot as in every other section. -->
+            <div class="topbar"><div></div><span class="howto-slot" data-howto-slot="settings"></span></div>
             <section class="card settings-card" id="automations-settings-card" data-min-level="advanced" data-flag="gitAutomations">
               <div class="card-head"><div class="label-row"><h2>Automations</h2></div></div>
               <p class="hint">Start a workflow when an issue or PR is created. Each project and workspace sets its own in its Automations tab.</p>
@@ -377,6 +404,7 @@
                 <div class="sub">Cost limits and defaults for your pipeline runs</div>
                 <div class="drows"><div class="drow drow-wide"><div class="drow-control"><input id="settings-runs-filter" class="input settings-filter" type="search" placeholder="Filter these settings" aria-label="Filter the Runs settings" autocomplete="off" /></div></div></div>
               </div>
+              <span class="howto-slot" data-howto-slot="settings"></span>
             </div>
 
             <section class="card settings-card" id="budget-settings-card" data-min-level="simple">
@@ -433,7 +461,7 @@
               </div>
               <label class="field drow switch-drow" for="budgetLimitResume">
                 <span class="drow-label">Resume runs automatically when a usage limit resets
-                  <button type="button" class="info-tip" aria-label="About resuming after a usage limit">i<span class="tip-content hidden">When a run pauses on a plan's session or weekly limit, Worca schedules its resume for 5 minutes after the reset, on the same engine, at most 3 times in a row. Cost caps still pause for you.</span></button>
+                  <button type="button" class="info-tip" aria-label="About resuming after a usage limit">i<span class="tip-content hidden">When a run pauses on a usage limit whose reset time is known, Worca schedules its resume for 5 minutes after the reset, on the same engine, at most 3 times in a row. Cost caps still pause for you.</span></button>
                 </span>
                 <span class="drow-control"><input id="budgetLimitResume" data-setting="resumeAfterUsageLimit" class="sw-input" type="checkbox" role="switch"><span class="switch" aria-hidden="true"></span></span>
               </label>
@@ -773,6 +801,10 @@
               </div>
               <div class="drows">
                 <div class="field drow">
+                  <div class="label-row drow-label"><label for="wsScanEngine">Engine</label></div>
+                  <div class="drow-control"><select id="wsScanEngine" class="select" data-setting="workspaceScan.engine" aria-label="Scan engine"></select></div>
+                </div>
+                <div class="field drow">
                   <div class="label-row drow-label"><label for="wsScanModel">Scan agent</label></div>
                   <div class="drow-control"><select id="wsScanModel" class="select" data-setting="workspaceScan.scanModel" aria-label="Scan agent model"></select></div>
                 </div>
@@ -847,6 +879,41 @@
               </div>
               <div id="networkProxyBody"></div>
             </section>
+            <!-- Execution environment (docs/local-sandbox.md, docs/e2b.md): the user default of run.execEnv and the selected
+                 backend's limits. Rows carry data-exec-backend: only the selected backend's show (exec-env-settings-card.mjs),
+                 and Save sends every backend's fields, so switching the select loses nothing. -->
+            <section class="card settings-card" id="e2b-settings-card" data-min-level="expert">
+              <div class="card-head"><div class="label-row"><h2>Execution environment</h2>
+                <span class="exec-env-status" id="e2b-status-chip" role="status" hidden></span></div></div>
+              <p class="hint" id="exec-env-card-hint">Where a run's agents and scripts execute. Commits, pushes and PRs always stay here.</p>
+              <p class="hint exec-env-card-links" id="exec-env-card-links"></p>
+              <p class="hint exec-env-status-server" id="e2b-status-server" hidden></p>
+              <div class="drows">
+              <div class="field drow"><label class="drow-label" for="e2b-exec-env">Default execution environment</label>
+                <div class="drow-control"><div class="select-wrap"><select id="e2b-exec-env" class="select" data-setting="execEnv">
+                  <option value="local">Local</option><option value="e2b">E2B sandbox</option></select></div></div></div>
+              <div class="field drow" data-exec-backend="e2b"><label class="drow-label" for="e2b-max-sandboxes">Sandboxes at once</label>
+                <div class="drow-control"><input id="e2b-max-sandboxes" class="input" type="number" min="1" max="64" step="1" placeholder="4" data-setting="e2bMaxSandboxes"></div></div>
+              <div class="field drow" data-exec-backend="e2b"><label class="drow-label" for="e2b-max-wait">Max wait for an answer (min)</label>
+                <div class="drow-control"><input id="e2b-max-wait" class="input" type="number" min="5" max="1440" step="1" placeholder="240" data-setting="e2bMaxWaitMin"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-max-sandboxes">Sandboxes at once</label>
+                <div class="drow-control"><input id="docker-max-sandboxes" class="input" type="number" min="1" max="64" step="1" placeholder="2" data-setting="dockerMaxSandboxes"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-max-wait">Max wait for an answer (min)</label>
+                <div class="drow-control"><input id="docker-max-wait" class="input" type="number" min="5" max="1440" step="1" placeholder="240" data-setting="dockerMaxWaitMin"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-memory">Memory per sandbox</label>
+                <small class="hint drow-help">A size such as 4g, at least 512m.</small>
+                <div class="drow-control"><input id="docker-memory" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="4g" data-setting="dockerSandbox.memory"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-cpus">CPUs per sandbox</label>
+                <div class="drow-control"><input id="docker-cpus" class="input" type="number" min="0.5" max="256" step="0.5" placeholder="2" data-setting="dockerSandbox.cpus"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-pids">Processes per sandbox</label>
+                <div class="drow-control"><input id="docker-pids" class="input" type="number" min="64" max="65536" step="1" placeholder="2048" data-setting="dockerSandbox.pids"></div></div>
+              <div class="field drow" data-exec-backend="docker" hidden><label class="drow-label" for="docker-runtime">Container runtime</label>
+                <small class="hint drow-help">Optional: a stricter runtime Docker knows, such as runsc (gVisor). Empty uses Docker's default.</small>
+                <div class="drow-control"><input id="docker-runtime" class="input" type="text" spellcheck="false" autocomplete="off" placeholder="Docker's default" data-setting="dockerSandbox.runtime"></div></div>
+              </div>
+              <div class="add-project-actions" style="margin-top:14px"><small class="hint" id="e2b-settings-msg"></small>
+                <button type="button" class="btn btn-primary btn-sm" id="e2b-settings-save">Save</button></div>
+            </section>
           </section>
           <!-- /pane runs -->
 
@@ -856,7 +923,7 @@
               <div>
                 <div class="sub">Try features before they are finished; a switch applies at once, in every open tab, for everyone using this Worca.</div>
               </div>
-              <button type="button" class="btn btn-sm" id="flags-reset">Reset all</button>
+              <div class="topbar-actions"><button type="button" class="btn btn-sm" id="flags-reset">Reset all</button><span class="howto-slot" data-howto-slot="settings"></span></div>
             </div>
             <section class="card settings-card" id="flags-settings-card" data-min-level="simple">
               <p class="flags-warn" role="note">Labs features may change, break or disappear in any release.</p>
@@ -874,6 +941,7 @@
               <div>
                 <div class="sub">The assistant chat: how far one turn may go, which tools and websites it may use, and its saved history</div>
               </div>
+              <span class="howto-slot" data-howto-slot="settings"></span>
             </div>
 
             <!-- Ask Worca's engine (cascading-settings-design.md D17): user-only — the engine new chats start on and
@@ -893,6 +961,20 @@
                 <span class="drow-label" id="chatLinksInPanelLabel">Open chat links in the panel</span>
                 <small class="hint drow-help">File paths and web links in the chat's answers open in a tab of the tool panel beside the chat. Off: web links open a new browser tab and file paths stay text.</small>
                 <span class="drow-control" id="chatLinksInPanelHost"></span>
+              </div>
+              </div>
+            </section>
+            <!-- Shaper ask screens: who is asking, one row as on the Worca root folder card: the label with its stage chip
+                 and info tip, and in the control the composer role picker's own menu (the button is painted by
+                 mountRoleSetting under the flag only; saves on pick). -->
+            <section class="card settings-card" id="chat-role-card" data-min-level="simple" data-flag="shaperSmallRuns">
+              <div class="drows">
+              <div class="field drow">
+                <div class="label-row drow-label">
+                  <label for="chatRolePick" data-flag-chip="shaperSmallRuns">Your role</label>
+                  <button type="button" class="info-tip" aria-label="About your role">i<span class="tip-content hidden">Who is asking in the Shaper. Worca words its questions for you.</span></button>
+                </div>
+                <span class="drow-control" id="chatRoleHost"></span>
               </div>
               </div>
             </section>
@@ -977,10 +1059,13 @@
               <div>
                 <div class="sub">Named guardrail policies: built-ins plus your own sets, selected per pipeline run</div>
               </div>
+              <div class="topbar-actions">
               <button type="button" id="guardrail-create-btn" class="btn btn-primary" data-min-level="expert">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"><path d="M12 5v14M5 12h14"></path></svg>
                 Create guardrails
               </button>
+              <span class="howto-slot" data-howto-slot="settings"></span>
+              </div>
             </div>
             <p id="guardrails-msg" class="form-msg" aria-live="polite"></p>
             <div class="run-list" id="guardrails-list"></div>
@@ -993,6 +1078,7 @@
               <div>
                 <div class="sub">What worca remembers across runs and chats: the global rules and preferences every agent sees (a project's own memory is on its project page).</div>
               </div>
+              <span class="howto-slot" data-howto-slot="settings"></span>
             </div>
             <!-- A Memory defragment run uses its run engine's "Memory defragment" helper job (Models › Jobs › Helper jobs) when
                  that harness has one, else that harness's own Quick jobs role (Models › Jobs › Roles): app.js

@@ -10,12 +10,20 @@
 // run (spec §3.6); `prDeduped` (true: another run on the same open PR raises it, so this one reads In review, D8);
 // `watch` ({status, reason, fixRuns}), the run's Watch PR (§3.6a, statuses of src/core/pr-watch.mjs).
 // `memberPrs` ([pr]), a workspace run's member PRs (#784): the PR chip rolls them up (memberPrState).
+// A run on its source branch: `sameAsSource`, `sourceBranch` and History's `mergeBack` ({merged, members?}); a refused
+// merge back raises the finished run to Needs you (notMergedBackOf).
 // Projects, any way: `workMode` ('folder' | 'none', else read off `branch.workMode`; anything else is a git run),
 // `changes` ({state, counts}, a Folder run's; else `branch.changes`) and `gitChrome` (false: a git run while git is
 // missing). A finished run of these ships nothing, so its `word` and line differ from RUN_STATES[state].word (finishedWords).
+// `prUnknown` (true, with no `pr`): a pull request could exist and its status was never read. The internal state and the
+// actions (Create PR) are a ready run's, but nothing a person reads or filters by calls it ready: the model carries
+// `prUnknown`, PR_UNKNOWN_LOOK's word and muted icon, and the line "PR status unknown".
 import { runProgress, groupProgress, askWhat } from './run-progress.mjs';
 import { liveRoleRows } from './shape/role-review.mjs';
 import { parseAzurePrUrl } from './azure-remote.mjs';
+import { isNeedsYouHold, isConfirmHold } from './shape/ship-ledger.mjs';
+import { checkGroupLine } from './shape/verifier.mjs';
+import { HELD_TURN_WORD } from './shape/run-status.mjs';
 import { parseBitbucketPrUrl } from './bitbucket-remote.mjs';
 
 export const RUN_STATES = Object.freeze({
@@ -30,6 +38,9 @@ export const RUN_STATES = Object.freeze({
   'in-review': Object.freeze({ word: 'In review', dot: 'green', pulse: false, symbol: null }),
   merged: Object.freeze({ word: 'Merged', dot: 'violet', pulse: false, symbol: null }),
 });
+
+/** How a finished run (or group) whose PR status is unknown looks: Finished, with Branches' muted unknown icon. */
+export const PR_UNKNOWN_LOOK = Object.freeze({ word: 'Finished', dot: 'grey', icon: 'none' });
 
 export const ACTION_LABEL = Object.freeze({
   stop: 'Stop', pause: 'Pause', answer: 'Answer', resume: 'Resume', 'start-now': 'Start now', cancel: 'Cancel',
@@ -76,6 +87,8 @@ const ENDED = new Set(['done', 'stopped', 'error']);
 const PARKED = new Set(['paused', 'pausing', 'interrupted']);
 const LIVE = new Set(['starting', 'working', 'needs-you', 'paused']);
 const FINISHED = new Set(['ready', 'in-review', 'merged']);
+/** A run model state that means the run finished its work (ready to ship, in review or merged). */
+export const isFinishedState = (state) => FINISHED.has(state);
 const TICKET_STATE = Object.freeze({ scheduled: 'waiting', missed: 'waiting', firing: 'starting', fired: 'starting',
   failed: 'failed', canceled: 'stopped', skipped: 'stopped' });
 
@@ -239,17 +252,29 @@ const prOf = (r, watch) => {
   return memberPrState(members) || prState(own ? { ...own, fixing: true } : r.pr) || inBaseChip(r);
 };
 
+/** A run on its source branch (History `sameAsSource`) whose merge back was refused: its work stays on the run's own
+ *  branch until a person lands it. Its source branch (or a stand-in), else null. A member not tried yet (`merged: null`,
+ *  teardown still going) is not refused; a run with a PR of its own lands through that PR. */
+function notMergedBackOf(r, pr) {
+  const mb = r.sameAsSource === true && !pr && r.mergeBack && typeof r.mergeBack === 'object' ? r.mergeBack : null;
+  if (!mb) return null;
+  const refused = Array.isArray(mb.members) ? mb.members.some((m) => m && m.merged === false) : mb.merged === false;
+  return refused ? String(r.sourceBranch || 'its source branch') : null;
+}
+
 /** A finished run that needs a person without a question: its PR fails checks or conflicts with no fix round on it
- *  (D31), or its Watch PR stopped for a person (D23). runs-list.mjs prNeedsOf reads this for the Needs you section.
- *  It does not read `status`: its callers (runs-list.mjs needsYou's `prNeeds && s === 'done'`) gate on a done run,
- *  as runModel's own watchNeeds does. */
+ *  (D31), its Watch PR stopped for a person (D23), or its merge back was refused. runs-list.mjs prNeedsOf reads this
+ *  for the Needs you section. It does not read `status`: its callers (runs-list.mjs needsYou's `prNeeds && s === 'done'`)
+ *  gate on a done run, as runModel's own watchNeeds does. */
 export function finishedNeedsYou(run) {
   const r = run || {};
+  const watch = watchOf(r.watch);
+  const pr = prOf(r, watch);
+  // A merge back is the run's own, a round's too: unlike its PR, its origin cannot land it.
+  if (notMergedBackOf(r, pr)) return true;
   // pr-fix-rounds-stacking D8: a PR's state belongs to the run that opened it; a round only reports its outcome.
   // `prDeduped`: another run on the same open PR already raises it (D8, runs-list.mjs dedupeRows).
   if (roundOf(r) || r.prDeduped) return false;
-  const watch = watchOf(r.watch);
-  const pr = prOf(r, watch);
   if (pr && (pr.id === 'merged' || pr.id === 'closed')) return false;
   return !!(watch && watch.stopped) || !!(pr && pr.needsYou);
 }
@@ -260,7 +285,7 @@ export function finishedNeedsYou(run) {
 function roundLine(state, round, base, prog, finished) {
   if (!round) return { line: base, lineSaysState: false };
   if (state === 'working') {
-    const what = round.by === 'watch' && round.request ? round.request : (prog && prog.mode === 'stages' && prog.label) || 'working';
+    const what = (round.by === 'watch' || round.by === 'resolve') && round.request ? round.request : (prog && prog.mode === 'stages' && prog.label) || 'working';
     return { line: join('Running', `Round ${round.n}`, what), lineSaysState: true };
   }
   if ((LIVE.has(state) && !finished) || state === 'failed') return { line: join(`Round ${round.n}`, base), lineSaysState: false };
@@ -294,7 +319,9 @@ function finishedWords(r, mode) {
  * One run's model. Besides `line` (the canonical status line, with the stage), `barLine` is the working line beside
  * a stage bar: the step alone ('' when the step is the stage), or null when no bar names the stage or a round owns the line.
  * @param {object} run   see the header
- * @param {{memo?:object, now?:number, timeZone?:string}} [opts]  `memo` is runProgress's monotonic memo (MUTATED)
+ * @param {{memo?:object, now?:number, timeZone?:string, smallRunsOn?:boolean}} [opts]  `memo` is runProgress's monotonic memo
+ *   (MUTATED); `smallRunsOn` (the live shaperSmallRuns flag) with a marked run (`stepper.careRun`) names the coverage role
+ *   of the live role rows "Story criteria" (slice 12, D12)
  */
 export function runModel(run, opts = {}) {
   const r = run || {};
@@ -307,20 +334,25 @@ export function runModel(run, opts = {}) {
   const quiet = !!round || !!r.prDeduped;
   const watchNeeds = !quiet && !!(watch && watch.stopped) && String(r.status || '') === 'done' && r.pendingQuestion == null
     && !(pr && (pr.id === 'merged' || pr.id === 'closed'));
-  const state = watchNeeds ? 'needs-you' : stateOf(r, quiet && pr && pr.needsYou ? { ...pr, needsYou: false } : pr);
+  // A refused merge back (a round's too, never quieted): the work is not where the run put it, so a person lands it.
+  const unmerged = String(r.status || '') === 'done' && r.pendingQuestion == null ? notMergedBackOf(r, pr) : null;
+  const state = watchNeeds || unmerged ? 'needs-you' : stateOf(r, quiet && pr && pr.needsYou ? { ...pr, needsYou: false } : pr);
   const mode = workModeOf(r);
   const fin = state === 'ready' ? finishedWords(r, mode) : null;
+  const prUnknown = state === 'ready' && !fin && !pr && r.prUnknown === true;
   const prog = r.status ? runProgress(r, opts.memo || null) : null;
   const meta = RUN_STATES[state];
   // A PR-driven Needs you has no question to answer; its line is the chip's reason (QA 3) and its action View PR (D31).
-  const prNeeds = !quiet && state === 'needs-you' && r.pendingQuestion == null && (watchNeeds || !!(pr && pr.needsYou));
-  const actions = fin ? [] : watchNeeds ? ['open-pr', 'ask-changes'] : prNeeds ? ['open-pr']
+  // `prNeeds` is every finished run's Needs you without a question: a refused merge back too (`notMergedBack` says
+  // which; the run page's How to merge is its way on, so it has no model action).
+  const prNeeds = !!unmerged || (!quiet && state === 'needs-you' && r.pendingQuestion == null && (watchNeeds || !!(pr && pr.needsYou)));
+  const actions = fin || unmerged ? [] : watchNeeds ? ['open-pr', 'ask-changes'] : prNeeds ? ['open-pr']
     // An interrupted run is never stopped: it archives, and resumes too unless it never can (no resume point, its project gone).
     : r.status === 'interrupted' ? (r.resumable === false ? ['archive'] : ['resume', 'archive'])
     // D18: a held run's start is the feature's one Start now, so its member row offers none of its own.
     : r.ticket && r.ticket.held ? ACTIONS[state].filter((a) => a !== 'start-now') : ACTIONS[state];
-  const base = fin ? fin.line : state === 'starting' && mode === 'folder' ? 'Copying the folder'
-    : watchNeeds ? watch.line : prNeeds ? prReasonLine(pr) : singleLine(state, r, prog, pr, opts);
+  const base = fin ? fin.line : prUnknown ? 'PR status unknown' : state === 'starting' && mode === 'folder' ? 'Copying the folder'
+    : unmerged ? `Not merged back into ${unmerged}` : watchNeeds ? watch.line : prNeeds ? prReasonLine(pr) : singleLine(state, r, prog, pr, opts);
   const { line, lineSaysState } = roundLine(state, round, base, prog, prNeeds);
   // Beside a bar that names the stages (paintRunStatus), the line names only the step: "Working · Refine Plan".
   // '' when the step is the stage itself; null where the bar names no stage or the line is a round's own.
@@ -328,7 +360,8 @@ export function runModel(run, opts = {}) {
   // Review A12: the live role-review rows (or the Refine line) under the status line; null when there are none.
   // QA 6: "?" means Worca is asking. A run in Needs you through its PR (or a stopped Watch PR) is a plain amber dot.
   return { state, ...meta, ...(fin ? { word: fin.word } : {}), symbol: prNeeds ? null : meta.symbol, line, lineSaysState, barLine, actions: [...actions], pr, prNeeds,
-    round, progress: prog, roles: liveRoleRows(r, { stage: prog ? prog.stage : null }), ...(r.ticket && r.ticket.held ? { held: true } : {}) };
+    round, progress: prog, roles: liveRoleRows(r, { stage: prog ? prog.stage : null, criteria: opts.smallRunsOn === true && !!(r.stepper && r.stepper.careRun) }), ...(r.ticket && r.ticket.held ? { held: true } : {}),
+    ...(prUnknown ? { prUnknown: true, ...PR_UNKNOWN_LOOK } : {}), ...(unmerged ? { notMergedBack: unmerged } : {}) };
 }
 
 // The PR states that are still open (a group is In review while each of its runs has one).
@@ -347,7 +380,11 @@ const asPart = (m) => ({ state: doneLike(m) ? 'done' : m.state === 'failed' ? 'f
  */
 export function groupModel(group, opts = {}) {
   const g = group || {};
-  const members = (g.members || []).map((m) => runModel(m, { ...opts, memo: m.memo || null }));
+  // Slice 16 (D7): a member held for its turn (groupModelOf's `heldTurn`) keeps the mark, so the line can say it waits.
+  const members = (g.members || []).map((m) => {
+    const x = runModel(m, { ...opts, memo: m.memo || null });
+    return m.heldTurn === true ? { ...x, heldTurn: true } : x;
+  });
   const planning = g.planning ? runModel(g.planning, { ...opts, memo: g.planning.memo || null }) : null;
   const all = planning ? [planning, ...members] : members;
   const total = members.length;
@@ -374,25 +411,37 @@ export function groupModel(group, opts = {}) {
       case 'starting': return `${where} · starting`;
       case 'working': {
         const rd = current.round;
-        const what = rd && rd.by === 'watch' && rd.request ? rd.request : (current.progress && current.progress.label) || 'working';
+        const what = rd && (rd.by === 'watch' || rd.by === 'resolve') && rd.request ? rd.request : (current.progress && current.progress.label) || 'working';
         return rd ? `${where} · round ${rd.n} · ${what}` : `${where} · ${what}`;
       }
-      case 'needs-you': return `${where} · needs you`;
-      case 'paused': return `${where} · paused`;
+      case 'needs-you': return current.heldTurn ? `${where} · ${HELD_TURN_WORD}` : `${where} · needs you`;
+      case 'paused': return current.heldTurn ? `${where} · ${HELD_TURN_WORD}` : `${where} · paused`;
       case 'failed': return `${where} · failed`;
       // D18: a held run's predecessor is done, so "waiting for run N" would be stale; the feature's row says why.
       case 'waiting': return current.held ? `${where} · waiting` : idx > 0 ?`${where} · waiting for run ${idx}` : join(where, current.line.replace(/^Waiting · /, '').replace(/^Waiting$/, 'waiting'));
       case 'stopped': return `Stopped at ${where === 'Planning' ? 'planning' : `run ${idx + 1} of ${total}`}`;
-      case 'ready': return `Ready to ship · ${done} of ${total} done`;
+      case 'ready': return hold || `Ready to ship · ${done} of ${total} done`;
       case 'in-review': {
         // Distinct PRs: a chain shipped as One records the same PR on every run.
         const urls = new Set(members.filter((m) => m.pr && m.pr.id !== 'merged' && m.pr.id !== 'closed').map((m) => m.pr.url || `#${m.pr.number}`));
-        return `In review · ${plural(pr ? 1 : urls.size, 'PR')}`;
+        return hold || `In review · ${plural(pr ? 1 : urls.size, 'PR')}`;
       }
       default: return 'Merged';
     }
   };
-  const meta = RUN_STATES[state];
+  // Slice 11 (D7): the newest Verifier round holds a group whose members alone read ready; a passed or answered one does not.
+  // Slice 18 (D10): a feature already In review is taken only by a failed newest round, or held by an open confirmation.
+  const reviewing = state === 'in-review' && g.kind === 'feature';
+  const newest = (state === 'ready' || reviewing) && Array.isArray(g.checks) && g.checks.length ? checkGroupLine(g.checks.at(-1)) : null;
+  const verifier = newest && (state === 'ready' || newest.state === 'failed') ? newest : null;
+  if (verifier) state = verifier.state;
+  const hold = g.hold && (state === 'ready' || (reviewing && state === 'in-review' && isConfirmHold(g.hold))) ? String(g.hold) : null;
+  // Slice 7 (D3): a confirmation that is still open needs you (slice 9: so do the Verifier's notes) (amber, no "?": no run asks); any other hold waits.
+  const meta = isNeedsYouHold(hold) ? { ...RUN_STATES['needs-you'], symbol: null } : RUN_STATES[hold ? 'waiting' : state];
+  // A finished group with a run whose PR was never read is not Ready to ship, a passed Verifier check or not (a hold
+  // says its own words).
+  const prUnknown = state === 'ready' && !hold && members.some((m) => m.prUnknown);
+  const line = prUnknown ? `PR status unknown · ${done} of ${total} done` : verifier ? verifier.line : tail();
   const progress = groupProgress(members.map(asPart), { planning: planning ? asPart(planning) : null, memo: g.memo || null });
   // A group whose current member needs you only through its PR has no question to answer and nothing running there,
   // so it offers that PR, not Answer / Stop; `prNeeds` marks a group whose every member is finished. A PR- or
@@ -412,8 +461,13 @@ export function groupModel(group, opts = {}) {
     if (!seen.has(k)) { seen.add(k); prCount += 1; }
   }
   const prUrl = prCount === 1 ? prList[0].url || null : null;
-  return { kind: g.kind || 'chain', title: g.title || '', state, ...meta, symbol, line: tail(), actions: prNeedsCurrent ? [...current.actions]
+  return { kind: g.kind || 'chain', title: g.title || '', state, ...meta, symbol, line, actions: verifier ? []
+      : prNeedsCurrent ? [...current.actions]
       // D18: a held current run's start is the feature's one Start now: the group row offers none either.
-      : current && current.held ? ACTIONS[state].filter((a) => a !== 'start-now') : [...ACTIONS[state]],
-    prNeeds: prNeedsCurrent && all.every(doneLike), pr, prCount, prUrl, count: { done, total, text: `${done}/${total}` }, progress, current, members, planning };
+      : current && current.held ? ACTIONS[state].filter((a) => a !== 'start-now') : hold && state !== 'in-review' ? [] : [...ACTIONS[state]],
+    prNeeds: prNeedsCurrent && all.every(doneLike), pr, prCount, prUrl, count: { done, total, text: `${done}/${total}` }, progress, current, members, planning,
+    ...(hold ? { hold } : {}),
+    ...(prUnknown ? { prUnknown: true, ...PR_UNKNOWN_LOOK } : {}),
+    // Small runs slice 9 (D6): the newest round's fix runs ride along when its row says them.
+    ...(verifier ? { check: (({ round, state: st, gaps, fixRuns }) => ({ round, state: st, gaps, ...(fixRuns != null ? { fixRuns } : {}) }))(g.checks.at(-1)) } : {}) };
 }

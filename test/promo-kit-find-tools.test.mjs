@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findChrome, findFfmpeg, toolHints, which } from '../assets/promo-kit/tools/find-tools.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const only = (...ps) => { const set = new Set(ps); return (p) => set.has(p); };
 const none = () => null;
@@ -76,13 +77,20 @@ test('toolHints name the install command for the host OS', () => {
   assert.match(toolHints('win32').chrome, /Edge/);
 });
 
+test('toolHints in a remote sandbox point at the project environment build, not the host OS', () => {
+  const h = toolHints('linux', { env: { WORCA_EXEC_ENV: 'e2b' } });
+  assert.match(h.chrome, /remote sandbox \(e2b\).*no browser.*apt packages chromium and ffmpeg.*Build environment/);
+  assert.match(h.ffmpeg, /no ffmpeg.*apt packages chromium and ffmpeg/);
+  assert.match(toolHints('linux', { env: {} }).chrome, /sudo apt install chromium/);
+});
+
 test('loadDep: a staged copy of the kit (no node_modules beside it) finds worca deps through WORCA_APP_ROOT', async () => {
   const { mkdtempSync, mkdirSync, copyFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
   const { fileURLToPath, pathToFileURL } = await import('node:url');
   const repo = fileURLToPath(new URL('..', import.meta.url));
-  const stage = mkdtempSync(join(tmpdir(), 'promo-kit-stage-'));
+  const stage = tmpDir('promo-kit-stage-');
   const cwd = process.cwd();
   try {
     mkdirSync(join(stage, 'promo-kit', 'tools'), { recursive: true });
@@ -100,7 +108,7 @@ test('loadDep from a STAGED kit (no node_modules beside it) resolves worca deps 
   const { join } = await import('node:path');
   const { fileURLToPath, pathToFileURL } = await import('node:url');
   const repo = fileURLToPath(new URL('..', import.meta.url));
-  const run = await mkdtemp(join(tmpdir(), 'promo-staged-'));
+  const run = tmpDir('promo-staged-');
   try {
     await cp(join(repo, 'assets', 'promo-kit'), join(run, 'promo-kit'), { recursive: true });
     await writeFile(join(run, 'promo-kit', '.worca-app-root'), repo + '\n');

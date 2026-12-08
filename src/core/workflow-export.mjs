@@ -9,7 +9,8 @@
 //   applyExport(opts)    -> resolve + classify + apply resolutions + write
 //   exportWorkflow(opts) -> dispatcher: dryRun -> planExport else applyExport
 // opts = { workflowId, destination:'global'|'project', projectDir?, slug?,
-//          includeAgents=true, dryRun?, onConflict?, resolutions?, repoRoot? }
+//          includeAgents=true, dryRun?, onConflict?, resolutions?, repoRoot?,
+//          use='draft' (D17: 'draft' or a version number — what is exported) }
 
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -17,7 +18,7 @@ import { readFile, writeFile, mkdir, cp, readdir, rename } from 'node:fs/promise
 import { join, resolve, dirname, sep, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { readWorkflow, resolveGraph } from './workflows.mjs';
-import { exportGraphJson, workflowFileSlug, summarizeUnknownAgents } from './workflow-share.mjs';
+import { exportGraphJson, exportContentOf, workflowFileSlug, summarizeUnknownAgents } from './workflow-share.mjs';
 import { validatePluginDir, PLUGIN_NAME_RE } from './plugin-manifest.mjs';
 import { registryPortsFn } from './graph/registry-ports.mjs';
 import { validateGraph, formatIssue } from '../shared/graph/validate.mjs';
@@ -379,13 +380,16 @@ function deriveNodeIo(graph, tnode, nodeKey, { cycle = 1, channelDefs } = {}) {
 
 // ── Step 2: buildExportSet (shared deterministic core) ───────────────────────
 
-async function buildExportSet({ workflowId, destination, projectDir, slug, includeAgents = true, repoRoot }) {
-  const tpl = await readWorkflow(workflowId);
+async function buildExportSet({ workflowId, destination, projectDir, slug, includeAgents = true, repoRoot, use = 'draft' }) {
+  // D17: the content follows `use`; the skill itself (its default slug, so its /command) is the stored workflow's —
+  // the dialog previews the slug from that name, and exporting v1 after renaming the draft updates the same skill.
+  const row = await readWorkflow(workflowId);
+  const tpl = exportContentOf(row, use);
   if (!tpl) throw err(`workflow not found: ${workflowId}`, 'NOT_FOUND');
-  if (tpl.auto) throw err('the Auto entry has no graph to export — it is decided per run', 'UNSUPPORTED');
+  if (tpl.auto) throw err('the Auto entry has no graph to export; it is decided per run', 'UNSUPPORTED');
 
   const dest = resolveDest({ destination, projectDir });
-  const finalSlug = assertName(slug || slugify(tpl.name).slice(0, 48) || 'workflow', 'slug');
+  const finalSlug = assertName(slug || slugify(row.name).slice(0, 48) || 'workflow', 'slug');
 
   const registry = loadAgentRegistry();
   const channelDefs = collectChannelDefs(registry);     // custom channel kind/filename map (mirrors allocate())
@@ -397,7 +401,7 @@ async function buildExportSet({ workflowId, destination, projectDir, slug, inclu
   //    with resolveGraph's full node (tools/fanOut/askQuestions/model/effort/meta) and
   //    its consumes/produces (derived from ports + wires, §2). Flow cards (task/end/
   //    and/or/combine) are NOT dispatched — only agent nodes become steps.
-  const graph = await resolveGraph(destination === 'project' ? projectDir : null, workflowId, registry);
+  const graph = await resolveGraph(destination === 'project' ? projectDir : null, workflowId, registry, undefined, { use });
   // D19: the exported skill tree simulates the graph in Claude Code; a child-process
   // card has no rendering there yet. Refuse loudly rather than export a skill that
   // silently skips the gate.
@@ -410,13 +414,16 @@ async function buildExportSet({ workflowId, destination, projectDir, slug, inclu
   const manifest = buildGraphManifest(graph.template, graph.agentsByKey,
     { overlays: { nodes: graph.nodes, wires: graph.wires } });
   const tnodeById = new Map((graph.template.nodes || []).map((n) => [n.id, n]));
+  const offClaude = (rn) => typeof rn.engine === 'string' && rn.engine !== 'claude';
   const enrich = (cell) => {
     const rn = graph.nodes[cell.id] || {};
     const io = deriveNodeIo(graph, tnodeById.get(cell.id), rn.key, { channelDefs });
     return {
       nodeId: cell.id, key: rn.key, uiPhase: cell.uiPhase,
       tools: Array.isArray(rn.tools) ? rn.tools : [],
-      model: rn.model || null, effort: rn.effort || null,
+      // Worca's fallback model is nobody's choice: export no model (and so no effort) for it. A step pinned to another
+      // harness exports none either: Claude Code cannot run it.
+      model: rn.modelSource === 'worca-default' || offClaude(rn) ? null : (rn.model || null), effort: offClaude(rn) ? null : (rn.effort || null),
       fanOut: !!rn.fanOut, askQuestions: !!rn.askQuestions,
       reads: io.reads, writes: io.writes,
     };
@@ -451,7 +458,7 @@ async function buildExportSet({ workflowId, destination, projectDir, slug, inclu
       // plugin is re-imported into worca where forms work.
       const formIds = Object.keys((registry[node.key] && registry[node.key].ask && registry[node.key].ask.forms) || {});
       if (formIds.length) {
-        warnings.push(`node "${node.key}": ask form(s) ${formIds.join(', ')} are not exported — `
+        warnings.push(`node "${node.key}": ask form(s) ${formIds.join(', ')} are not exported; `
           + 'a console subagent has no worca form host and falls back to generic questions.');
       }
     }
@@ -492,7 +499,7 @@ async function buildExportSet({ workflowId, destination, projectDir, slug, inclu
   // skill that fails at its first dispatch, with no signal until run time.
   if (!includeAgents && agents.length) {
     warnings.push(
-      `agents NOT exported (includeAgents=false): the skill dispatches ${agents.map((a) => a.stem).join(', ')} — ` +
+      `agents NOT exported (includeAgents=false): the skill dispatches ${agents.map((a) => a.stem).join(', ')}; ` +
       `those agents must already exist under the destination's .claude/agents or the skill will fail at dispatch.`,
     );
   }
@@ -500,7 +507,8 @@ async function buildExportSet({ workflowId, destination, projectDir, slug, inclu
   // ── Stamp lineage identity shared by every emitted file ──
   const ident = { workflow: tpl.id, version: tpl.version || 1, updatedAt: tpl.updatedAt || '' };
 
-  return { tpl, template: graph.template, dest, slug: finalSlug, resolved, nodes, loops, agents, depSkills, ident, warnings, includeAgents, agentSrcCache: new Map() };
+  // title: the skill's description and heading name the workflow itself, like its slug (D17).
+  return { tpl, title: row.name, template: graph.template, dest, slug: finalSlug, resolved, nodes, loops, agents, depSkills, ident, warnings, includeAgents, agentSrcCache: new Map() };
 }
 
 // ── Step 3: SKILL.md generation ──────────────────────────────────────────────
@@ -512,18 +520,18 @@ function instanceKey(resolved, instanceId) {
 }
 
 function makeSkillMd(set, nameFor) {
-  const { tpl, slug, resolved, nodes, loops } = set;
+  const { title, slug, resolved, nodes, loops } = set;
   const desc = (
-    `Run the "${tpl.name}" workflow (exported from Worca) end-to-end in this repo: ` +
+    `Run the "${title}" workflow (exported from Worca) end-to-end in this repo: ` +
     `${resolved.steps.map((g) => g.map((n) => n.uiPhase).join('+')).join(' → ')}. ` +
     `Clarify asks you real questions; feedback loops iterate on critical/major issues.`
-  ).replace(/\n+/g, ' ');   // collapse any newline (e.g. from tpl.name) so the quoted scalar stays one line
+  ).replace(/\n+/g, ' ');   // collapse any newline (e.g. from the title) so the quoted scalar stays one line
 
   const L = [];
-  // description is YAML-quoted: tpl.name may contain ':', '#', or quotes that would otherwise
+  // description is YAML-quoted: the title may contain ':', '#', or quotes that would otherwise
   // break the frontmatter fence. slug is already validated to [A-Za-z0-9._-], so it needs none.
   L.push('---', `name: ${slug}`, `description: ${yamlScalar(desc)}`, '---', '');
-  L.push(`# ${tpl.name} — exported pipeline`, '');
+  L.push(`# ${title} — exported pipeline`, '');
   L.push('Run this pipeline yourself (you are the runner). Recommended: launch Claude Code with',
          '`--permission-mode acceptEdits` so subagent edits do not block on prompts.', '');
 
@@ -892,7 +900,7 @@ export async function applyExport(opts) {
     if (choice && RESOLUTION_CHOICES.includes(choice) && t.action === 'conflict' &&
         Array.isArray(t.options) && !t.options.includes(choice)) {
       throw err(`resolution '${choice}' is not valid for ${t.path} (offered: ${t.options.join(', ')}); ` +
-        `a non-namespaceable file cannot be namespaced — choose 'overwrite', or a different --slug.`, 'BAD_REQUEST');
+        `a non-namespaceable file cannot be namespaced; choose 'overwrite', or a different --slug.`, 'BAD_REQUEST');
     }
   }
 
@@ -930,7 +938,7 @@ export async function applyExport(opts) {
       const d = decisionFor(skillTarget);
       if (d !== 'noop' && !writes(d)) {                  // noop = on-disk already == our namespaced SKILL.md
         throw err(`refusing a broken export: ${nsKeys.size} agent(s) would be namespaced (dispatched as ` +
-          `<slug>-<stem>), but SKILL.md (${skillTarget.path}) would be ${d === 'keep' ? 'kept' : 'skipped'} — ` +
+          `<slug>-<stem>), but SKILL.md (${skillTarget.path}) would be ${d === 'keep' ? 'kept' : 'skipped'}; ` +
           `the on-disk skill would still dispatch the old plain names, orphaning the namespaced agents. ` +
           `Resolve the SKILL.md conflict with 'overwrite', or choose a different --slug.`, 'CONFLICT');
       }
@@ -1038,20 +1046,22 @@ async function readTextOrNull(path) {
 /**
  * Plan (dryRun) or write a plugin folder for one saved v2 workflow.
  * @param {{workflowId:string, targetDir:string, pluginName?:string, keepVersion?:boolean,
- *          dryRun?:boolean, repoRoot?:string}} opts
+ *          dryRun?:boolean, repoRoot?:string, use?:'draft'|number}} opts  `use` (D17): what is exported, the draft
+ *          (default) or that saved version; the slug stays the workflow id's either way
  * @returns {Promise<{dir, name, slug, version, created:string[], updated:string[], noop:string[],
  *   skipped:Array<{path:string, reason:string}>, conflicts:[], warnings:string[], orphans:[],
  *   written:string[], validation:{ok:boolean, problems:Array}|null,
  *   builtins:{agents:string[], scripts:string[]}}>}
  * Error codes: BAD_REQUEST | NOT_FOUND | UNSUPPORTED | INVALID_GRAPH | CONFLICT | MISSING_SKILL
  */
-export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, keepVersion = false, dryRun = false, repoRoot } = {}) {
+export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, keepVersion = false, dryRun = false, repoRoot, use = 'draft' } = {}) {
   if (!workflowId || typeof workflowId !== 'string') throw err('workflowId is required', 'BAD_REQUEST');
   if (!targetDir || typeof targetDir !== 'string' || !targetDir.trim()) throw err('a target plugin folder is required', 'BAD_REQUEST');
   const dir = resolve(targetDir);
+  // D17: the graph follows `use`; the plugin's identity (slug, manifest description, export entry) is the stored row's.
   const tpl = await readWorkflow(workflowId);
-  if (!tpl) throw err(`workflow not found: ${workflowId}`, 'NOT_FOUND');
-  const payload = await exportGraphJson(workflowId);            // UNSUPPORTED for a v1 row
+  if (!exportContentOf(tpl, use)) throw err(`workflow not found: ${workflowId}`, 'NOT_FOUND');
+  const payload = await exportGraphJson(workflowId, { use });   // UNSUPPORTED for a v1 row
   const slug = workflowFileSlug(tpl.id);
   const warnings = [];
 
@@ -1067,10 +1077,10 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   const askedName = typeof pluginName === 'string' && pluginName.trim() ? pluginName.trim() : '';
   const name = askedName || (existing && typeof existing.name === 'string' && existing.name.trim()) || basename(dir);
   if (!PLUGIN_NAME_RE.test(name) || name.length > 64) {
-    throw err(`plugin name must be kebab-case — lowercase letters, digits and hyphens (got "${name}")`, 'BAD_REQUEST');
+    throw err(`plugin name must be kebab-case: lowercase letters, digits and hyphens (got "${name}")`, 'BAD_REQUEST');
   }
   if (existing && askedName && existing.name !== askedName) {
-    throw err(`${dir} is plugin "${existing.name}" — pass --name ${existing.name} to update it, or choose another folder`, 'CONFLICT');
+    throw err(`${dir} is plugin "${existing.name}"; pass --name ${existing.name} to update it, or choose another folder`, 'CONFLICT');
   }
 
   // ── The stored graph must be runnable HERE before it is shared: a stranded
@@ -1101,7 +1111,7 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   }
   if (foreign.length) {
     const list = foreign.map((f) => `"${f.key}" (owned by plugin "${f.plugin}")`).join(', ');
-    throw err(`cannot bundle ${list} — a shared workflow bundles only your own agents; ` +
+    throw err(`cannot bundle ${list}; a shared workflow bundles only your own agents; ` +
       'the recipient installs that plugin alongside, or you duplicate the agent under your own name', 'UNSUPPORTED');
   }
   if (builtins.length) warnings.push(`built-in agent(s) not bundled (present on every Worca host): ${builtins.join(', ')}`);
@@ -1122,7 +1132,7 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   }
   if (foreignScripts.length) {
     const list = foreignScripts.map((f) => `"${f.key}" (owned by plugin "${f.plugin}")`).join(', ');
-    throw err(`cannot bundle ${list} — a shared workflow bundles only your own scripts; `
+    throw err(`cannot bundle ${list}; a shared workflow bundles only your own scripts; `
       + 'the recipient installs that plugin alongside, or you duplicate the script under your own name', 'UNSUPPORTED');
   }
   if (builtinScripts.length) warnings.push(`built-in script(s) not bundled (present on every worca host): ${builtinScripts.join(', ')}`);
@@ -1175,8 +1185,8 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
       scratchCases = cases.filter((k) => k.cwd && k.cwd.kind === 'scratch');
       const dropped = cases.length - scratchCases.length;
       if (dropped) {
-        warnings.push(`script "${key}": ${dropped} test case(s) that run in a project folder were not bundled `
-          + '— a shared case runs in a scratch folder');
+        warnings.push(`script "${key}": ${dropped} test case(s) that run in a project folder were not bundled`
+          + '; a shared case runs in a scratch folder');
       }
     }
     // The shipped set FOLLOWS the author's: a file an earlier export wrote is
@@ -1193,7 +1203,7 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   }
   for (const s of depSkills) {
     const skillMd = join(dir, 'skills', s.skill, 'SKILL.md');
-    if (s.skipped) skipped.push({ path: skillMd, reason: `skill "${s.skill}" ships with Worca (${s.resolvedFrom}) — not bundled` });
+    if (s.skipped) skipped.push({ path: skillMd, reason: `skill "${s.skill}" ships with Worca (${s.resolvedFrom}); not bundled` });
     else if (!s.fill) noop.push(skillMd);                          // already in the folder: never touched
     else targets.push({ path: skillMd, copyFrom: join(s.srcDir, 'SKILL.md') });
   }
@@ -1214,7 +1224,7 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   const changed = created.length + updated.length > 0;
   const manifest = existing ? { ...existing } : {
     name, version: '0.1.0',
-    description: `Workflows shared from Worca — ${tpl.name}`,
+    description: `Workflows shared from Worca: ${tpl.name}`,
     engines: { 'worca-cc-api': '>=4 <5' },
   };
   if (!manifest.name) manifest.name = name;
@@ -1222,7 +1232,7 @@ export async function exportWorkflowPlugin({ workflowId, targetDir, pluginName, 
   if (existing && changed && !keepVersion) {
     const next = bumpPatch(version);
     if (next) version = next;
-    else warnings.push(`manifest version "${version}" is not plain x.y.z — left unchanged (bump it yourself before publishing)`);
+    else warnings.push(`manifest version "${version}" is not plain x.y.z; left unchanged (bump it yourself before publishing)`);
   }
   if (version) manifest.version = version;
   const prevWorca = existing && existing.worca && typeof existing.worca === 'object' && !Array.isArray(existing.worca) ? existing.worca : {};

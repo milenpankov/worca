@@ -114,6 +114,13 @@ export function effortsOn(m, engine) {
   return list.filter((e) => mapped.has(e));
 }
 
+/** The efforts a pinned pick of `m` may send on `engine`: the model's own, in its order, then what effortsOn(m, engine)
+ *  adds (the harness's mapped ones). */
+export function pickEffortsOn(m, engine) {
+  const own = Array.isArray(m?.efforts) ? m.efforts : [];
+  return [...own, ...effortsOn(m, engine).filter((e) => !own.includes(e))];
+}
+
 /** A free catalog id for a model `upstreamId` reached through `provider` ('openai', 'copilot', 'anthropic', or 'gw' for a
  *  routing-env endpoint): the id is worca's handle, the upstream id is what the endpoint is sent. */
 export function suggestModelHandle(upstreamId, provider = 'gw') {
@@ -124,8 +131,8 @@ export function suggestModelHandle(upstreamId, provider = 'gw') {
 /** "Runs on Claude Code and OpenAI Codex — …" for the model editor: what a connection reaches, in words. */
 export function runsOnText(connection) {
   const hs = harnessesOf({ connection });
-  if (connection.kind === 'signin') return `Runs on ${engineLabel(connection.engine)} only — a subscription works in its own harness.`;
-  if (connection.kind === 'env') return 'Runs on Claude Code only — the routing env is Claude Code\'s.';
+  if (connection.kind === 'signin') return `Runs on ${engineLabel(connection.engine)} only. A subscription works in its own harness.`;
+  if (connection.kind === 'env') return 'Runs on Claude Code only. The routing env is Claude Code\'s.';
   return hs.includes('codex')
     ? `Runs on Claude Code (through worca's bridge) and ${engineLabel('codex')} (directly).`
     : `Runs on Claude Code, through worca's bridge. ${engineLabel('codex')} reaches only an OpenAI-compatible Responses endpoint without OpenRouter routing.`;

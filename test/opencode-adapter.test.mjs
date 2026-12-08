@@ -3,8 +3,7 @@
 // preflight and the spawn path.
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, mkdtempSync, rmSync, writeFileSync, realpathSync, existsSync, chmodSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, rmSync, writeFileSync, realpathSync, existsSync, chmodSync } from 'node:fs';
 import { join } from 'node:path';
 import {
   buildOpencodeArgs, createOpencodeNormalizer, classifyOpencodeError, opencodeSessionOf, OPENCODE_SESSION_PREFIX,
@@ -16,6 +15,7 @@ import { EVENT_TYPES, isNormalized } from '../src/core/engines/events.mjs';
 import { CAPABILITY_KEYS } from '../src/core/engines/capabilities.mjs';
 import { fakeOpencode, opencodeReplyLines } from './helpers/fake-opencode.mjs';
 import { useTempHome } from './helpers/temp-home.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const FIX = new URL('./fixtures/opencode/', import.meta.url);
 const text = (name) => readFileSync(new URL(name, FIX), 'utf8');
@@ -23,7 +23,7 @@ const frames = (name) => text(name).split('\n').filter(Boolean).map((l) => JSON.
 const POSIX = process.platform === 'win32' ? { skip: 'POSIX shell fixtures' } : {};
 useTempHome(after);
 const dirs = [];
-const tmp = () => { const d = mkdtempSync(join(tmpdir(), 'worca-opencode-')); dirs.push(d); return d; };
+const tmp = () => { const d = tmpDir('worca-opencode-'); dirs.push(d); return d; };
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 const replay = (name, opts) => { const n = createOpencodeNormalizer(opts); return { events: frames(name).flatMap((f) => n.push(f)), final: n.finish() }; };
 
@@ -258,8 +258,12 @@ test('rule plan: tools removed are held; command and path rules are partial; Web
   const p = opencodeRulePlan({ deny: ['Bash(git push)', 'Bash(git push:*)', 'Bash(curl)', 'Read(.env*)', 'Read(//**/.worca-cc/settings.json)',
     'Edit(/src/gen/**)', 'Edit(//etc/**)', 'Read(~/.ssh/**)', 'WebFetch', 'WebSearch', 'mcp__github__delete_repo', 'mcp__slack', 'Agent'] }, { cwd, home: '/home/u' });
   assert.deepEqual(p.permission.bash, { 'git push': 'deny', 'git push *': 'deny', curl: 'deny' });
-  assert.deepEqual(p.permission.read, { '.env*': 'deny', '*/.env*': 'deny', '.worca-cc/settings.json': 'deny', '*/.worca-cc/settings.json': 'deny', '../../home/u/.ssh/**': 'deny' });
-  assert.deepEqual(p.permission.edit, { 'src/gen/**': 'deny', '../../etc/**': 'deny' });
+  // A path outside the cwd in both forms: OpenCode 1 matches `../…`, OpenCode 2 only the absolute path.
+  assert.deepEqual(p.permission.read, { '.env*': 'deny', '*/.env*': 'deny', '.worca-cc/settings.json': 'deny', '*/.worca-cc/settings.json': 'deny', '../../home/u/.ssh/**': 'deny', '/home/u/.ssh/**': 'deny' });
+  assert.deepEqual(p.permission.edit, { 'src/gen/**': 'deny', '../../etc/**': 'deny', '/etc/**': 'deny' });
+  // Inside the cwd: the relative form only (both majors match it).
+  assert.deepEqual(opencodeRulePlan({ deny: ['Read(~/repo/secret.txt)', 'Edit(//work/repo/gen/**)'] }, { cwd, home: '/work' }).permission,
+    { read: { 'secret.txt': 'deny' }, edit: { 'gen/**': 'deny' } });
   assert.equal(p.permission.webfetch, 'deny');
   assert.equal(p.permission.websearch, 'deny');
   assert.equal(p.permission.github_delete_repo, 'deny');
@@ -313,12 +317,17 @@ async function withEnv(vars, fn) {
 const OPT_IN = 'WORCA_OPENCODE_ALLOW_DEFAULT_MODEL';
 const NO_CREDENTIALS = '└  0 credentials\n└  0 environment variables';
 
-test('preflight: missing binary refuses; no credentials refuses unless every spawn names a model or the user opted in; credentials pass', POSIX, async () => {
+test('preflight: missing binary refuses; no credentials warns (only Zen\'s free models run); credentials pass', POSIX, async () => {
   await withEnv({ [OPT_IN]: undefined }, async () => {
     assert.match((await opencodePreflight({ bin: join(tmp(), 'nope') })).refusal, /WORCA_OPENCODE_BIN/);
+    assert.equal((await opencodePreflight({ bin: join(tmp(), 'nope') })).cause, 'missing');
     const none = fakeOpencode(tmp(), 'x', { providersText: NO_CREDENTIALS }).bin;
-    assert.match((await opencodePreflight({ bin: none })).refusal, /no provider credentials.*OpenCode Zen.*WORCA_OPENCODE_ALLOW_DEFAULT_MODEL=1/);
+    // The readiness check knows no model: a run naming a Zen model (opencode/…) starts, so the harness is ready.
+    const readiness = await opencodePreflight({ bin: none });
+    assert.equal(readiness.refusal, undefined, 'readiness: no refusal');
+    assert.match(readiness.warning, /no provider credentials.*OpenCode Zen.*opencode auth login/);
     assert.match((await opencodePreflight({ bin: none, defaultModel: false })).warning, /no provider credentials/, 'a model chosen for every spawn');
+    assert.match((await opencodePreflight({ bin: none, defaultModel: true })).refusal, /names no model/, 'a spawn without a model still refuses');
     assert.deepEqual(await opencodePreflight({ bin: fakeOpencode(tmp(), 'x').bin }), {});
     assert.match((await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { providersText: '???' }).bin })).warning, /could not tell/);
   });
@@ -344,7 +353,7 @@ test('preflight: the credential check sees the env the agent gets — a key scru
   chmodSync(bin, 0o755);
   await withEnv({ [OPT_IN]: undefined, ANTHROPIC_API_KEY: 'worca-only' }, async () => {
     assert.deepEqual(await opencodePreflight({ bin }), {}, 'no scrub: the agent gets the key too');
-    assert.match((await opencodePreflight({ bin, envScrub: true })).refusal, /no provider credentials in the agent's environment/);
+    assert.match((await opencodePreflight({ bin, envScrub: true })).warning, /no provider credentials in the agent's environment/);
     assert.deepEqual(await opencodePreflight({ bin, envScrub: true, envAllowlist: ['ANTHROPIC_API_KEY'] }), {});
   });
 });
@@ -359,13 +368,14 @@ test('spawn: no model refuses before anything starts, unless the user opted in',
   await withEnv({ [OPT_IN]: '1' }, async () => assert.equal((await runOpencodeProcess({ cwd: tmp(), bin: fake.bin, prompt: 'x' })).text, 'done'));
 });
 
-test('preflight: 1.x reads providers list, 2.x reads auth list; both pass with credentials and warn/refuse without', POSIX, async () => {
+test('preflight: 1.x reads providers list, 2.x reads auth list; both pass with credentials and warn without', POSIX, async () => {
   // 1.x: the providers list decides.
   for (const version of ['1.19.3', '0.0.0-dev-202610130450']) assert.deepEqual(await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { version }).bin }), {}, version);
   // 2.x: auth list --standalone --format json decides; an unparseable document warns.
   assert.deepEqual(await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { version: '2.3.2', authText: '[{"id":"a","connections":[{"type":"env","name":"ANTHROPIC_API_KEY"}]}]' }).bin }), {});
   const noCreds = await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { version: '2.3.2', authText: '[]' }).bin });
-  assert.match(noCreds.refusal, /no provider credentials.*OpenCode Zen/, 'no opt-in: refusal');
+  assert.match(noCreds.warning, /no provider credentials.*OpenCode Zen/, 'no opt-in: still only a warning');
+  assert.equal(noCreds.refusal, undefined);
   assert.match((await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { version: '2.3.2', authText: '[]' }).bin, defaultModel: false })).warning, /no provider credentials/);
   assert.match((await opencodePreflight({ bin: fakeOpencode(tmp(), 'x', { version: '2.3.2', authText: 'garbled' }).bin })).warning, /could not tell/);
 });
@@ -397,7 +407,7 @@ test('spawn: prompt on stdin; system prompt, rules and MCP ride OPENCODE_CONFIG_
   assert.equal(cfg.agent['worca-node'].mode, 'primary');
   assert.equal(cfg.agent['worca-node'].steps, undefined, 'no turn cap, no step limit');
   // No fan-out: no sub-agent at all — OpenCode's built-in ones are removed and the task tool is denied.
-  assert.deepEqual(cfg.agent['worca-node'].permission, { task: 'deny' });
+  assert.deepEqual(cfg.agent['worca-node'].permission, { task: 'deny', execute: 'deny' }, 'no Code Mode: its session_move would leave the cwd-relative rules behind');
   assert.deepEqual(cfg.agent.general, { disable: true });
   assert.deepEqual(cfg.agent.explore, { disable: true });
   assert.equal(cfg.agent['worca-investigator'], undefined);
@@ -409,6 +419,20 @@ test('spawn: prompt on stdin; system prompt, rules and MCP ride OPENCODE_CONFIG_
   assert.deepEqual(readFileSync(join(cwd, 'AGENTS.md'), 'utf8'), '# rules');
 });
 
+test('spawn: the investigator\'s read allow repeats the run\'s read rules after it, and a bare Read keeps reading off', POSIX, async () => {
+  for (const [deny, want] of [
+    [['Read(.env*)', 'Edit(src/**)'], { '*': 'allow', '.env*': 'deny', '*/.env*': 'deny' }],
+    [['Read'], 'deny'],
+  ]) {
+    const fake = fakeOpencode(tmp(), null, { lines: frames('task-subagent.jsonl'), exportDoc: JSON.parse(text('export-subsession.json')) });
+    await runOpencodeProcess({ cwd: tmp(), bin: fake.bin, prompt: 'go', model: 'anthropic/x', allowedTools: ['Read', 'Agent'], permissionRules: { deny } });
+    const p = fake.config().agent['worca-investigator'].permission;
+    assert.deepEqual(p.read, want, `${deny}: the run's read rules still hold for the investigator`);
+    assert.deepEqual(Object.keys(p.read === 'deny' ? {} : p.read)[0], p.read === 'deny' ? undefined : '*', 'the allow comes first, so the denies after it win');
+    assert.equal(p['*'], 'deny');
+  }
+});
+
 test('spawn: a fan-out node gets the investigator sub-agent; its spend joins the result', POSIX, async () => {
   const lines = frames('task-subagent.jsonl');
   const fake = fakeOpencode(tmp(), null, { lines, exportDoc: JSON.parse(text('export-subsession.json')) });
@@ -418,9 +442,9 @@ test('spawn: a fan-out node gets the investigator sub-agent; its spend joins the
   const cfg = fake.config();
   assert.equal(cfg.agent['worca-investigator'].mode, 'subagent');
   assert.match(cfg.agent['worca-investigator'].prompt, /^\{file:/);
-  // The node reaches worca's investigator only; the investigator edits nothing, has no shell and no sub-agents.
-  assert.deepEqual(cfg.agent['worca-node'].permission, { task: { '*': 'deny', 'worca-investigator': 'allow' } });
-  assert.deepEqual(cfg.agent['worca-investigator'].permission, { edit: 'deny', bash: 'deny', task: 'deny' });
+  // The node reaches worca's investigator only; the investigator only reads and searches: every other tool is denied.
+  assert.deepEqual(cfg.agent['worca-node'].permission, { task: { '*': 'deny', 'worca-investigator': 'allow' }, execute: 'deny' });
+  assert.deepEqual(cfg.agent['worca-investigator'].permission, { '*': 'deny', read: { '*': 'allow' }, glob: 'allow', grep: 'allow', list: 'allow', external_directory: 'allow' });
   assert.deepEqual(cfg.agent.general, { disable: true });
   assert.deepEqual(fake.exported(), ['ses_ee2c6ffe4ffe2lbboOzQjzEkHc']);
   // What the sub-agent did reaches the audit, under its task call.

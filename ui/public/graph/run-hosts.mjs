@@ -2,8 +2,8 @@
 //
 // The four run-graph HOSTS. One renderer (view.mjs) + one decor pass
 // (run-decor.mjs) mounted with per-host mode, zoom clamp, wheel policy and
-// sizing. `focus` is the glance's Live view: look-only like `static`, framed on
-// the running steps rather than the whole graph. Nothing here knows about the
+// sizing. `focus` is the Live workflow card's step view (run page restyle 12): look-only
+// like `static`, framed on the running steps rather than the whole graph. Nothing here knows about the
 // app's run model — app.js hands it a manifest + a decor bag and gets clicks back.
 //
 // Measurement: `viewport` is a FUNCTION `() => ({left, top, width, height})`
@@ -32,11 +32,11 @@ export const NAV_BTNS = [
   ['center', 'Fit graph to view', '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="4.5" y="4.5" width="15" height="15" rx="2.5"></rect><circle cx="12" cy="12" r="2.6" fill="currentColor" stroke="none"></circle></svg>'],
 ];
 /** Air around the focused cards, in world px, so their edges and glow clear
- *  the fog's ring (the neighbours beyond are what fades). */
+ *  the step view's 20px edge band (runs/run-chrome.css: the neighbours beyond are what fades). */
 export const FOCUS_PAD = 24;
-/** The share of the panel (each axis) the focused cards are fitted into. The fog
- *  (style.css `.rd-live .run-flow-wrap` mask) is clear up to the same fraction of
- *  its radius, so a fit never parks a running step in the mist at the edges. */
+/** The share of the well (each axis) the whole graph is fitted into while nothing runs yet. The step view's dotted
+ *  ground (runs/run-chrome.css `.rwf[data-view="step"] .rwf-well::before` mask) is clear up to the same fraction
+ *  of its radius, so such a fit stays on the clear ground. */
 export const FOCUS_CLEAR = 0.6;
 /** Chat P3 `card` host (the chat run card's graph well, U9): the Workflows rendering at a chat zoom. The well width
  *  picks the zoom between CARD_ZOOM_MIN and CARD_ZOOM (CARD_ZOOM_NARROW under CARD_NARROW_W px). #959: the floor is
@@ -82,6 +82,14 @@ export function fitInto(b, vw, vh, { zoomMin = 0.3 } = {}) {
   return { x: f.tx, y: f.ty, z: f.z };
 }
 
+/** The Live view's camera while a step runs (or is parked): the step(s) at 1×, centred, the way the run page's Live
+ *  view showed them before it moved into the card's narrow right column. Only when they do not fit the whole box at
+ *  1× (parallel steps) does it zoom out, just enough to keep them all in. `b` is focusBoundsFor's box, `r` the host's. */
+export function focusZoomOn(b, r) {
+  const z = Math.max(0.3, Math.min(1, r.width / b.w, r.height / b.h));
+  return { x: r.width / 2 - (b.x + b.w / 2) * z, y: r.height / 2 - (b.y + b.h / 2) * z, z };
+}
+
 /** The node-id set as a string — a change of it is the ONE structural change
  *  short of a new run (the manifest is never rewritten mid-run, spec §5.8). */
 const nodeSig = (stepper) => manifestNodes(stepper).map((n) => n.id).join(',');
@@ -122,7 +130,7 @@ export function mountRunGraph(hostEl, opts = {}) {
   // Static (the Running list card): fit BOTH axes into (width − 32, 300 − 32),
   // 0.3–1×. CSS scrollable overflow only extends rightwards, so a graph that is
   // wider than the card even at the 0.3 floor is LEFT-aligned and the host is
-  // widened inline; `.gv-wrap-static{overflow-x:auto}` then scrolls it natively.
+  // widened inline; the wrap's own `overflow-x:auto` (.run-flow-wrap) then scrolls it natively.
   function fitStatic() {
     // FIRST, before ANY measurement: `.gv-stage` is `inset:0` inside
     // `.run-flow.gv-host`, so `view.readRect()` returns the HOST's box — including
@@ -215,14 +223,16 @@ export function mountRunGraph(hostEl, opts = {}) {
     });
   }
 
-  // Focus (the glance's Live view): the running steps' cards, padded, fitted into
-  // the clear middle of the host (FOCUS_CLEAR per axis) at ≤ 1×; nothing running
-  // yet frames the whole graph. The host never resizes itself — the panel's CSS
-  // owns its box.
+  // Focus (the Live workflow card's step view): the running steps' cards, padded,
+  // at 1× and centred (focusZoomOn); nothing running yet fits the whole graph into
+  // the clear middle of the host (FOCUS_CLEAR per axis). The host never resizes
+  // itself — the card's CSS owns its box.
   function fitFocus() {
     const r = view.readRect();
     if (!(r.width > 0) || !(r.height > 0)) return;
-    const b = (focus.length && focusBoundsFor(view, focus, view.sessionSpecs())) || view.bounds(FOCUS_PAD);
+    const fb = focus.length ? focusBoundsFor(view, focus, view.sessionSpecs()) : null;
+    if (fb) { view.setTransform(focusZoomOn(fb, r)); return; }
+    const b = view.bounds(FOCUS_PAD);
     if (!b) return;
     const cw = r.width * FOCUS_CLEAR, ch = r.height * FOCUS_CLEAR;
     const f = fitInto(b, cw, ch, { zoomMin });

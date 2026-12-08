@@ -4,7 +4,7 @@
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
@@ -14,6 +14,7 @@ import { _resetForTests as closeDbForTests } from '../src/core/db.mjs';
 import { projectKey } from '../src/core/store.mjs';
 import { _testing as gitInfo } from '../src/core/git-info.mjs';
 import * as azurePr from '../src/core/pr/azure.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 
@@ -62,7 +63,7 @@ test('POST /api/ask/refs/resolve: a body that is not a short list of strings is 
 });
 
 test('POST /api/ask/refs/resolve: runs by History id or live id; chats by id; composer threads and unknown ids are misses', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-ask-refs-'));
+  const dir = tmpDir('worca-cc-ask-refs-');
   tmpDirs.push(dir);
   const saved = await seedPipeline(dir, { title: 'Saved plan', status: 'done', steps: [] });
   const parked = await seedPipeline(dir, { title: 'Parked', status: 'paused', resumePoint: { pauseReason: 'cost_total' }, steps: [] });
@@ -108,11 +109,11 @@ test('POST /api/ask/refs/resolve: GitHub through gh (one call per repo, cached),
       if (/wit\/workitems\?/.test(url)) return { ok: true, status: 200, json: async () => ({ value: [{ id: 123, fields: { 'System.Title': 'Login loops', 'System.State': 'Resolved', 'System.WorkItemType': 'Bug' } }] }) };
       return { ok: false, status: 404, json: async () => ({}) };
     });
-    const keys = ['gh:SinishaDjukic/worca-cc#777', 'gh:SinishaDjukic/worca-cc#5', 'adopr:acme/My%20Shop#42', 'adowi:acme#123'];
+    const keys = ['gh:worca-org/worca#777', 'gh:worca-org/worca#5', 'adopr:acme/My%20Shop#42', 'adowi:acme#123'];
     const { body } = await resolve(keys);
     assert.deepEqual(body.refs, {
-      'gh:SinishaDjukic/worca-cc#777': { ok: true, kind: 'pr', title: 'fix(promo-kit): startApp.stop()', state: 'merged' },
-      'gh:SinishaDjukic/worca-cc#5': { ok: false },
+      'gh:worca-org/worca#777': { ok: true, kind: 'pr', title: 'fix(promo-kit): startApp.stop()', state: 'merged' },
+      'gh:worca-org/worca#5': { ok: false },
       'adopr:acme/My%20Shop#42': { ok: true, kind: 'pr', title: 'ADO PR', state: 'open' },
       'adowi:acme#123': { ok: true, kind: 'workitem', title: 'Login loops', state: 'Resolved', type: 'Bug' },
     });

@@ -24,7 +24,7 @@ function applyBody(s, body) {
   if (key === 'theme') { if (v === '' || v === 'system') delete s.theme; else s.theme = v; return; }
   if (v === '' || v === null) delete s[key]; else s[key] = v;
 }
-function setup({ settings = {}, own = {}, writable = true } = {}) {
+function setup({ settings = {}, own = {}, writable = true, projectIds = null } = {}) {
   const s = { ...settings };
   const layer = { ...own };
   const bodies = []; const patches = []; const slots = [];
@@ -36,7 +36,7 @@ function setup({ settings = {}, own = {}, writable = true } = {}) {
       slots.push(...items);
       for (const it of items) if (!MODELS.some((m) => m.id === it.value.model)) throw new Error(`${it.id}: unknown model "${it.value.model}" — add it to the catalog first`);
     },
-    projectSettingIds: (roles) => ['run.engine', 'pipelineCostLimitUsd', 'askMaxTurns', 'askWeb', 'nightMode.enabled', 'skillMount', ...roles.map((r) => `models.claude.steps.${r}`)],
+    projectSettingIds: (roles) => projectIds || ['run.engine', 'pipelineCostLimitUsd', 'askMaxTurns', 'askWeb', 'nightMode.enabled', 'skillMount', ...roles.map((r) => `models.claude.steps.${r}`)],
     resolveSetting: (id) => {
       const dflt = id === 'askMaxTurns' ? 400 : null;
       return { value: layer[id] ?? dflt, source: layer[id] !== undefined ? 'project' : 'default', layers: { project: layer[id], user: undefined, team: undefined, default: dflt } };
@@ -161,7 +161,7 @@ test('revert: writes raw.before only while the value still equals raw.after (R6)
       const { reg, s, bodies } = setup();
       const { card } = await reg.apply({ id: 'theme', scope: 'user', value: 'dark' });
       s.theme = 'light';
-      assert.deepEqual(await reg.revert(card), { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — not reverted' });
+      assert.deepEqual(await reg.revert(card), { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: not reverted' });
       assert.equal(bodies.length, 1);
     } },
     { name: 'project: back to inherited', run: async () => {
@@ -183,6 +183,41 @@ test('every user setting writes exactly one known POST key — never an empty bo
       assert.ok(SETTINGS_POST_KEYS.includes(keys[0]) && !['root', 'projectsRoot', 'actions'].includes(keys[0]), `${def.id} → ${keys[0]}`);
     }
   }
+});
+
+test('chat.sourceBranch is project-only: no user setting, and a user-scope change says to use scope "project"', async () => {
+  const { reg, bodies } = setup({ projectIds: ['chat.sourceBranch'] });
+  assert.equal(reg.defsFor('user').find((d) => d.id === 'chat.sourceBranch'), undefined);
+  for (const act of ['check', 'apply']) {
+    const r = await reg[act]({ id: 'chat.sourceBranch', scope: 'user', value: 'require' });
+    assert.equal(r.ok, false, act);
+    assert.match(r.error, /set per project: scope "project"/);
+  }
+  assert.deepEqual(bodies, []);
+});
+
+test('chat.sourceBranch at project scope: listed with the same label and written through applyProject', async () => {
+  const { reg, patches } = setup({ projectIds: ['chat.sourceBranch'] });
+  const row = (await reg.list({ scope: 'project', projectKey: PROJECT.key })).settings.find((r) => r.id === 'chat.sourceBranch');
+  assert.equal(row.label, 'Chat runs: source branch');
+  assert.equal(row.group, 'Runs');
+  const def = reg.defsFor('project').find((d) => d.id === 'chat.sourceBranch');
+  assert.deepEqual(['current', 'require', 'decide', 'fixed'].map(def.fmt), ['Auto (HEAD)', 'Chat asks me', 'Chat decides', 'Fixed branch']);
+  assert.equal(def.allowed, '"current" | "require" | "decide" | "fixed"');
+  await reg.apply({ id: 'chat.sourceBranch', scope: 'project', projectKey: PROJECT.key, value: 'current' });
+  assert.deepEqual(patches, [[PROJECT.key, { 'chat.sourceBranch': 'current' }]]);
+});
+
+test('chat.sourceBranchFixed is a project-only Runs setting; fixed before its branch is refused with the write-rule sentence', async () => {
+  const { reg, patches } = setup({ projectIds: ['chat.sourceBranch', 'chat.sourceBranchFixed'] });
+  const row = (await reg.list({ scope: 'project', projectKey: PROJECT.key })).settings.find((r) => r.id === 'chat.sourceBranchFixed');
+  assert.equal(row.label, 'Chat runs: fixed branch');
+  assert.equal(row.group, 'Runs');
+  const def = reg.defsFor('project').find((d) => d.id === 'chat.sourceBranchFixed');
+  assert.equal(def.allowed, 'a branch name, local or on the remote');
+  assert.equal(reg.defsFor('user').some((d) => d.id === 'chat.sourceBranchFixed'), false);
+  await reg.apply({ id: 'chat.sourceBranchFixed', scope: 'project', projectKey: PROJECT.key, value: 'release/x' });
+  assert.deepEqual(patches.at(-1), [PROJECT.key, { 'chat.sourceBranchFixed': 'release/x' }]);
 });
 
 test('updateCheck is a default-on General boolean that writes exactly { updateCheck }', () => {
@@ -275,7 +310,7 @@ test('revert: a project no longer registered is CHANGED_SINCE, nothing written (
   const { reg, patches } = setup();
   const card = receiptCard({ kind: 'setting', label: 'Turn limit', target: { settingId: 'askMaxTurns', scope: 'project', projectKey: 'gone-00000000', title: 'gone' },
     before: '400 (inherited)', after: '20', raw: { before: null, after: 20 } });
-  assert.deepEqual(await reg.revert(card), { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — the project is no longer registered' });
+  assert.deepEqual(await reg.revert(card), { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: the project is no longer registered' });
   assert.deepEqual(patches, []);
 });
 

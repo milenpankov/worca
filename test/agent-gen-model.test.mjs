@@ -6,11 +6,11 @@
 // clicked. settings.json lives under HOME, so HOME is sandboxed and the test runner's HOME guard lifted.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, readFile, writeFile, mkdir } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);   // the mock generations below finish ASYNC in-process
 
@@ -18,7 +18,7 @@ let home, srv, base, runs;
 const prev = {};
 const JSONH = { 'Content-Type': 'application/json' };
 before(async () => {
-  home = await mkdtemp(join(tmpdir(), 'worca-cc-agentgenmodel-'));
+  home = tmpDir('worca-cc-agentgenmodel-');
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_TEST_ALLOW_HOME_FALLBACK', 'WORCA_MOCK']) prev[k] = process.env[k];
   process.env.HOME = home; process.env.USERPROFILE = home;
   process.env.WORCA_TEST_ALLOW_HOME_FALLBACK = '1';
@@ -42,7 +42,8 @@ const get = async () => (await fetch(`${base}/api/settings`)).json();
 const post = (body) => fetch(`${base}/api/settings`, { method: 'POST', headers: JSONH, body: JSON.stringify(body) });
 const settingsJson = async () => JSON.parse(await readFile(join(home, '.worca-cc', 'settings.json'), 'utf8'));
 const UNSET = { model: null, effort: null };
-const DEFAULT = { model: null, effort: null, source: 'default', stale: null };
+// #1450: an unset pick resolves through the role layer to Worca's Everyday default, never the CLI default.
+const DEFAULT = { model: 'claude-sonnet-5-5', effort: null, source: 'settings', stale: null };
 
 async function writeStored(value) {
   await mkdir(join(home, '.worca-cc'), { recursive: true });
@@ -57,7 +58,7 @@ test('settings: agentGenModel round-trips through the API, validates BEFORE any 
   assert.deepEqual(agentGenModel(), UNSET);
   let j = await get();
   assert.deepEqual(j.agentGenModel, UNSET);
-  assert.deepEqual(j.agentGenModelEffective, DEFAULT, 'unset: the CLI default model, as before');
+  assert.deepEqual(j.agentGenModelEffective, DEFAULT, 'unset: Worca\'s Everyday default (#1450), not the CLI default');
   let r = await post({ agentGenModel: { model: 'CLAUDE-OPUS-5-5', effort: 'high' } });
   j = await r.json();
   assert.equal(r.status, 200, JSON.stringify(j));
@@ -96,7 +97,7 @@ test('settings: agentGenModel round-trips through the API, validates BEFORE any 
     assert.equal('agentGenModel' in (await settingsJson()), false, 'cleared tidily');
   }
   // A POST naming no SETTINGS_POST_KEYS key clears root — pin that this key is not such a POST.
-  const rootDir = await mkdtemp(join(tmpdir(), 'worca-cc-agentgenmodel-root-'));
+  const rootDir = tmpDir('worca-cc-agentgenmodel-root-');
   try {
     assert.equal((await (await post({ root: rootDir })).json()).root, rootDir);
     j = await (await post({ agentGenModel: { model: 'claude-opus-5-5' } })).json();
@@ -141,12 +142,13 @@ test('assertAgentGenModelInput / setAgentGenModel / agentGenModel: the pair rule
   ]);
 });
 
-test('GET /api/settings: a stored id the catalog no longer carries reports the CLI default as effective', async () => {
+test('GET /api/settings: a stored id the catalog no longer carries follows the Everyday tasks role, named stale', async () => {
   await writeStored({ model: 'gone-model', effort: 'high' });
   try {
     const j = await get();
     assert.deepEqual(j.agentGenModel, { model: 'gone-model', effort: 'high' }, 'the stored pair, as stored');
-    assert.deepEqual(j.agentGenModelEffective, { ...DEFAULT, stale: 'gone-model' });
+    assert.deepEqual([j.agentGenModelEffective.model, j.agentGenModelEffective.effort], ['claude-sonnet-5-5', null],
+      'a stale pick follows the role (Worca\'s Everyday default), never with the stale pair\'s effort');
     await writeStored({ model: 'claude-haiku-4-5', effort: 'max' });
     assert.deepEqual((await get()).agentGenModelEffective, { model: 'claude-haiku-4-5', effort: null, source: 'settings', stale: null },
       'an effort the model does not offer is dropped');
@@ -170,14 +172,14 @@ async function generate() {
   return entry;
 }
 
-test('POST /api/agents/generate runs on the setting read at click time; unset and stale run on the CLI default', async () => {
+test('POST /api/agents/generate runs on the setting read at click time; unset and stale run on the Everyday tasks role', async () => {
   const { mockSpawnLog } = await import('../src/core/claude-runner.mjs');
   const warn = console.warn;
   const warnings = [];
   console.warn = (...a) => { warnings.push(a.join(' ')); };
   try {
     let entry = await generate();
-    assert.equal(entry.orch.claude.model, undefined, 'unset: no --model, the CLI default');
+    assert.equal(entry.orch.claude.model, 'claude-sonnet-5-5', 'unset: Worca\'s Everyday default (#1450), not the CLI default');
     assert.equal(entry.orch.claude.effort, undefined);
     await post({ agentGenModel: { model: 'claude-opus-5-5', effort: 'xhigh' } });
     entry = await generate();
@@ -188,8 +190,8 @@ test('POST /api/agents/generate runs on the setting read at click time; unset an
     assert.deepEqual([entry.orch.claude.model, entry.orch.claude.effort], ['claude-haiku-4-5', undefined], 'no effort: the model\'s default effort');
     await writeStored({ model: 'gone-model', effort: 'high' });
     entry = await generate();
-    assert.deepEqual([entry.orch.claude.model, entry.orch.claude.effort], [undefined, undefined], 'stale: the CLI default');
-    assert.ok(warnings.some((w) => /^\[worca\] agentGenModel "gone-model" is no longer in the catalog — agent generation uses the CLI default$/.test(w)), warnings.join('\n'));
+    assert.deepEqual([entry.orch.claude.model, entry.orch.claude.effort], ['claude-sonnet-5-5', undefined], 'stale: the role (Worca\'s Everyday default), not the stale pair\'s effort');
+    assert.ok(warnings.some((w) => /^\[worca\] agentGenModel "gone-model" is no longer in the catalog; agent generation uses claude-sonnet-5-5$/.test(w)), warnings.join('\n'));
   } finally {
     console.warn = warn;
     await post({ agentGenModel: null });

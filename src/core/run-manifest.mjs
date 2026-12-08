@@ -17,6 +17,8 @@
 import { mkdir, readFile, writeFile, rm, rename, readdir, stat, cp, lstat, realpath, readlink, symlink } from 'node:fs/promises';
 import { join, resolve, sep, basename, dirname, relative, isAbsolute } from 'node:path';
 import { existsSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { tmpdir } from 'node:os';
 
 export const RUN_MANIFEST_FILE = 'run.json';
 
@@ -35,10 +37,26 @@ export function runScratchDir(runRoot) {
   return typeof runRoot === 'string' && runRoot ? join(runRoot, RUN_SCRATCH_DIR) : null;
 }
 
+/** Where Playwright puts its browser sockets in a run whose TMPDIR is the scratch folder. A socket path may be 103 bytes,
+ *  and `<scratch>/pw-<hash>/<domain>/<hash>.sock` under a deep run root is longer ("Socket directory path is too long"),
+ *  so the sockets stay in the server's own temp dir, in a folder per OS user as Playwright's default is. A value already set wins. */
+export function playwrightSocketsDir(env = process.env) {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : 'u';
+  return typeof env.PWTEST_SOCKETS_DIR === 'string' && env.PWTEST_SOCKETS_DIR ? env.PWTEST_SOCKETS_DIR : join(tmpdir(), `worca-pw-${uid}`);
+}
+
 /** Removes a run's scratch folder, whatever else keeps the run root. Never throws. */
 export async function removeRunScratch(runRoot) {
   const dir = runScratchDir(runRoot);
   if (dir) await rm(dir, { recursive: true, force: true, maxRetries: 2 }).catch(() => {});
+}
+
+/** The merged MCP config a run passes via --mcp-config (run-context.mjs §5.5). */
+export const RUN_MCP_FILE = 'mcp.json';
+/** G22: the config can hold literal secrets (WORCA_MCP_SECRETS=warn), so it goes when the run is over, even from a
+ *  run root that is kept (a retained checkout). A resume never reads it: the re-assembly writes it again. */
+export async function removeRunMcpConfig(runRoot) {
+  await rm(join(runRoot, RUN_MCP_FILE), { force: true });
 }
 
 // The V3 CLAUDE.md fallback's delimiter-fenced section (§4.1). The begin marker
@@ -163,6 +181,17 @@ async function filesUnder(p, skip = RESCUE_SKIP_DIRS) {
 
 async function readMaybe(p) {
   try { return await readFile(p); } catch { return null; }
+}
+
+/** Workflow tests 3b (final review E2): whether the mount's file `rel` still holds what Worca itself wrote there (a Pretend
+ *  try's skill hooks strip records `e.worcaWrote`: forward-slash path → sha256 hex), so it is not an agent's edit. */
+async function stillWorcas(e, mounted, rel) {
+  const want = e.worcaWrote && typeof e.worcaWrote === 'object' ? e.worcaWrote[rel.split(sep).join('/')] : undefined;
+  if (typeof want !== 'string') return false;
+  const p = rel ? join(mounted, rel) : mounted;
+  const st = await lstat(p).catch(() => null);
+  const b = st && st.isFile() ? await readMaybe(p) : null;
+  return !!b && createHash('sha256').update(b).digest('hex') === want;
 }
 
 // The modified-mount rescue copies what an agent changed, not the whole mount: a mounted skill can carry a
@@ -291,12 +320,13 @@ export async function rescueModifiedMounts({ baseDir, entries, pipelineDir, scop
           await writeFile(dest, live + '\n', 'utf8');
         }
         warnings.push(
-          `agent modified the worca-cc CLAUDE.md section in \`${e.path}\`; the block is disposable — ` +
+          `agent modified the worca-cc CLAUDE.md section in \`${e.path}\`; the block is disposable; ` +
           `rescued to \`${dest || '(no pipeline dir)'}\`; apply it to \`${e.source || 'the real dir'}\` manually if intended.`,
         );
         continue;
       }
-      const changed = await changedFiles(mounted, e.source || '');
+      const changed = [];
+      for (const rel of await changedFiles(mounted, e.source || '')) if (!(await stillWorcas(e, mounted, rel))) changed.push(rel);
       if (!changed.length) continue;
       const dest = pipelineDir ? join(pipelineDir, 'stray', scope || 'runRoot', e.path) : null;
       const skipped = [];
@@ -318,7 +348,7 @@ export async function rescueModifiedMounts({ baseDir, entries, pipelineDir, scop
         ? ` (not copied: over ${RESCUE_MAX_FILE_BYTES / 1024 / 1024} MB or unreadable: ${skipped.slice(0, 5).map((f) => `\`${f}\``).join(', ')}${skipped.length > 5 ? ` and ${skipped.length - 5} more` : ''})`
         : '';
       warnings.push(
-        `agent modified ${label}; the mount is disposable — rescued the ${changed.length} changed file(s) to \`${dest || '(no pipeline dir)'}\`${left}; ` +
+        `agent modified ${label}; the mount is disposable; rescued the ${changed.length} changed file(s) to \`${dest || '(no pipeline dir)'}\`${left}; ` +
         `apply it to \`${e.source || 'the real dir'}\` manually if intended.`,
       );
     } catch { /* rescue is best-effort per entry */ }

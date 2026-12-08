@@ -3,6 +3,533 @@
 Notes on merged features that have no release page yet. `/worca-changelog` folds
 them into the next page and empties this file.
 
+## Shaper builds features as small runs by default
+
+**Shaper small runs moved from Labs to Beta and are on by default.**
+
+Pick Shaper and a feature is built as small runs: Start with Effort, Story criteria, Runs, a Verifier and Ship, with nothing to switch on first. To go back to the earlier Shaper path, switch off **Shaper small runs** in Settings › Labs or run `worca flags off shaperSmallRuns`. Ordinary runs are not changed.
+
+Chips: Shaper · small runs · beta: on by default
+
+Read it: [Shaper](../shape-it-first.md#small-runs-shapersmallruns)
+
+Pull requests (add each number when it opens):
+
+- Shaper small runs: Beta, on by default
+
+## Chat runs: source branch gets four options
+
+**A chat run now starts from the checked-out branch by default, and the setting has four options: Auto (HEAD), Chat asks me, Chat decides and Fixed branch.**
+
+Pick it per project under Settings › Chat, or when you add a project. **Chat asks me** keeps the old "the chat asks you for a branch first" behaviour (a Start from Discord, Slack or Telegram now asks it in the conversation). **Chat decides** lets the chat choose a branch from the conversation and falls back to the checked-out branch. **Fixed branch** starts from the branch you pick, local or remote only, and refuses to start when that branch is gone.
+
+Projects that never chose a value now start from the checked-out branch instead of waiting for a pick on the card. A branch the chat names, or you pick on the card, always wins.
+
+Chips: Chat, Project settings
+
+Read it: [Runs](../runs.md#chat-runs-source-branch)
+
+Pull requests (add each number when it opens):
+
+- Chat runs: source branch gets four options, with Auto (HEAD) as the default
+
+## Agent steps no longer stop on a clock unless you ask
+
+**A run no longer pauses because a step took long or stayed quiet. You can still set a limit on one step.**
+
+Every agent step used to run under a worca-wide time limit and idle limit (90 and 20 minutes in the last release). Healthy runs paused on them, and Resume started the step again.
+
+Now a step has no limit. In the workflow editor, an agent card's More holds Time limit (min) and Idle limit (min). Both are empty, and empty means no limit.
+
+Set one, and only that step gets it. When it is hit, the run pauses at that step and the message says where the limit is set. Raise or clear it there and save (publish it as the version in use, when the workflow has versions), and Resume re-runs the step under the new limit. The idle limit still waits while the agent's processes are busy.
+
+The workflow-wide limits and the `WORCA_NODE_TIME_LIMIT_MIN` and `WORCA_NODE_IDLE_LIMIT_MIN` env vars are gone.
+
+Chips: Workflows · Runs
+
+Read it: [Workflows](../workflows.md#a-full-screen-editor)
+
+Pull requests (add each number when it opens):
+
+- Agent node time limits, off by default (#1646)
+
+## A run page's progress, one stop per step
+
+**A run's page now shows its progress as one line with a stop for each step of its workflow.**
+
+The line sits in the Progress card that now leads the Overview, on a live run and a finished one, and in the Chat run panel too. A bubble sits on the step the run is on. A step that fans out shows its tasks as cells in the bubble, a step that runs again shows its round, and when a review sends work back an arrow draws the way back while the review waits under the line. A finished run fills the line, green once its pull request is open and violet once it is merged. Point at a step to read its name and state; a screen reader reads the steps as a list.
+
+The state line under the run's title now names the step where it named the stage: "Paused · Implementation", not "Paused · Build" (on every tab but the Overview). The Runs list, the chat run card and the group page keep the four-stage bar. A run saved before workflows had steps, and an Auto run while it chooses its workflow, keep the old progress bar on their page too.
+
+The Progress card says where the run is in a large headline, with its time and cost as large numbers beside it (and, once the run is done, how many files it changed, a link to its Diff). Agent time is the time's tooltip. The time, cost and changes tiles are gone, and the rest of the card follows in one column, the live workflow last. The reason a run waits or stopped ("cost limit") is said in the state line under the title, on every tab but the Overview.
+
+A saved run's Agents tab now names the model each step ran, as the live one does.
+
+The Progress card now ends with **the row that needs you**: the one thing the run needs from you, most urgent first, with the button that does it. A waiting question is summed up there (its card stays above the tabs), and so are kept work (Discard, Apply to branch), a cost or team-cap pause (Continue without cap, Continue past team cap), an error pause, the usage limit (Resume at), a failure, a stop, a pull request's conflicts (Fix conflicts), failing checks and a fix run (the Watch switch, at every level), a watch that stopped (Ask for changes, which posts to the run's chat and opens it), the files a sandbox changed, Away mode's answers, the run's warnings and the files outside the checkout. Each of those banners and notices is gone from the run page, its head buttons and the Chat run panel, which now looks like the page.
+
+Under the Progress card, **Now** says what runs: the step, the model it runs on and its time, said once, or one row per task or step running side by side, each with its own time counting up, every second; a paused run says where it waits and a failed or stopped one where it stopped. A row opens the Workflow tab. Once the run has finished its work, **Result** takes its place: the review's verdict ("No blocking issues flagged", or how many things to check), the tasks done, the files changed with their lines added and removed, and the artifacts, each a way into its tab. Beside it, **Where the work is** draws the route in larger stops: every stop shows, the branch says where the agents are, a parked run's branch where they pick up, the pull request is its link with "Open" and GitHub's verdict (or "conflicts with dev"), and before a pull request opens its stop says what the run's pull request policy does ("Not opened by this run · Worca default", "Opens when the changes are done · Project setting", then the outcome), so the Pull request row is gone. The branch's own buttons end the route's current row. The status block above them is gone too: the headline says the state once.
+
+The run's facts are now the **Details** strip: Labels, Cost tags, Group ("None" and Add), Sandbox (where the agents run, which used to be a line under the status), Rerun and, on a finished run at Expert, its Worktree. The findings, the Perspective checklists, the skills and a Shaper run's facts and agents follow the strip, each in a card of its own, and the run's live workflow stays last.
+
+The header row now reads the tools first: **Terminal**, **Browser** and **Files** as one joined group, then Run after, the run's Pause or Resume and Stop, then ⋯. Run after is there on every run, a shaped one too, and never in ⋯. Resume is the one primary button wherever it shows, and Stop is a plain button with a red mark. On a narrow run page (under 760px of the page itself, which beside the Runs list can be a 1280px window) the tools leave the row and ⋯ lists them. ⋯ now reads Save as preset and Rerun first, then Away mode, then Report this run and Archive. A waiting question is answered on its card above the tabs: the bar has no Answer, in the Chat run panel too. The line under the title now names the project and when the run started, with the person who started it and the Folder or No project chip; on the Overview it reads just the state, the project and the time, and the other tabs add the step and the reason. The Details strip has no Project cell any more.
+
+A finished run's buttons now sit in the header row too, between Stop and ⋯, on every tab: **Try it** (and its next step, Setting up… then Start and Open), then the pull request button, **Create PR**, **Push** or **View PR ▾** (a workspace's **View PRs ▾**, with its Create PR while one is due), and a failed run's **Report**. Try it stays while the pull request is open, as it does once a run is ready. In the Chat run panel they are a row of their own under the line that says the state. The branch's own buttons (How to merge, Link remote, Publish or Push changes, Update, Re-check, Fix in terminal, Discard or Apply to folder) stay at the end of the route's current row in Where the work is. A failed run with no route, which had Report as that card's only button, no longer shows the card.
+
+The fogged picture of the workflow is now the **Live workflow** card at the end of the Overview (**Workflow** once the run ended), on a finished run's page too. It shows the run's whole graph, crisp, with its status beside the title ("Implementation is running · step 3 of 4"). Its switch shows or hides it, and your choice is remembered for every run; until you use it, the card is open while a run works, asks for you or failed, and closed while it is paused or finished. On a run page under 760px wide, while the run goes, it shows only the running step, with the steps before and after it under it. The Chat run panel shows the card at every width. **Open the workflow** and **Whole pipeline** open the Workflow tab. A new browser check, `npm run verify:run-page`, now opens a run on the full page and in the Chat run panel at six widths, in light and dark, while it waits for an answer and once it is done, and checks the header, the tabs, the Overview's cards and this card on each.
+
+Chips: Runs
+
+Read it: [Runs › Following runs live](../runs.md#following-runs-live)
+
+Pull requests (add each number when it opens):
+
+- Run page restyle 04 of 13: the line on the run pages
+- Run page restyle 05 of 13: Overview foundations
+- Run page restyle 06 of 13: the Progress card
+- Run page restyle 07 of 13: the row that needs you
+- Run page restyle 08 of 13: Now, Result, Where the work is, and the Details strip
+- Run page restyle 09 of 13: the header row
+- Run page restyle 10 of 13: the finished run's buttons in the header
+- Run page restyle 12 of 13: the Live workflow card, and the proof of the whole page
+
+## A run's memory changes, in their own tab
+
+**A run that changed Worca's memory now has a Memory tab, with a count, after Artifacts.**
+
+The tab shows as soon as a live run stores its first note, and stays on the finished run. It holds one card, "Memory changes", with a row for each note the run wrote, removed or left waiting for approval (a run in a sandbox), per step, with the agent that wrote it, in two columns on a wide page. A row opens the note in its Memory view (the row of a removed note or of a failed write opens nothing). A write the store refused, or one that failed, is listed too, its "refused" or "failed" in red with the reason on hover, but alone it makes no tab. The tab is at Advanced; the Memory changes block it replaces sat under the saved run's Overview card at Expert.
+
+While a live run's questions wait, the Q&A tab counts them in amber. In a narrow Chat run panel the tab counts now stay: only the tab icons hide.
+
+Chips: Runs · Memory
+
+Read it: [Runs › A run's record](../runs.md#a-runs-record), [Memory › What runs write](../memory.md#what-runs-write)
+
+Pull requests (add each number when it opens):
+
+- Run page restyle 11 of 13: the Memory tab
+
+## Workspace scans run on any engine
+
+**A Workspace scan can carry an engine, and its models are checked against that engine.**
+
+The engine is stored in the scan pick, so automatic re-scans reuse it. A non-Claude engine falls back to its own Workspace scan setting, then the Everyday tasks role, then Worca's default, and asks when none exists.
+
+## Sign in saves your GHE.com host first
+
+**Sign in on the GitHub Copilot row now saves an Account and GHE.com host you have not saved yet, so a GHE.com tenant signs in on `<tenant>.ghe.com`, not github.com.**
+
+Pick **GHE.com tenant**, type `acme.ghe.com` and press **Sign in**: the row is saved with the same checks as **Save**, then the sign-in starts on that host, and the waiting line names it. A save the server refuses shows "Not saved" and starts no sign-in. With nothing changed in the row, Sign in sends no save, as before.
+
+The setup assistant's waiting line now names the host the sign-in started on instead of always saying github.com.
+
+Chips: Models
+
+Read it: [Providers](../models.md#providers)
+
+Pull requests (add each number when it opens):
+
+- Sign in saves an unsaved GHE.com host first
+
+## Setup assistant signs in to Copilot on your GHE.com tenant
+
+**The first-run Setup assistant now signs in to GitHub Copilot on a GHE.com tenant, not only on github.com.**
+
+On **Model access**, the Copilot plan has a fourth choice, **GHE.com tenant**, and a **GHE.com host** field for `acme.ghe.com`. **Next** waits for a host that is a bare `<tenant>.ghe.com`. **Sign in with GitHub** first saves the plan and the host, the way Models › Providers does, then asks your tenant for the code, so the wait line and the **Open** link name `acme.ghe.com` instead of github.com. The save stays if you close the dialog. Change the plan or the host while a code is on screen and the code is dropped, so a sign-in never lands on an answer the screen no longer shows. When you are already signed in and the plan or host would move the account to another GitHub host, the dialog asks first: **Switch and sign in** signs you out and starts the sign-in on the new host, and **Cancel** puts the old plan and host back. Individual, Business and Enterprise never ask, because all three use github.com. **Apply** carries the host too, and setup's `access.copilot.enterpriseHost` is checked like Models › Providers. With the credential broker on, the Copilot sign-in stays on the broker's key page and the dialog shows no plan or host; the key page signs in on your tenant only when the broker's Copilot slot points at it (`exchangeUrl` and `deviceBaseUrl`), and otherwise uses github.com.
+
+Chips: Setup assistant · GHE.com tenant plan · host field · saved before the code · asks before a host move
+
+Read it: [Setup assistant](../setup-assistant.md)
+
+Pull requests (add each number when it opens):
+
+- Setup assistant: GitHub Copilot sign-in on a GHE.com tenant
+
+## Chat moments
+
+**A long chat now has a tick for each message you sent, at the left edge of the conversation.**
+
+Point at a tick and a card shows your message, the first three lines of the reply and, when that turn has a card that asks for something or stands for work, its state. An amber tick has something waiting for you; a red tick has a failure. Click a tick to bring its message to the top of the view, or press **[** and **]** to step to the previous or the next one.
+
+Moments are read from the chat as it is saved, so the chats you already have get them, and they are the same after a reload. The ticks show on the Chat page only: not in the Ask worca dock, a design's chat or the Workflows chat, and not in a window 760px wide or less.
+
+Chips: Chat
+
+Read it: [Chat basics](../chat-basics.md#move-through-a-long-chat)
+
+Pull requests (add each number when it opens):
+
+- Chat moments (#1736)
+
+## A run's agents write memory themselves
+
+**A run's agents now write memory themselves: no approval.**
+
+After each step of a run on this machine, the notes its agents added, changed or emptied go straight into memory, stamped with the run. The run's log names each one. With team memory on, a project note is shared and an emptied shared note leaves the team, with no click. The secret check still stops a push.
+
+A run in a sandbox (Docker or E2B) still proposes its notes. They wait under **Waiting for approval** on the Memory page, with the proposals older runs left, and you approve or reject each one as before.
+
+History keeps the last 20 snapshots of each scope, and each step of a run that changes a note takes one first. **Restore** puts the whole scope back as it was at a snapshot, so it also removes the notes written since. A full scope refuses new notes until a defragment, and a repeating schedule can run the defragment with no one there.
+
+Chips: Memory · Runs · Team memory
+
+Read it: [Memory](../memory.md#what-runs-write)
+
+Pull requests (add each number when it opens):
+
+- A run's agents write memory themselves
+
+## Several designs in one chat
+
+**A chat can now hold more than one design, and you switch between them from the chat head.**
+
+Ask the chat for a separate, new design and it starts one in the same chat. Otherwise it changes the design you see.
+
+Each design has its own Design tab. A new design opens a new tab, and the earlier tab keeps its design. The tab in front is the design the chat works on. Reopen the chat and its Design tabs come back.
+
+Ask for another kind of design, such as a video of your web page, and the chat starts a new design. It gets the page's files as input. The chat decides this itself and says nothing about it.
+
+With two or more designs, the design's title in the chat head opens a menu of them. Pick one and its tab comes forward.
+
+One build runs at a time in a chat. Deleting a design shows the chat's next one. Chats with one design look as before.
+
+Chips: Design · Chat
+
+Read it: [Design](../design.md)
+
+Pull requests (add each number when it opens):
+
+- Several designs in one chat
+
+## Vault commands need your own terminal
+
+**worca secrets export, reset and ack now run only in a terminal, after you type a word they show.**
+
+There is no --yes. No variable turns this off. A script, a pipe or an agent is refused.
+
+Chat's command check also reads commands without their quotes. It refuses a command that builds itself at run time and names the key store or Worca's CLI.
+
+The vault is at-rest encryption, not a sandbox.
+
+Chips: Security · CLI · Chat
+
+Read it: [Secrets and the vault](../secrets.md#terminal-only-commands)
+
+Pull requests (add each number when it opens):
+
+- Vault commands need your own terminal (#1650)
+
+## Container fixes from the first real runs
+
+**The security setups ran in real containers for the first time. These are the fixes.**
+
+The shared instance needs a Linux Docker host. Docker Desktop does not enforce who owns a secret file. Agents could read them there. Worca now opens each secret file as an agent user at start. If that read works, Worca refuses to start and says why.
+
+The hardened box asks about the proxy login again. The sidecar tests the proxy first. A 407 asks "Log in now?". A pass asks nothing. Scripts use `--proxy-user` or `--no-proxy-login`.
+
+`worca container` reads `WORCA_PORT`, `WORCA_TAG` and the project name as compose does. A value in the shell wins over `.env`.
+
+A `compose.override.yml` in the container folder is part of every call. A proxy command no longer restarts the sidecar.
+
+The image has no `VOLUME` line any more. Restarting the box leaves no anonymous volumes behind. In the hardened box the unused folders are no longer world-writable.
+
+`worca container build` in the hardened box reads the projects inside the box. A stopped box gets a clear message. What the box sends back is checked again before anything is built, and Worca asks first.
+
+The agent guardrails now also block `/var/run/secrets`. It is the same folder as `/run/secrets`.
+
+Chips: Security · Container · Hardened box · Shared instance
+
+Read it: [Shared instance](../shared-instance.md), [Hardened box](../hardened-box.md), [Project environment spec](../environment-spec.md)
+
+Pull requests (add each number when it opens):
+
+- Container fixes from the first real runs (#1643)
+
+## Keep saved keys in a secret vault
+
+**Worca can encrypt the keys it saves. The key that opens them stays in your OS key store.**
+
+This is a Labs flag: Secret vault. It is off by default.
+
+Turn it on, and provider and model keys go into one encrypted file. So do MCP secrets, plugin secrets and the proxy login.
+
+Settings › General has a Secret vault card. It shows the state and the key store. It counts what is in the vault, by kind. It never shows a key.
+
+Turn on checks the key store first. Then it moves the keys saved in files. Check now tests the key store again. Reset starts over when the vault cannot be opened.
+
+The setup assistant offers the vault on the Model access step. So does worca setup. Detection asks the key store nothing.
+
+Chat can read the vault's state and counts. It never sees a key.
+
+The vault protects copies of your files. It is not a sandbox. An agent that runs as you can still reach the key store.
+
+In a container the vault does nothing. The egress sidecar keeps the proxy login. The credential broker keeps the model key.
+
+Chips: Security · Settings · Setup assistant · Labs
+
+Read it: [Secrets and the vault](../secrets.md)
+
+Pull requests (add each number when it opens):
+
+- Secret vault handling (#1521)
+
+## Ask Worca knows your security setup
+
+**Chat now answers questions about sandboxes and security setups. It can change a project's sandbox with a card.**
+
+Every chat message carries one security line. It names the setup, the broker, agent users, the network, the proxy login and the default execution environment.
+
+Ask "is this run sandboxed?". Chat reads the same rows as the Security card. It says which sandboxes are ready, and why one is not. It shows the slots in use and the wait limit.
+
+A run card that asks for Docker or E2B checks it first. When Docker is not running, Chat says so and offers Local.
+
+Chat reads a sandbox run's state. It sees a run waiting for a slot, the image build, the answer-by time and the files held for review.
+
+New cards set a project's environment spec, build its template or image, and set its sandbox network. You apply each one.
+
+Chat can change the Docker limits and resources in Settings, with Revert.
+
+Chat says exactly what a setup protects. It never claims "no secrets". It never changes the broker, agent users, the allow-list or the base image.
+
+Chat can no longer read the proxy login file, Docker secrets or the egress sidecar's data. In the hardened box it adds projects by cloning only.
+
+Chips: Chat · Security · Sandbox
+
+Read it: [Chat](../chat.md#security-and-sandboxes), [Security overview](../security-overview.md), [Environment spec](../environment-spec.md)
+
+Pull requests (add each number when it opens):
+
+- Ask Worca knows the security setups (#1619)
+
+## See how Worca is protected, and change it from the UI
+
+**Worca now shows how it is set up. The security setups need no settings.json editing.**
+
+Settings › General has a Security card. It shows where Worca runs. It shows the credential broker, agent users, the outbound network and the proxy login. It shows the default execution environment. What only the host can see reads Unknown.
+
+A Local run on your own machine now says "not sandboxed". The run page header says it. New run says it under Runs in. Both link to Choose a setup.
+
+The Execution environment card follows the backend you pick. Docker shows Docker's limits: sandboxes at once, wait time, memory, CPUs, processes and runtime. Save checks each one.
+
+A project's environment spec is a form now. Add tools with pinned versions and apt packages, then Save. A refused value shows its reason inline.
+
+The first Docker run builds its image. The run page says so while it builds.
+
+The setup assistant finds Docker and an E2B key. It asks where agents run. Your answer becomes the default for new runs.
+
+In the hardened box, Add project offers Clone from URL only. Open in editor is gone there. The Security card shows the box image, current or stale, and the rebuild command.
+
+When the egress sidecar is down, the proxy card says so. Its buttons wait. Retry checks again. A rejected login the operator manages now says who must fix it.
+
+Chips: Security · Sandbox · Settings · Setup assistant
+
+Read it: [Choose a setup](../choose-a-setup.md), [Hardened box](../hardened-box.md), [Local sandbox](../local-sandbox.md)
+
+Pull requests (add each number when it opens):
+
+- UI for the security setups (#1634)
+
+## Choose a setup, and a security overview
+
+**Two new pages tell you which Worca setup fits you, and what each one protects.**
+
+"Choose a setup" compares Native, Local sandbox (Docker), E2B sandbox, Hardened box and Shared instance. It says who each is for, how you work in it, where each credential lives and what you need.
+
+The security overview says what Worca treats as untrusted. The claim for a sandboxed setup is: no model key, no git token and no proxy login in an agent's reach. It does not claim "no secrets". The page lists what stays in reach, such as MCP registry secrets.
+
+Chips: setups · security overview · known limits
+
+Read it: [Choose a setup](../choose-a-setup.md), [Security overview](../security-overview.md)
+
+Pull requests (add each number when it opens):
+
+- Docs: choose a setup, and a security overview
+
+## A reference profile for a shared instance
+
+**One documented way to run Worca for a team on a server, hardened.**
+
+`docker/compose.shared.yml` adds the team setup to the usual compose files. The credential broker runs in multi mode: each person saves their own model key and GitHub token. Each person's agents run under their own user. The network has no route out except through an allow-list. The proxy login is a technical user's, which the operator supplies as a file. Nothing is published: Cloudflare Access, or an identity proxy of your own, signs people in.
+
+`docker/shared.env.example` lists every value to supply. Secrets are files, never values in the env file. The new page says how to start it, and how to check that it is safe, with commands and the answers to expect. It also says what maps to what on Kubernetes, and why Railway is the weaker option.
+
+Every signed-in person is an administrator. There is no privacy between teammates.
+
+`compose.broker.yml` and `compose.proxy.yml` now also take their shared secrets as files. Without either, Worca and the broker refuse to start and say so.
+
+Chips: Container · Security
+
+Read it: [Shared instance](../shared-instance.md)
+
+Pull requests (add each number when it opens):
+
+- Shared instance profile
+
+## The hardened box
+
+**One command starts the strictest local setup.**
+
+`worca container up --hardened` starts Worca with every protection on. The credential broker holds the model key. Agents run under their own users. The network has no route out except through an allow-list. The egress sidecar holds the proxy login.
+
+No folder from your machine is mounted. You clone projects from the remote into the box. Results leave as pushed branches and pull requests. A mounted checkout would let an agent plant a git hook that your own git then runs.
+
+The setup asks only for what is missing. It writes `.env` with mode 0600 and never overwrites your values. Every answer also works from a flag or the environment, so a script can run it. It checks Docker, Compose, the image and WSL2 first.
+
+`worca container status` then shows one line per protection, read from the running box. A line that is off says how to fix it.
+
+With agents under their own users, Worca now checks every secret file it reads. The broker's secret, the egress sidecar's secret and the GitHub App key must each be mode 0600 and owned by Worca's user. Otherwise Worca does not start, and says which file to fix.
+
+It is for one developer on their own machine. It runs on Docker only. It is not "no secrets": an MCP registry secret a run uses stays in its reach. Your native install and the plain container do not change.
+
+Chips: Container · Security
+
+Read it: [Hardened box](../hardened-box.md)
+
+Pull requests (add each number when it opens):
+
+- The hardened box
+
+## The proxy login moves out of the box
+
+**In a container, agents can no longer reach your proxy login.**
+
+The login now lives in the egress sidecar. That is a second container, and only it mounts the login's volume. It logs in to the corporate proxy for every connection: NTLMv2, Negotiate, Digest or Basic. The box gets a proxy URL with no credentials in it. The credential broker's calls to the model providers go through the sidecar too.
+
+`worca container` starts the sidecar by itself when the proxy needs a login. Log in with `worca container proxy login`. `worca container run -- proxy login` still works. A login an older version saved in the box moves to the sidecar once. Then it is deleted from the box.
+
+A login is bound to its proxy. Change the host or the port, and the login is deleted. On a shared instance the operator can supply the login as a file. `worca proxy hash` prints one from a hidden prompt.
+
+Before this, a hardened box behind a login proxy could not get out at all: neither the sidecar nor the broker could log in. This was tested against a simulated NTLM proxy, not a real corporate one.
+
+The Settings card and the setup assistant keep working in a container. Worca forwards them to the sidecar. The password passes through Worca's server for that one call, and nothing is written in the box. When the operator manages the login, both show who is logged in and the state. There is no login form then.
+
+The native install does not change.
+
+Chips: Network proxy · Container · Setup
+
+Read it: [Network proxy](../network-proxy.md#worca-in-a-container)
+
+Pull requests (add each number when it opens):
+
+- Proxy login in the egress sidecar (#1621)
+- The Settings card and the setup assistant talk to the sidecar (#1623)
+- The UI server gets the sidecar's secret, so the card and the move of an old login work (#1637)
+
+## Build the box image from the spec
+
+**`worca container build` turns your projects' specs into the box image.**
+
+It joins the specs of every project that has one, or of the projects you name with `--project`. It builds `FROM` the base, adds the apt packages, then mise and each pinned tool. Two projects that pin different versions of one tool are refused, with both named.
+
+The finished image is checked. It must have Node at Worca's minimum, git, `worca` and the base's pinned Claude Code. Then the box runs it. A failed build keeps the previous image.
+
+`--status` says whether the image is current or stale. A stale image still runs, with a warning. Nothing rebuilds by itself.
+
+The base is `WORCA_BASE_IMAGE` in the container `.env`. It must be a Worca image or one built from it. A project cannot change it. To build Worca itself on a company base image, pass `--node-base` to `npm run docker:build`.
+
+Not yet: tools outside mise and apt, and internal package mirrors at build time.
+
+Chips: worca container build · box image · base image · stale check
+
+Read it: [Building the box image](../environment-spec.md#building-the-box-image)
+
+Pull requests (add each number when it opens):
+
+- Container: build the box image from the environment spec, with an operator base image
+
+## A project environment spec
+
+**A project can now list the tools its agents need, pinned to exact versions.**
+
+Set it with `worca exec-env spec --project <key|dir> --set spec.json`. The spec lists tools by mise name, each with a pinned version, and apt packages. It holds tools only: never env vars, files or secrets. `latest` is refused. Show it with the same command, or clear it with `--clear`.
+
+`worca container build` builds the box image from it. `worca exec-env build` builds the E2B template and the Local sandbox (Docker) image from it.
+
+Chips: worca exec-env spec · pinned tools · apt packages · no secrets
+
+Read it: [Project environment spec](../environment-spec.md)
+
+Pull requests (add each number when it opens):
+
+- Exec env: a project environment spec and its CLI
+
+## Local sandbox (Docker)
+
+**A run's agents can now work in a disposable container on your own Docker.**
+
+Worca stays native. Pick it under **Runs in**, or with `worca --exec-env docker`. One container serves the whole run.
+
+Nothing of your machine is mounted. Code goes in as a git bundle. Changes come back as a filtered patch after each step. No model key enters the container.
+
+The container is hardened. No sudo. Almost every capability dropped. No new privileges. Limits on processes, memory and CPU. A stricter runtime, such as `runsc`, is one setting away.
+
+The container has no network of its own. Every connection goes through Worca, which never lets it reach your machine. Open or allow-listed hosts only, per project. Behind a proxy that needs a login, Worca's local proxy logs in. The login never enters the container.
+
+The image builds itself on first use. Project images build from the environment spec.
+
+It needs Docker Desktop or Docker Engine. Single git projects on Claude, Codex, Copilot or Cursor only.
+
+Chips: Runs · Security · Docker
+
+Read it: [Local sandbox (Docker)](../local-sandbox.md)
+
+Pull requests (add each number when it opens):
+
+- Local sandbox (Docker) backend (#1627)
+
+## Runs in an E2B sandbox
+
+**A run's agents can now work in an E2B sandbox instead of on your machine.**
+
+Pick it under **Runs in**, per project or per run, or with `worca --exec-env e2b`. One sandbox serves the whole run. Your code goes in as a git bundle. Changes come back as a filtered patch after each step.
+
+No model key and no git token enter the sandbox. Worca keeps them and relays the model calls.
+
+The sandbox network is open by default. A project can limit it to the allow-listed hosts. A project can also have its own template, built from its environment spec.
+
+It covers single git projects on Claude, Codex, Copilot or Cursor. Bedrock and Vertex are refused for a sandbox run.
+
+Chips: Runs · Security · E2B
+
+Read it: [E2B](../e2b.md)
+
+Pull requests (add each number when it opens):
+
+- Run a pipeline's agents in a remote E2B sandbox (#826)
+
+## Chat offers only installed engines
+
+**The model picker no longer lists an engine that is not on this machine.**
+
+Claude Code, Codex, Copilot CLI, Gemini CLI, Qwen Code, Goose and OpenCode appear in Chat's model picker only when their program is installed. A new chat starts on your Chat engine when it is installed, else on the first engine that is. A chat already on a missing engine keeps its model, marked *not installed* with the reason, and its models are led by a **Set up** row for that engine.
+
+An engine that is not installed is listed at the foot of **More harnesses** instead, dimmed and marked *not installed*, and its row opens that engine's setup docs; Claude Code's opens Connect Claude Code. So with only one engine installed, the picker still shows how to add another.
+
+When no engine is installed, the model button says **Set up a harness**, and its menu lists the engines to set up. A Claude chat sent while Claude Code is missing says "Claude Code is not installed", with the path it looked for, instead of "The endpoint was unreachable", with a **Set up…** link to the same dialog.
+
+The picker shows each engine's mark next to its name, as the model button does.
+
+Chips: Chat · Models
+
+Read it: [Models › Chat](../models.md#chat)
+
+Pull requests (add each number when it opens):
+
+- Chat: offer only installed engines (#1612)
+
+## Steady command rows in Chat
+
+**A stack of commands no longer flickers while it runs.**
+
+Each new command now only adds its own row: the rows before it and their group stay where they are, instead of being rebuilt. Stop on a running command is a quiet square icon, as in the composer, not a red button.
+
+Chips: Chat
+
+Read it: [Chat](../chat.md)
+
+Pull requests (add each number when it opens):
+
+- Chat: steady command rows, quiet Stop
+
 ## Chat composer bar, compact
 
 **A compact bottom bar.**
@@ -113,7 +640,7 @@ Pull requests (add each number when it opens):
 
 **Use GitHub Copilot with a GitHub Enterprise Cloud data-residency tenant.**
 
-The Copilot card has a fourth account type, **GHE.com tenant**, and a **GHE.com host** field for `acme.ghe.com`. Sign-in, models, quota and every request then go to your tenant instead of github.com, and the sign-in link shows the tenant's own address. Changing the host signs you out first, after asking, because a sign-in belongs to one GitHub host. The same works from `worca models set copilot accountType=ghe-com enterpriseHost=…` and from Ask Worca. On a hosted instance with an outbound allow policy, worca lets the tenant through for you; the credential broker trusts a Copilot slot's own tenant gateway. When GitHub signs you in but then refuses Copilot access, the card now says so with GitHub's own reason (no more "stored token — sign in again"), and the server log records it.
+The Copilot card has a fourth account type, **GHE.com tenant**, and a **GHE.com host** field for `acme.ghe.com`. Sign-in, models, quota and every request then go to your tenant instead of github.com, and the sign-in link shows the tenant's own address. Changing the host signs you out first, after asking, because a sign-in belongs to one GitHub host. The same works from `worca models set copilot accountType=ghe-com enterpriseHost=…` and from Ask Worca. On a hosted instance with an outbound allow policy, worca lets the tenant through for you; the credential broker trusts a Copilot slot's own tenant gateway. When GitHub signs you in but then refuses Copilot access, the card now says so with GitHub's own reason (no more "stored token; sign in again"), and the server log records it.
 
 Chips: GHE.com tenant account type · host field · sign-in on your tenant · signs out on a host change · broker tenant gateway · egress allow added · honest refusal reason
 
@@ -136,6 +663,117 @@ Read it: [Requirements](../requirements.md#pull-from-requirements)
 Pull requests (add each number when it opens):
 
 - Requirements: attach Ready features without starting them
+
+## Workflow versions (Labs)
+
+**Save a workflow as a version, choose which one new runs use, and go back.**
+
+Workflow versions (Labs, flag `workflowTests`): Save version on a workflow, choose which version new runs use, see what changed, and restore any of the last 50 saves. Every save keeps the workflow as it was just before; a version keeps the workflow's steps and settings, and runs today's agent and script text from the Library.
+
+Export can export the version in use or your draft: the Export dialog's Version field picks which, and starts on the version new runs use. An exported skill or plugin keeps the workflow's name, so exporting an older version updates it.
+
+Chips: Save version · Versions · Use for new runs · Restore · experimental: turn it on in Settings › Labs
+
+Read it: [Workflow tests › Versions](../workflow-tests.md#versions)
+
+Pull requests (add each number when it opens):
+
+- Workflow versions (#979)
+
+## Workflow tests (Labs)
+
+**Try a new version of a workflow on real examples, and see what got better or worse.**
+
+Workflow tests (Labs, flag `workflowTests`) add a Tests page to a workflow.
+- Keep real requests as examples, with their files and the answers to Worca's questions. Add one from a past run, or write one.
+- Say what a good result needs: the Basics (no error, no help needed, a cost limit, how often it is sent back for fixes) and automatic checks counted exactly, without AI (length, sections, must or must not mention, a file, a Library script).
+- Test a version: Worca tries every example 3 times on it and on the version you compare with, reuses earlier results when nothing changed, and stops at the cost limit you set.
+- Compare shows the tries passed, the cost and time per try, what got better or worse per example, and each example side by side.
+- Connectors: by default a test's tries use stand-ins for your connectors, so nothing is posted or sent, and one example's page shows what would have been sent. Choose Real to use your real connectors.
+- A test of a workflow runs one at a time; while it runs, Test a version and Try your draft once now wait.
+- Their runs stay out of the Runs list, Statistics and team metrics, but count in the spending limit.
+
+Chips: Tests · Test a version · Compare · experimental: turn it on in Settings › Labs
+
+Read it: [Workflow tests](../workflow-tests.md)
+
+Pull requests (add each number when it opens):
+
+- Workflow tests (#979)
+
+## Workflow tests on a project (Labs)
+
+**Test workflows that change a project's code, without touching your folder.**
+
+- An example can name a Git project and a start point: a commit, kept the same until you change it, so two versions start from exactly the same code. Keep your changes that are not committed yet with it if you want. Worca says when the project has moved on, and Start from the latest moves the example.
+- Each try works in Worca's own copy of the project. Your folder and your branches are never touched, and the copy of each try is deleted after its checks. The list of changes and the full diff stay to look at.
+- Before each try, Worca can run a setup command (filled in from the project's setup, such as `npm ci`). If it fails, the test stops and no try counts as failed.
+- A new automatic check: The command passes (such as `npm test`), with its summary line. Text checks can read a file of the project.
+- Pushes, pull requests and issues are stopped, with any engine; common publish commands are stopped with Claude Code. The attempts Worca sees are listed under Would have sent. It is not a network block yet: a program's own web calls, a publish that signs in with a token kept in a file, a publish run from inside a script, or a push or web call with a token the agent reads from a file or from git's settings are not stopped.
+- Test a version says how much disk and time a test needs, and refuses to start when the disk is too full.
+- Add from a past run takes project runs too: the example starts where the run started.
+
+Chips: Tests · Where it starts · The command passes · experimental: turn it on in Settings › Labs
+
+Read it: [Workflow tests › Tests on a project](../workflow-tests.md#tests-on-a-project)
+
+Pull requests (add each number when it opens):
+
+- Workflow tests on a project (#979)
+
+## Workflow tests: plugins off, file checks, before and after (Labs)
+
+**Tests of a workflow are no longer shaped by your own Claude Code setup, and they say what a change did to the project's tests.**
+
+- With Pretend connectors, a try loads none of your personal Claude Code plugins, skills, agents or hooks, and none of the
+  project's own hooks or plugins. The project's instructions (CLAUDE.md, agents, skills) stay on. Your sign-in and your own deny
+  rules and sandbox are carried over, and nothing else from your settings.
+- New automatic checks for a project: Changes only files under …, Leaves these files unchanged (names or patterns such as
+  `test/**`) and Changes at most N files.
+- The command passes now also runs once on the start point, before the change. Side by side shows which tests the change made
+  pass, which passed before and still pass, and which it broke (for TAP, node:test, pytest, Jest and Vitest output; other
+  commands are compared by whether they passed). Results on a start point are kept for a week.
+- The command passes can instead be met when the change breaks nothing that passed before: useful when some tests already
+  fail on the start point. A test that is skipped or deleted now, or fewer passing tests, counts as broken even when the
+  command passes.
+- A question Worca answered with its own pick (the example says "Worca picks a sensible answer") now meets Finishes without
+  needing help. A review loop that runs out of rounds fails Finishes without an error.
+- Compare says in short what changed and shows a difference only when it is big enough to trust: cost at least 20 % and
+  $0.01 a try, time at least 20 % and 10 s, sent back at least 0.5 a try, and at least 2 finished tries on each side.
+  Otherwise it shows no difference. It also shows the questions Worca asked in each try.
+- Smaller changes: a Library script check counts only when the script gives a verdict; saving a draft that is the same as a
+  version does not make a new version; Try N more asks first; a note on what an example needs to say; "Save and stop the
+  test?" and "Run it once" say what they do; in mock mode the page says so.
+- Not covered yet: it is not a network block, so do not keep forge logins in `~/.netrc` (`_netrc` on Windows) while you
+  test; a flaky test can show as broken; test names are read only from TAP, node:test, pytest, Jest and Vitest output.
+  The full list is on the page.
+
+Chips: Tests · Pretend · The command passes · experimental: turn it on in Settings › Labs
+
+Read it: [Workflow tests › Tests on a project](../workflow-tests.md#tests-on-a-project)
+
+Pull requests (add each number when it opens):
+
+- Workflow tests: plugins off, file checks, before and after (#979)
+
+## Your criteria, checked by Worca (Labs)
+
+**Say in your own words what a good result needs, and Worca checks it on every try.**
+
+An example can list your criteria, sentences a good result makes true, and an AI model you pick checks each one on every
+try, with its reason and a quote from the result as proof; new exact checks (Every quote is in the files, Numbers come from
+the files, No personal data, Links work) need no AI. You answer Agree or Disagree, and Check the checker breaks a good
+result on purpose to see whether Worca notices, so How reliable is Worca's checking can show which criteria you can trust;
+a criterion Worca judges unreliably is shown but never decides better or worse. The AI checks count in the spending limit
+(those made for a test also in its own cost limit), and "Checked with" says who pays for them, as far as Worca can tell.
+
+Chips: Your criteria · Check the checker · By criterion · experimental: turn it on in Settings › Labs
+
+Read it: [Workflow tests › Your criteria](../workflow-tests.md#your-criteria) · [Costs](../costs.md#hard-limits)
+
+Pull requests (add each number when it opens):
+
+- Workflow tests: your criteria (#979)
 
 ## Choose who interviews, per feature
 
@@ -381,8 +1019,8 @@ Upgrading: plugin calls that went direct now go to the proxy. Add a tracker on y
 
 **Workspaces stop silently defaulting to a scan model.**
 
-A workspace keeps the scan model it was created with, and every re-scan — the automatic one
-after **Add projects** / **Remove**, and the header's Re-scan — runs on that saved pick. A
+A workspace keeps the scan model it was created with, and every re-scan (the automatic one
+after **Add projects** / **Remove**, and the header's Re-scan) runs on that saved pick. A
 workspace with no saved model (an older workspace, or one whose saved model left the catalog)
 does not fall back to a default: the re-scan opens the choose-a-model window (the same menu as
 the create wizard, pre-filled from Settings › Runs › Workspaces). Save it and the scan runs on
@@ -443,8 +1081,8 @@ Pull requests (add each number when it opens):
 **The chat that opened a pull request sees its fix runs.**
 
 A pull-request card in Ask Worca now shows the PR's Watch PR status, live. When Watch PR (or Resolve) starts a fix run
-on that PR, the chat gets a live run card for it by itself — what started it (conflicts, failing checks, review
-comments) and, at the end, whether the fix was pushed — even when the chat was closed.
+on that PR, the chat gets a live run card for it by itself, showing what started it (conflicts, failing checks, review
+comments) and, at the end, whether the fix was pushed, even when the chat was closed.
 
 Chips: Ask Worca · Watch PR · fix runs
 
@@ -533,3 +1171,11 @@ Read it: [Requirements](../requirements.md#pull-from-requirements)
 Pull requests (add each number when it opens):
 
 - Requirements: attach features in Chat and New run
+
+## A new Chat home and one Activity panel
+
+**The Chat home now has four feature tabs, Build, Review, Design and Automate, with a card for each thing you can start, and the top bar has one Activity panel.**
+
+A card sets up the composer and nothing more: New run, Shape a plan and Schedule arm their chip, Fix an issue, Research and the review cards leave a starter prompt, and a Design card adds a removable format chip so your send starts a design. **More actions** holds Add project, Readiness check, Tidy memory and your pinned workflows. The old quick-action row, the run and chat tabs and the promos are gone from the home, and the home sits a little above the middle of the page.
+
+**Activity** shows Needs you first, then Recent, then **See all activity**, with one badge: the amber Needs you count, else a neutral count of what is new since you last opened it. The Scheduled tab moved out; Schedules stay in the sidebar.

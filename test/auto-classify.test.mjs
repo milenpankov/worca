@@ -37,14 +37,14 @@ test('agentVocabulary: placeable project agents in registry order; sidecar + fro
   // (domainOk in classify.mjs); the seven presentation agents are filtered out.
   const v = agentVocabulary(REG, { domain: 'coding' });
   assert.deepEqual(v.map((a) => a.key), ['clarify', 'planner', 'refiner', 'decomposer', 'implementer', 'reviewer', 'manualTestsChecklist', 'manualWebUiTesting', 'planReviewer', 'memoryDefragmenter',
-    'requirementsDrafter', 'requirementsReviewer', 'requirementsRefiner']);
+    'requirementsDrafter', 'requirementsReviewer', 'requirementsRefiner', 'testWriter']);
   assert.ok(!v.some((a) => a.key === 'workspaceScanner' || a.key === 'workspaceReviewer'), 'placeable:false and workspace-only are out');
   const web = v.find((a) => a.key === 'manualWebUiTesting');
   assert.equal(web.verifier, true);
   assert.match(web.purpose, /^Runs the manual checklist in the live web UI/);
   assert.match(web.role, /Drives the RUNNING web UI/, 'the .md frontmatter description is the labelled role');
   assert.match(web.hints, /^Execute the manual test checklist against the running web UI/);
-  assert.equal(web.tools, 'Read, Bash, Grep, Glob, Skill; plugin_playwright_playwright MCP (14 tools: browser_navigate, browser_snapshot, browser_click, …)');
+  assert.equal(web.tools, 'Read, Write, Bash, Grep, Glob, Skill; plugin_playwright_playwright MCP (14 tools: browser_navigate, browser_snapshot, browser_click, …)');
   assert.equal(web.model, '', 'model: inherit is not repeated');
   assert.equal(web.origin, 'builtin');
   assert.equal(web.domain, 'coding');

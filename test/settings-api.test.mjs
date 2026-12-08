@@ -7,19 +7,19 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { appServer } from './helpers/app-server.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { _resetForTests } from '../src/core/db.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 let home, srv, base, prev, testing;
 
 before(async () => {
-  home = await mkdtemp(join(tmpdir(), 'worca-cc-setapi-'));
+  home = tmpDir('worca-cc-setapi-');
   prev = {};
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_HOME', 'WORCA_TEST_ALLOW_HOME_FALLBACK',
     'WORCA_PROJECTS_ROOT']) prev[k] = process.env[k];
@@ -48,7 +48,7 @@ const post = (root) => fetch(`${base}/api/settings`, {
 });
 
 test('POST sets the root; GET reflects it; empty resets it', async () => {
-  const target = await mkdtemp(join(tmpdir(), 'worca-cc-setapi-tgt-'));
+  const target = tmpDir('worca-cc-setapi-tgt-');
   assert.equal((await (await post(target)).json()).root, target);
   assert.equal((await (await fetch(`${base}/api/settings`)).json()).root, target);
   assert.equal((await (await post('')).json()).root, '');
@@ -89,7 +89,7 @@ test('GET /api/settings: debugSpawnEffective is {false, settings} by default and
 });
 
 test('POST sets debugSpawnEnabled; GET reflects it; does not touch root', async () => {
-  const target = await mkdtemp(join(tmpdir(), 'worca-cc-setapi-dbgroot-'));
+  const target = tmpDir('worca-cc-setapi-dbgroot-');
   try {
     const before = await (await post(target)).json();
     assert.equal(before.root, target); // sanity: root is genuinely non-empty going in
@@ -303,7 +303,7 @@ test('a mixed POST whose root is unusable answers 400 with neither the debug tog
 test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clears root" fallback', async () => {
   const { SETTINGS_POST_KEYS } = await import('../src/core/settings.mjs');
   assert.ok(SETTINGS_POST_KEYS.includes('debugSpawnEnabled'), 'the new key is registered beside its setter');
-  const target = await mkdtemp(join(tmpdir(), 'worca-cc-setapi-keys-'));
+  const target = tmpDir('worca-cc-setapi-keys-');
   try {
     assert.equal((await (await post(target)).json()).root, target);
     // A body carrying only a non-root known key must not clear root — one probe per
@@ -321,6 +321,7 @@ test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clear
       namingModel: null,
       secondOpinionModel: null,
       commandSummaryModel: null,
+      guideModel: null,
       workspaceScan: null,
       schedule: {},
       nightMode: {}, nightModeToggle: 'auto',
@@ -331,6 +332,8 @@ test('every SETTINGS_POST_KEYS key is exempt from the legacy "no known key clear
       runEngine: null, stepModels: {}, utilityModels: {},   // cascading settings (Plan 2a): null / {} change nothing
       designModels: {},                                      // Models › Engines › Design: {} changes nothing
       modelRoles: {},                                        // Models › Roles: {} changes nothing
+      execEnv: null, e2bMaxSandboxes: null, e2bMaxWaitMin: null,   // the execution environment (docs/e2b.md): null clears
+      dockerMaxSandboxes: null, dockerMaxWaitMin: null, dockerSandbox: null,   // the Local sandbox (Docker) limits (docs/local-sandbox.md)
       askEngine: null, askModels: {},                        // Chat's engine (Plan 2b, D17): null / {} change nothing
       flags: {},                                             // feature flags (docs/feature-flags.md): {} is a no-op
       tagDimensions: [],                                     // Settings › Tags › Tag dimensions: [] clears (already clear)
@@ -371,7 +374,7 @@ test('GET /api/settings carries app identity: version + a browsable repo URL', a
 });
 
 test('POST { theme } stores the mode, answers the full shape, does not touch root; the default deletes the key', async () => {
-  const target = await mkdtemp(join(tmpdir(), 'worca-cc-setapi-themeroot-'));
+  const target = tmpDir('worca-cc-setapi-themeroot-');
   try {
     const first = await (await post(target)).json();   // not `before`: that name is the node:test hook imported above
     assert.equal(first.root, target);
@@ -452,6 +455,18 @@ test('GET has askWeb; POST askWeb validates, saves, and null clears', async () =
   const bad = await postJson({ askWeb: { enabled: true, allowedDomains: ['nope'] } });
   assert.equal(bad.status, 400); assert.match((await bad.json()).error, /not a host name/);
   assert.deepEqual((await (await postJson({ askWeb: null })).json()).askWeb, { enabled: false, anyHost: false, allowedDomains: [], search: null });
+});
+
+test('POST modelRoles.claude.deep { cliDecides: true } saves ("Let Claude Code decide", #1450); with a model it is 400', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  const ok = await postJson({ modelRoles: { claude: { deep: { cliDecides: true } } } });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { cliDecides: true } } });
+  const both = await postJson({ modelRoles: { claude: { deep: { cliDecides: true, model: 'claude-opus-5-5' } } } });
+  assert.equal(both.status, 400);
+  assert.match((await both.json()).field, /^modelRoles/);
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { cliDecides: true } } }, 'a refused POST writes nothing');
+  assert.equal((await postJson({ modelRoles: { claude: { deep: null } } })).status, 200);
 });
 
 test('smartNaming: GET has defaults, POST saves a partial block, rejects a bad pattern, null clears', async () => {
@@ -576,6 +591,33 @@ test('chat.verbosity defaults null, saves terse, null clears, rejects \'loud\' w
   assert.equal('verbosity' in JSON.parse(readFileSync(file, 'utf8')).chat, false, 'null deletes the stored value');
 });
 
+test('chat.sourceBranch at user level is refused: 400 on field chat.sourceBranch, names the project\'s Settings, writes nothing', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  await postJson({ enforceTags: false });   // the file exists before the byte comparison
+  const before = readFileSync(file, 'utf8');
+  for (const chat of [{ sourceBranch: 'require' }, { sourceBranch: 'x' }, { sourceBranch: null }, { sourceBranchFixed: 'main' }]) {
+    const value = JSON.stringify(chat);
+    const r = await postJson({ chat, enforceTags: true });
+    assert.equal(r.status, 400, String(value));
+    const body = await r.json();
+    assert.equal(body.field, 'chat.sourceBranch');
+    assert.match(body.error, /is set per project\. Set in this project's Settings › Chat › Chat runs: source branch\./);
+    assert.equal(readFileSync(file, 'utf8'), before, 'nothing is written');
+  }
+});
+
+test('a stale stored chat.sourceBranch survives a chat.suggestions POST as it was', async () => {
+  const file = join(home, '.worca-cc', 'settings.json');
+  await postJson({ enforceTags: false });
+  const stored = JSON.parse(readFileSync(file, 'utf8'));
+  writeFileSync(file, JSON.stringify({ ...stored, chat: { ...stored.chat, sourceBranch: 'someday' } }));
+  assert.equal((await postJson({ chat: { suggestions: false } })).status, 200);
+  assert.equal(JSON.parse(readFileSync(file, 'utf8')).chat.sourceBranch, 'someday');
+  const got = (await (await fetch(`${base}/api/settings`)).json()).chat;
+  assert.equal('sourceBranch' in got, false, 'GET never reports it');
+  writeFileSync(file, JSON.stringify(stored));
+});
+
 test('POST modelRoles: a model outside the catalog or a bad effort is 400 and writes nothing; ids are stored canonical', async () => {
   const file = join(home, '.worca-cc', 'settings.json');
   const ok0 = await postJson({ enforceTags: false });   // the file exists before the byte comparison
@@ -593,4 +635,23 @@ test('POST modelRoles: a model outside the catalog or a bad effort is 400 and wr
   assert.deepEqual(JSON.parse(readFileSync(file, 'utf8')).modelRoles, { claude: { deep: { model: 'claude-opus-5-5' } } });
   assert.equal((await postJson({ modelRoles: { claude: { deep: null } } })).status, 200);
   assert.equal('modelRoles' in JSON.parse(readFileSync(file, 'utf8')), false);
+});
+
+const getApi = async () => (await fetch(`${base}/api/settings`)).json();
+test('execution environment: GET has the raw values, POST saves and echoes them, null clears, bad values are 400', async () => {
+  const g0 = await getApi();
+  assert.deepEqual([g0.execEnv, g0.e2bMaxSandboxes, g0.e2bMaxWaitMin], [null, null, null], 'unset: the UI shows the defaults as placeholders');
+  const r = await postJson({ execEnv: 'e2b', e2bMaxSandboxes: 2, e2bMaxWaitMin: 30 });
+  assert.equal(r.status, 200);
+  const g1 = await getApi();
+  assert.deepEqual([g1.execEnv, g1.e2bMaxSandboxes, g1.e2bMaxWaitMin], ['e2b', 2, 30]);
+  for (const [body, field] of [[{ execEnv: 'podman' }, 'execEnv'], [{ e2bMaxSandboxes: 0 }, 'e2bMaxSandboxes'], [{ e2bMaxWaitMin: 2 }, 'e2bMaxWaitMin']]) {
+    const bad = await postJson(body);
+    const j = await bad.json();
+    assert.equal(bad.status, 400, JSON.stringify(j));
+    assert.equal(j.field, field, JSON.stringify(j));
+  }
+  await (await postJson({ execEnv: null, e2bMaxSandboxes: null, e2bMaxWaitMin: null })).json();
+  const g2 = await getApi();
+  assert.deepEqual([g2.execEnv, g2.e2bMaxSandboxes, g2.e2bMaxWaitMin], [null, null, null]);
 });

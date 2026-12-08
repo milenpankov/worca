@@ -9,13 +9,15 @@ import { makeSwitch } from './switch.mjs';
 import { renderCopilotSignIn } from './bridge-view.mjs';
 import { renderRolesSection, ENGINE_EFFORTS } from './engine-settings-view.mjs';
 import { renderInheritField, readInheritField } from './inherit-field.mjs';
-import { fetchJson as defaultFetchJson, renderResults, PORT_EMPTY_NOTE, PORT_SWITCH_NOTE, AUTH_OPTIONS } from './settings-network-proxy.mjs';
+import { fetchJson as defaultFetchJson, renderResults, PORT_EMPTY_NOTE, PORT_SWITCH_NOTE, AUTH_OPTIONS, SIDECAR_NOTE } from './settings-network-proxy.mjs';
 import { LEVEL_INFO, UI_LEVELS } from './ui-level.mjs';
-import { ROLE_LABELS, MODEL_ROLES, ROLE_HARNESSES } from '../../src/shared/model-roles.mjs';
+import { ROLE_LABELS, MODEL_ROLES, ROLE_HARNESSES, isCliDecides, decidesLabel } from '../../src/shared/model-roles.mjs';
 import { CHAT_ENGINE_NAMES, engineLabel } from '../../src/shared/engine-switch.mjs';
 import { UPSTREAM_TIMEOUTS } from '../../src/shared/proxy-timeouts.mjs';
 import { claudeCheckedWhere } from '../../src/shared/claude-sign-in.mjs';
 import { WORCA_LEVEL_COUNT } from '../../src/shared/worca-levels.mjs';
+import { whereAgentsRunSection, EXEC_ENV_CHOICES } from './setup-where-agents-run.mjs';
+import { vaultChoiceSection } from './setup-vault-choice.mjs';
 
 export const SETUP_STEPS = Object.freeze([
   { id: 'check', label: 'Check this machine' },
@@ -30,7 +32,7 @@ export const SETUP_STEPS = Object.freeze([
 export const TEST_PASS_MS = 9 * 60_000;
 const GROUP_STEP = Object.freeze({ network: 'network', access: 'access', models: 'models', work: 'work' });
 const WORK_KEYS = Object.freeze(['uiLevel', 'pipelineCostLimitUsd', 'totalCostLimitUsd', 'costLimitResetPeriod', 'autoGeneratePrDescription', 'smartNaming', 'runEngine',
-  'hideBuiltinModels', 'sync', 'networkWait']);
+  'hideBuiltinModels', 'sync', 'networkWait', 'execEnv']);
 /** The Review line when a team's values already match what is saved (T17). */
 export const TEAM_MATCHES_LINE = "Your setup already matches your team's recommendation.";
 /** The Review line when the notice's policy home is no longer cached by the time the dialog loads (T17). */
@@ -107,6 +109,19 @@ export function initialAnswers({ saved, detect = null, entry = 'first', step = n
     a.work[k] = isRecord(v) && isRecord(a.work[k]) ? { ...a.work[k], ...structuredClone(v) } : structuredClone(v);
     a.found.team.push(`work.${k}`);
   }
+  // #1450: each empty Claude Code / Codex role starts on Worca's default (GET /api/settings roleDefaults), so the
+  // person sees and saves a model for it; a saved or team role is never replaced, nor a "Let <tool> decide".
+  a.found.defaults = [];
+  const st = saved.settings || {};
+  for (const [harness, picks] of Object.entries(isRecord(st.roleDefaults) ? st.roleDefaults : {})) {
+    if (harness === 'claude' && st.claudeAuth === 'signed-out') continue;
+    for (const [role, pick] of Object.entries(picks || {})) {
+      const cur = a.models.modelRoles?.[harness]?.[role];
+      if (!pick?.model || (cur && (cur.model || isCliDecides(cur)))) continue;
+      ((a.models.modelRoles[harness] ||= {})[role]) = { model: pick.model };
+      a.found.defaults.push(`models.modelRoles.${harness}.${role}`);
+    }
+  }
   a.found.unmapped = Array.isArray(team?.unmapped) ? team.unmapped : [];
   a.found.teamGone = entry === 'team' && team === null;   // the home vanished between the menu click and the load (ux-2-4)
   return a;
@@ -114,6 +129,46 @@ export function initialAnswers({ saved, detect = null, entry = 'first', step = n
 const isRecord = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 /** Whether `/api/providers` says Copilot is signed in: here, or on the credential broker's key page. */
 const copilotConnectedIn = (pv) => !!pv?.copilot?.connected || pv?.broker?.providers?.copilot?.state === 'set';
+
+// <tenant>.ghe.com: the tenant is ONE DNS label. The browser cannot load src/core, so this mirrors
+// src/core/ghe-host.mjs normalizeGheHost (a test pins them equal).
+const GHE_HOST_RE = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com$/;
+/** The bare lower-case tenant host for typed input, or null when it is not one. Never throws. */
+export function normalizeGheHost(input) {
+  if (typeof input !== 'string') return null;
+  let s = input.trim().toLowerCase();
+  if (s.startsWith('https://')) s = s.slice('https://'.length);
+  if (s.endsWith('/')) s = s.slice(0, -1);
+  return GHE_HOST_RE.test(s) ? s : null;
+}
+/** The GitHub host a Copilot plan signs in to: github.com, or the GHE.com tenant (null = no usable host). Mirrors copilotBlockHost. */
+export function copilotHostOf(accountType, host) {
+  return accountType === 'ghe-com' ? normalizeGheHost(host) : 'github.com';
+}
+/** The apply field name the GHE.com host input carries (markField). */
+const HOST_FIELD = 'access.copilot.enterpriseHost';
+/** The server's refusals of the host (settings.mjs) name the field; any other save refusal is not about the host. */
+const HOST_REFUSAL = /enterpriseHost/;
+/** The Host field's gate reason and refusal. */
+export const GHE_HOST_LINE = 'Enter your GHE.com tenant, like acme.ghe.com';
+/** The gate reason while a signed-in account's plan or host asks to move to another GitHub host. */
+export const COPILOT_MOVE_LINE = 'Switch and sign in, or cancel the switch, to continue';
+/**
+ * `{ from, to }` when the plan and host on screen move a connected account to another GitHub host (the server signs the
+ * account out in the same write), else null. `from` is where the saved sign-in lives (null: a tenant setting without a
+ * usable host); `to` is null while the typed host is not valid yet. No move with the credential broker on.
+ */
+export function copilotHostMove(saved, answers) {
+  const pv = saved?.providers || {}; const a = answers?.access;
+  if (pv.broker?.enabled || !a?.copilot || !a.copilotConnected) return null;
+  const from = pv.copilot?.githubHost || (pv.copilot?.accountType === 'ghe-com' ? null : 'github.com');
+  const to = copilotHostOf(a.copilotAccount, a.copilotHost);
+  return to !== from ? { from, to } : null;
+}
+/** The plan on screen as the PATCH /api/providers/copilot body: the host (normalized, null while invalid) only with GHE.com. */
+function copilotPlanBody(a) {
+  return { accountType: a.copilotAccount, ...(a.copilotAccount === 'ghe-com' ? { enterpriseHost: normalizeGheHost(a.copilotHost) } : {}) };
+}
 function answersFrom(saved, detect, entry, step) {
   const s = saved.settings || {}; const p = saved.proxy?.settings || {}; const pv = saved.providers || {};
   let host = ''; let port = '';
@@ -132,7 +187,7 @@ function answersFrom(saved, detect, entry, step) {
     access: {
       claude: check('claude')?.state === 'ok' || (!cpConnected && !pv.openai?.configured && !pv.anthropic?.configured),
       copilot: cpConnected || (entry === 'fix' && step === 'access'),
-      copilotAccount: pv.copilot?.accountType || 'individual', copilotConnected: cpConnected, copilotLogin: pv.copilot?.login || '',
+      copilotAccount: pv.copilot?.accountType || 'individual', copilotHost: pv.copilot?.enterpriseHost || '', copilotConnected: cpConnected, copilotLogin: pv.copilot?.login || '',
       openai: !!pv.openai?.configured, openaiUrl: pv.openai?.baseUrl || '', openaiKey: '',
       anthropic: !!pv.anthropic?.configured, anthropicUrl: pv.anthropic?.baseUrl || '', anthropicKey: '',
       importModels: [],
@@ -194,9 +249,16 @@ export function buildApplyBody(saved, answers) {
   if (pv.broker?.enabled) {
     // The sign-in is kept on the key page: the server refuses signIn, and the Plan control is hidden, so only the imports ride.
     if (a.copilot && a.importModels.length) body.access = { ...body.access, copilot: { importModels: a.importModels } };
-  } else if (a.copilot && ((a.copilotConnected && !cpSaved) || a.copilotAccount !== (pv.copilot?.accountType || 'individual') || a.importModels.length)) {
-    body.access = { ...body.access, copilot: { accountType: a.copilotAccount, signIn: true,
-      ...(a.importModels.length ? { importModels: a.importModels } : {}) } };
+  } else if (a.copilot) {
+    // GHE.com: the host rides whenever the plan does, and alone when only the host on screen differs from the saved one.
+    // The raw trimmed text is the fallback for a gate that was bypassed: the server then refuses it as a field error.
+    const tenant = a.copilotAccount === 'ghe-com';
+    const host = tenant ? (normalizeGheHost(a.copilotHost) || String(a.copilotHost || '').trim()) : null;
+    const hostMoved = tenant && (host || null) !== (pv.copilot?.enterpriseHost || null);
+    if ((a.copilotConnected && !cpSaved) || a.copilotAccount !== (pv.copilot?.accountType || 'individual') || hostMoved || a.importModels.length) {
+      body.access = { ...body.access, copilot: { accountType: a.copilotAccount, ...(tenant ? { enterpriseHost: host } : {}), signIn: true,
+        ...(a.importModels.length ? { importModels: a.importModels } : {}) } };
+    }
   }
   for (const name of ['openai', 'anthropic']) {
     if (!a[name]) continue;
@@ -204,6 +266,7 @@ export function buildApplyBody(saved, answers) {
     const patch = { ...(url !== (pv[name]?.baseUrl || '') ? { baseUrl: url } : {}), ...(key ? { apiKey: key } : {}) };
     if (Object.keys(patch).length) body.access = { ...body.access, [name]: patch };
   }
+  if (a.vault === 'move') body.access = { ...body.access, vault: 'move' };   // the vault-move step (src/core/setup/apply.mjs)
   const models = {};
   const roles = rolePatch(saved.settings?.modelRoles || {}, answers.models.modelRoles);
   if (Object.keys(roles).length) Object.assign(models, { modelRoles: roles, testRoles: answers.models.testRoles });
@@ -223,7 +286,13 @@ export function diffRows(saved, answers, { detect = null } = {}) {
   const body = buildApplyBody(saved, answers); const n = answers.network; const a = answers.access; const w = answers.work;
   const claudeOff = (detect?.checks || []).some((c) => c.id === 'claude' && c.state !== 'ok');
   const sources = [a.claude && (claudeOff ? 'Claude Code (not signed in)' : 'Claude Code'), a.copilot && 'GitHub Copilot', a.openai && 'OpenAI-compatible', a.anthropic && 'Anthropic-compatible'].filter(Boolean);
-  const roles = answers.models.modelRoles[w.runEngine || 'claude'] || {};
+  const engineOfRoles = w.runEngine || 'claude';
+  const roles = answers.models.modelRoles[engineOfRoles] || {};
+  // #1450: a role still on the Worca default it was preselected with reads "Worca's default (…)".
+  const defaulted = (r) => (answers.found?.defaults || []).includes(`models.modelRoles.${engineOfRoles}.${r}`)
+    && same(roles[r], { model: saved.settings?.roleDefaults?.[engineOfRoles]?.[r]?.model });
+  const roleWords = (r) => (isCliDecides(roles[r]) ? decidesLabel(engineOfRoles === 'codex' ? 'Codex' : engineLabel(engineOfRoles))
+    : defaulted(r) ? `Worca’s default (${(saved.catalog || []).find((m) => m?.id === roles[r].model)?.label || roles[r].model})` : '');
   const chatLine = { role: 'Chat', model: answers.models.askModel?.model || null, fallback: chatFallback(askEngineOf(saved.settings)) };
   const money = (v) => (v == null ? 'none' : `$${v}`);
   // Whether the team filled a key of this group (the Team chip); network and access never: D12.
@@ -233,10 +302,11 @@ export function diffRows(saved, answers, { detect = null } = {}) {
       value: n.mode === 'proxy' ? `Corporate proxy · ${n.host}:${n.port || '8080'}` : 'Direct' },
     { group: 'access', step: 'access', label: 'Model access', changed: !!body.access, team: false, value: sources.join(', ') || 'None' },
     { group: 'models', step: 'models', label: 'Models', changed: !!body.models, team: teamIn('models'),
-      value: [...MODEL_ROLES.map((r) => `${ROLE_LABELS[r]} · ${roles[r]?.model || 'each job’s own default'}`), `Chat · ${chatLine.model || chatLine.fallback}`].join('; '),
-      lines: [...MODEL_ROLES.map((r) => ({ role: ROLE_LABELS[r], model: roles[r]?.model || null })), chatLine] },
+      value: [...MODEL_ROLES.map((r) => `${ROLE_LABELS[r]} · ${roleWords(r) || roles[r]?.model || 'each job’s own default'}`), `Chat · ${chatLine.model || chatLine.fallback}`].join('; '),
+      lines: [...MODEL_ROLES.map((r) => ({ role: ROLE_LABELS[r], model: roles[r]?.model || null, ...(defaulted(r) ? { defaulted: true } : {}),
+        ...(isCliDecides(roles[r]) ? { fallback: decidesLabel(engineOfRoles === 'codex' ? 'Codex' : engineLabel(engineOfRoles)) } : {}) })), chatLine] },
     { group: 'work', step: 'work', label: 'How you work', changed: !!body.work, team: teamIn('work'),
-      value: `${LEVEL_INFO[w.uiLevel || 'simple']?.label || 'Simple'} interface · per run ${money(w.pipelineCostLimitUsd)} · total ${money(w.totalCostLimitUsd)}${w.totalCostLimitUsd == null ? '' : `, resets ${w.costLimitResetPeriod === 'weekly' ? 'weekly' : 'monthly'}`}` },
+      value: `${LEVEL_INFO[w.uiLevel || 'simple']?.label || 'Simple'} interface · per run ${money(w.pipelineCostLimitUsd)} · total ${money(w.totalCostLimitUsd)}${w.totalCostLimitUsd == null ? '' : `, resets ${w.costLimitResetPeriod === 'weekly' ? 'weekly' : 'monthly'}`}${w.execEnv ? ` · agents in ${EXEC_ENV_CHOICES.find((c) => c.name === w.execEnv)?.label || w.execEnv}` : ''}` },
   ];
 }
 
@@ -247,12 +317,17 @@ export function diffRows(saved, answers, { detect = null } = {}) {
  * re-run or fix-it visit that changed nothing (NO_CHANGES_LINE).
  */
 export function nextGate(step, answers, { saved, tested = null, now = Date.now(), detect = null, entry = 'first', netSaved = '' } = {}) {
-  if (step === 'network' && answers.network.mode === 'proxy') {
+  // A login the operator manages (egress sidecar): Network shows its status only and changes nothing, so no Test is due.
+  if (step === 'network' && answers.network.mode === 'proxy' && !saved?.proxy?.managed) {
     if (!tested || tested.key !== proxyKey(answers.network) || now - tested.at >= TEST_PASS_MS) return { ok: false, reason: 'Test the connection to continue' };
   }
   if (step === 'access') {
     const a = answers.access;
     if (!a.claude && !a.copilot && !a.openai && !a.anthropic) return { ok: false, reason: 'Pick at least one source' };
+    if (a.copilot && !saved?.providers?.broker?.enabled) {
+      if (a.copilotAccount === 'ghe-com' && !normalizeGheHost(a.copilotHost)) return { ok: false, reason: GHE_HOST_LINE };
+      if (copilotHostMove(saved, answers)) return { ok: false, reason: COPILOT_MOVE_LINE };
+    }
     if (a.copilot && !a.copilotConnected) return { ok: false, reason: 'Sign in to GitHub Copilot to continue' };
     if (a.openai && !a.openaiUrl.trim()) return { ok: false, reason: 'Enter the server address' };
     const claude = (detect?.checks || []).find((c) => c.id === 'claude');
@@ -304,7 +379,7 @@ const TITLES = Object.freeze({ check: 'Let’s set up Worca', network: 'How does
   models: 'Which models should do the work?', work: 'How do you want to work?', review: 'Check and apply' });
 const CHECK_BADGE = Object.freeze({ ok: ['green', 'OK'], warn: ['amber', 'Check'], no: ['grey', 'No'] });
 const STATE_BADGE = Object.freeze({ ok: ['green', 'Done'], failed: ['red', 'Failed'], skipped: ['grey', 'Skipped'], refused: ['amber', 'Refused'] });
-const COPILOT_PLANS = Object.freeze([['individual', 'Individual'], ['business', 'Business'], ['enterprise', 'Enterprise']]);
+const COPILOT_PLANS = Object.freeze([['individual', 'Individual'], ['business', 'Business'], ['enterprise', 'Enterprise'], ['ghe-com', 'GHE.com tenant']]);
 const TIMEOUTS = Object.freeze([['connectMs', 'Connect timeout (s)'], ['authMs', 'Login timeout (s)'], ['idleMs', 'Idle timeout (s)']]);
 const LEVEL_HINT = 'Finish to earn your first level.';
 const NO_PROVIDER_LINE = 'Sign in to a model provider to earn your first level.';
@@ -332,7 +407,7 @@ function paintApplyRows(doc, list, results, done) {
 /**
  * Open the assistant. entry 'first' | 'rerun' | 'fix' | 'team'; `step` opens on that step (a fix-it link); `team` is the
  * policy home a 'team' entry reviews (the account-menu notice).
- * onClose(how, { applied, next, readyShown }): how is 'later' (Set up later / Cancel / Close / Discard) or 'done' (the ready screen's button);
+ * onClose(how, { applied, next, readyShown }): how is 'later' (Skip all / Cancel / Close / Discard) or 'done' (the ready screen's button);
  * `applied` is true when the dialog saved something (an Apply, or the network apply on Next); `next` is a hash to go to
  * (the earned ready screen's "Start your first run"); `readyShown` is true once a ready screen has painted; `finishing` is true while its facts are still being asked (Setup is finished, the screen is not up yet).
  * deps.levelIndex(): the held level (0 none, null view not loaded). deps.finishSetup(): the ready screen's facts, or null.
@@ -349,7 +424,9 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
   const call = async (url, opts) => { try { return await fetchJson(url, opts); } catch { return { ok: false, status: 0, data: { error: UNREACHABLE } }; } };
   const S = { step, saved: null, detect: null, answers: null, opened: null, loadError: '', tested: null, testing: false, testResults: [],
     applying: false, early: [], job: null, results: new Map(), body: null, done: null, error: '', errField: null, pollT: null, pollFails: 0, passT: null,
-    cpFlow: null, cpT: null, copilotModels: [], expanded: false, more: false, hadLogin: false, retryLogin: null, note: '', sharing: false, team: null,
+    // Model access › Copilot: cpFlow the device code on screen, cpT its poll timer, cpSeq a generation counter that drops an
+    // answer a plan or host change, Cancel or a newer sign-in has overtaken, cpBusy a save or a login start in flight.
+    cpFlow: null, cpT: null, cpSeq: 0, cpBusy: false, cpSwitch: false, copilotModels: [], copilotModelsAsked: false, expanded: false, more: false, hadLogin: false, retryLogin: null, note: '', sharing: false, team: null,
     // Network applies on Next (a network-only apply): netJob while it runs; netRetry { fromStep, body, login } after
     // a failed step; netPending what a Retry would resend; netSaved the line once it is saved.
     netJob: false, netRetry: null, netPending: null, netSaved: '',
@@ -419,7 +496,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
   // Apply (and a login Retry after it) is past the point of discarding: its writes are done (architect-1-2).
   const isDirty = () => S.step !== 'apply' && !S.retryLogin && !!S.answers && !!S.opened && JSON.stringify(S.answers) !== S.opened;
   const guard = guardModal(modal, { kind: 'form', close: () => teardown('later'), busy: () => S.netJob, isDirty });
-  // Cancel / Set up later asks "Discard changes?" once an answer changed, like Escape; untouched it closes at once.
+  // Cancel / Skip all asks "Discard changes?" once an answer changed, like Escape; untouched it closes at once.
   async function cancel() {
     if (isDirty() && !(await askDiscard(doc))) return;      // Keep editing
     if (!closed) guard.cancel();
@@ -587,7 +664,18 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     body.append(table);
   }
 
+  /** Managed by the operator (egress sidecar, WORCA_EGRESS_LOGIN_FILE): who is logged in and the state, no form. */
+  function paintManagedNetwork(p) {
+    const list = rows('sa-managed');
+    list.append(row(null, p.managedNote || 'The corporate proxy login is managed by the operator.'));
+    // A login the proxy rejected is not "logged in": the state line below says what happened and who fixes it.
+    if (p.state !== 'needs-login') list.append(row(null, p.login ? `Logged in as ${p.login.label}${p.upstream ? ` to ${p.upstream}` : ''}.` : 'No login is set.'));
+    if (p.line) { const r = row(null, p.line); if (p.lineTitle) r.title = p.lineTitle; list.append(r); }
+    body.append(list);
+  }
+
   function paintNetwork() {
+    if (S.saved.proxy?.managed) { paintManagedNetwork(S.saved.proxy); return; }
     const n = S.answers.network; const locked = !!S.retryLogin || !!S.netRetry || S.netJob;
     // Any edit to a value the test sent drops the pass, so changing it back still needs a new test.
     const untest = (set) => (v) => { S.tested = null; timers.clearTimeout(S.passT); set(v); };
@@ -626,17 +714,22 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
         const pw = textInput('password', n.password, untest((v) => { n.password = v; }), { autocomplete: 'off',
           ...(S.saved.proxy?.login && !locked ? { placeholder: 'Saved login in use · type to replace' } : {}) });
         body.append(field('Account', account, null), field('Password', pw, 'network.login.password'));
+        // In a container the password goes to the egress sidecar; say so where it is typed.
+        if (S.saved.proxy?.sidecar) body.append(el('small', 'hint sa-sidecar-note', SIDECAR_NOTE));
       }
       body.append(field('No proxy hosts', noProxy, 'network.networkProxy.noProxy'));
       if (!locked) {
-        body.append(btn('More: timeouts and local proxy port', 'link-btn sa-more', () => { S.more = !S.more; paintBody(); }));
-        if (S.more) {
+        body.append(btn(S.saved.proxy?.sidecar ? 'More: timeouts' : 'More: timeouts and local proxy port', 'link-btn sa-more', () => { S.more = !S.more; paintBody(); }));
+        // The egress sidecar listens on its own port: no local proxy port in a container.
+        if (S.more && !S.saved.proxy?.sidecar) {
           const fixed = textInput('number', n.fixedPort, untest((v) => { n.fixedPort = v.trim(); }), { min: '1024', max: '65535', placeholder: 'Automatic' });
           const f = field('Local proxy port', fixed, 'network.networkProxy.fixedPort');
           // What empty means, always; with a proxy already running, also that a new port applies at once while the old
           // one keeps answering for the programs holding it until the next start (egress-policy.mjs listenAlso).
           f.append(el('small', 'hint', S.saved.proxy?.running ? `${PORT_EMPTY_NOTE} ${PORT_SWITCH_NOTE}` : PORT_EMPTY_NOTE));
           body.append(f);
+        }
+        if (S.more) {
           // Shown filled in with the default; saved only when it differs, so an untouched field never reads as a change.
           for (const [k, label] of TIMEOUTS) {
             const v = n.timeouts?.[k] || UPSTREAM_TIMEOUTS[k];
@@ -716,15 +809,44 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
         box.append(rows('sa-cp', li));
       }
       else {
-        box.append(field('Plan', seg(COPILOT_PLANS, a.copilotAccount, (v) => { a.copilotAccount = v; paint(); }, { label: 'Plan' }), null));
+        // A pick changes what a pending sign-in is bound to, so a code on screen (or a save in flight) is dropped first.
+        box.append(field('Plan', seg(COPILOT_PLANS, a.copilotAccount, (v) => { a.copilotAccount = v; cancelCopilotFlow(); S.cpSwitch = false; S.error = ''; S.errField = null; paint(); }, { label: 'Plan' }), null));
+        if (a.copilotAccount === 'ghe-com') {
+          // Typing repaints only when it dropped a code or flipped the "moved" state: a repaint on every key (or on blur)
+          // would swap the Sign in and Switch buttons between a press and its click.
+          const host = textInput('text', a.copilotHost, (v) => {
+            const wasMoved = !!copilotHostMove(S.saved, S.answers);
+            a.copilotHost = v;
+            if (cancelCopilotFlow() || !!copilotHostMove(S.saved, S.answers) !== wasMoved) paintBody();
+            else refreshMoveTitle();
+          }, { placeholder: 'acme.ghe.com', autocomplete: 'off', spellcheck: 'false' });
+          host.classList.add('sa-cp-host');
+          const f = field('GHE.com host', host, HOST_FIELD);
+          f.append(el('small', 'hint', 'Your tenant, like acme.ghe.com. Sign-in, models and quota then use it.'));
+          box.append(f);
+        }
         if (a.copilotConnected) {
-          // Use another account: sign out (the endpoint Models › Providers uses), then the device sign-in starts here.
+          // A plan or host that moves the sign-in to another GitHub host asks first (the server signs the account out in
+          // the same write); otherwise Use another account: sign out (the endpoint Models › Providers uses), then the
+          // device sign-in starts here.
+          const moved = copilotHostMove(S.saved, S.answers);
           const li = row(badge('green', 'OK'), `Connected as @${a.copilotLogin || 'github'}`);
-          if (!S.cpSwitch) li.append(btn('Use another account', 'btn btn-sm btn-quiet sa-cp-switch', () => { S.cpSwitch = true; paint(); }));
+          if (!S.cpSwitch && !moved) li.append(btn('Use another account', 'btn btn-sm btn-quiet sa-cp-switch', () => { S.cpSwitch = true; paint(); }));
           const list = rows('sa-cp', li);
-          if (S.cpSwitch) {
+          if (moved) {
+            const ask = row(badge('amber', 'Check'), moveTitle(moved), moveLine(moved));
+            ask.classList.add('sa-cp-move'); ask.querySelector('.sa-row-main > div').classList.add('sa-cp-move-title');
+            const go = btn('Switch and sign in', 'btn btn-sm sa-cp-move-go', () => { void copilotMove(); });
+            go.disabled = S.cpBusy;
+            // The save is already out once busy: Cancel could not send nothing, so it waits for the answer.
+            const cancel = btn('Cancel', 'btn btn-sm btn-quiet sa-cp-move-cancel', () => { cancelMove(); });
+            cancel.disabled = S.cpBusy;
+            ask.append(go, cancel);
+            list.append(ask);
+          } else if (S.cpSwitch) {
             const ask = row(badge('amber', 'Check'), 'Sign out of GitHub Copilot?', 'Models bridged through Copilot stop working until you sign in again.');
             const go = btn('Sign out and sign in again', 'btn btn-sm sa-cp-switch-go', () => { void copilotSwitch(); });
+            go.disabled = S.cpBusy;
             ask.append(go, btn('Cancel', 'btn btn-sm btn-quiet sa-cp-switch-cancel', () => { S.cpSwitch = false; paint(); }));
             list.append(ask);
           }
@@ -732,10 +854,10 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
         }
         else {
           const go = btn('Sign in with GitHub', 'btn btn-sm sa-cp-signin', () => { void copilotSignIn(); });
-          go.disabled = !!S.cpFlow; box.append(go);
+          go.disabled = !!S.cpFlow || S.cpBusy; box.append(go);
           if (S.cpFlow) {
             const flow = renderCopilotSignIn(S.cpFlow, { doc });
-            flow.querySelector('.mv-cp-cancel')?.addEventListener('click', () => { S.cpFlow = null; timers.clearTimeout(S.cpT); paint(); });
+            flow.querySelector('.mv-cp-cancel')?.addEventListener('click', () => { cancelCopilotFlow(); paint(); });
             box.append(flow);
           }
         }
@@ -761,6 +883,8 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
       }
       body.append(box);
     }
+    const vault = vaultChoiceSection({ doc, vault: S.detect?.vault, value: a.vault, onPick: (v) => { a.vault = v; paint(); }, seg, section });
+    if (vault) body.append(vault);   // the secretVault flag: one skippable choice (setup-vault-choice.mjs)
   }
 
   // The Team line above a step the team filled, and the roles no source here serves (T18).
@@ -792,9 +916,11 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
   // (a sign-in in the dialog fetches them itself; a key-page sign-in found by the refresh starts the list over).
   // Until then the pickers show the catalog alone.
   async function loadCopilotModels() {
-    S.copilotModelsAsked = true;
+    S.copilotModelsAsked = true; const seq = S.cpSeq;
     const list = await call('/api/providers/copilot/models');
     if (closed) return;
+    // A plan or host change, a move or a new sign-in meanwhile: this list is not the connection's any more. The step asks again.
+    if (seq !== S.cpSeq) { if (!S.copilotModels.length) S.copilotModelsAsked = false; return; }
     if (list.ok && Array.isArray(list.data?.models)) { S.copilotModels = list.data.models; if (S.step === 'models') paintBody(); }
   }
   // The engines the Models step sets roles for: Claude always, every engine the machine check found ready, the run
@@ -841,7 +967,8 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     chatHost.addEventListener('change', readChat);
     chatHost.addEventListener('click', (e) => { if (e.target.closest?.('.inherit-clear')) readChat(); });
     body.append(host);
-    renderRolesSection(host, { roles: m.modelRoles, catalog, engine: S.answers.work.runEngine || 'claude', engines: roleEngines(), switchLevel: null, onChange: (next) => {
+    renderRolesSection(host, { roles: m.modelRoles, catalog, engine: S.answers.work.runEngine || 'claude', engines: roleEngines(), switchLevel: null,
+      roleDefaults: S.saved.settings?.roleDefaults || null, claudeAuth: S.saved.settings?.claudeAuth || 'unknown', onChange: (next) => {
       // A click that changes nothing (the harness switch) keeps the answers as they were.
       if (!Object.keys(rolePatch(m.modelRoles, next)).length) return;
       m.modelRoles = next;
@@ -870,6 +997,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
       sw('AI-written PR descriptions', w.autoGeneratePrDescription !== false, (on) => { w.autoGeneratePrDescription = on; paintFoot(); }, 'sa-pr-desc'),
       sw('Smart run names', naming.suggestTitle !== false && naming.suggestBranch !== false,
         (on) => { w.smartNaming = { ...naming, suggestTitle: on, suggestBranch: on }; paintFoot(); }, 'sa-smart-naming')));
+    body.append(whereAgentsRunSection({ doc, detect: S.detect, posture: S.posture, value: w.execEnv, onPick: (v) => { w.execEnv = v; paint(); }, seg, section }));
   }
 
   // A table like the Check step's: the group and its value stacked on the left, its badges and Change on the right,
@@ -884,7 +1012,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
       const what = el('td', 'sa-review-what'); what.append(el('div', 'sa-review-name', r.label));
       if (r.lines) {
         const ul = el('ul', 'sa-review-lines');
-        for (const l of r.lines) { const li = el('li'); li.append(el('span', 'sa-review-role', l.role), doc.createTextNode(l.model ? labelOf(l.model) : (l.fallback || 'each job’s own default'))); ul.append(li); }
+        for (const l of r.lines) { const li = el('li'); li.append(el('span', 'sa-review-role', l.role), doc.createTextNode(l.defaulted ? `Worca’s default (${labelOf(l.model)})` : l.model ? labelOf(l.model) : (l.fallback || 'each job’s own default'))); ul.append(li); }
         what.append(ul);
       } else what.append(el('div', 'sa-review-value', r.value));
       const marks = el('td', 'sa-review-marks');
@@ -978,7 +1106,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     if (S.netRetry && S.step === 'network') {             // a failed network apply: Retry from its step
       const needPw = S.netRetry.login && !String(S.answers.network.password || '').trim();
       actions.append(btn('Back', 'btn sa-back', () => goTo(stepBefore())));
-      actions.append(btn('Skip for now', 'btn btn-quiet sa-skip', () => { void skip(); }));
+      actions.append(btn('Skip step', 'btn btn-quiet sa-skip', () => { void skip(); }));
       const again = btn('Retry', 'btn btn-primary sa-next', () => applyNetwork(S.netRetry.body, S.netRetry));
       again.disabled = needPw; actions.append(again);
       status.className = `hint sa-status${S.error ? ' err' : ''}`; status.textContent = S.error || (needPw ? 'Type the proxy password again to retry' : '');
@@ -994,10 +1122,14 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     }
     // Every step before Apply can leave the dialog, not only the first. Order: Cancel, then Skip / Use saved values,
     // then Back and Next side by side (the workspace guide's foot), in one group a narrow foot never splits.
-    actions.append(btn(entry === 'first' ? 'Set up later' : 'Cancel', 'btn btn-quiet sa-later', () => { void cancel(); }));
+    actions.append(btn(entry === 'first' ? 'Skip all' : 'Cancel', 'btn btn-quiet sa-later', () => { void cancel(); }));
     const gate = S.answers ? nextGate(S.step, S.answers, { saved: S.saved, tested: S.tested, now: now(), detect: S.detect, entry, netSaved: S.netSaved }) : { ok: false, reason: '' };
     const skipLabel = S.answers && idx() >= 1 && idx() <= 4 ? skipLabelFor(gate) : null;
-    if (skipLabel) actions.append(btn(skipLabel, 'btn btn-quiet sa-skip', () => { void skip(); }));
+    if (skipLabel) {
+      const skipBtn = btn(skipLabel, 'btn btn-quiet sa-skip', () => { void skip(); });
+      skipBtn.disabled = copilotBusyOnAccess();   // Skip would reset the answers a save or a sign-in start is about to use
+      actions.append(skipBtn);
+    }
     const nav = el('span', 'sa-nav');
     if (!first) nav.append(btn('Back', 'btn sa-back', () => goTo(stepBefore())));
     const label = S.step === 'check' ? 'Start' : S.step === 'review' ? (gate.finish ? 'Finish' : 'Apply') : 'Next';
@@ -1026,7 +1158,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     const a = el('a'); a.href = url; a.download = 'team-setup.json'; doc.body.append(a); a.click(); a.remove();
     win.setTimeout(() => win.URL.revokeObjectURL(url), 1000);   // not 0: Firefox can cancel a download whose URL is revoked at once
     const left = (r.data.warnings || []).filter((w) => w.startsWith('models.roles.')).map((w) => {
-      const [path, why] = w.split(': '); return `${ROLE_LABELS[path.split('.').at(-1)] || path} (${why.replace(/ — left out$/, '')})`;
+      const [path, why] = w.split(': '); return `${ROLE_LABELS[path.split('.').at(-1)] || path} (${why.replace(/(?:;| —) left out$/, '')})`;
     });
     S.note = `Saved team-setup.json. It has no network settings, model sources or keys.${left.length ? ` Left out: ${left.join(', ')}.` : ''}`;
     paintFoot();
@@ -1040,13 +1172,16 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
   // network apply those are re-read first: its earlier steps may have saved some of them.
   // The second button on steps 2–5 shows only when it does something Next does not. Both labels run skip(), which
   // puts the step back to its saved values and moves on. Next blocked (an untested proxy, a missing sign-in):
-  // "Skip for now". The step differs from what is saved (the Review step's Changed): "Use saved values"
+  // "Skip step". The step differs from what is saved (the Review step's Changed): "Use saved values"
   // (not "Discard changes", which is Cancel's question and closes the dialog). Else none.
   function skipLabelFor(gate) {
-    if (!gate.ok) return 'Skip for now';
+    if (!gate.ok) return 'Skip step';
     return diffRows(S.saved, S.answers).some((r) => r.step === S.step && r.changed) ? 'Use saved values' : null;
   }
+  // A Copilot save or login start in flight on Model access carries on with the answers on screen: Skip waits for it.
+  const copilotBusyOnAccess = () => S.step === 'access' && S.cpBusy;
   async function skip() {
+    if (copilotBusyOnAccess()) return;
     if (S.netRetry && S.step === 'network') {
       S.netRetry = null; S.results = new Map(); S.answers.network.password = '';
       await load({ keepAnswers: true });
@@ -1055,6 +1190,7 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     const saved = initialAnswers({ saved: S.saved, entry: 'rerun' });
     const group = GROUP_STEP[S.step];
     if (group) S.answers[group] = saved[group];
+    if (group === 'access') cancelCopilotFlow();   // a code on screen belonged to the answers just reset: drop it and its poll
     // Picked Copilot models live in access.importModels, so skipping either step drops them (qa-2-2).
     if (group === 'access' || group === 'models') S.answers.access.importModels = [];
     goTo(SETUP_STEPS[idx() + 1].id);
@@ -1064,7 +1200,8 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
   async function load({ keepAnswers = false } = {}) {
     S.provSeq++;
     S.loadError = ''; if (!keepAnswers) S.error = ''; paint();   // a successful Try again leaves no stale error (ux-2-1)
-    const [settings, proxy, providers, cfg, detect, teamRes] = await Promise.all(['/api/settings', '/api/proxy/status', '/api/providers', '/api/config', '/api/setup/detect', '/api/setup/team'].map((u) => call(u)));
+    const [settings, proxy, providers, cfg, detect, teamRes, posture] = await Promise.all(['/api/settings', '/api/proxy/status', '/api/providers', '/api/config', '/api/setup/detect', '/api/setup/team', '/api/security/posture'].map((u) => call(u)));
+    S.posture = posture.ok ? posture.data : null;   // "Where agents run": a box shows its posture instead of the choice
     if (closed) return;
     const bad = [settings, proxy, providers].find((r) => !r.ok);
     if (bad) { S.loadError = "Couldn't load your settings."; S.error = `${S.loadError} ${bad.data?.error || `HTTP ${bad.status}`}`; paint(); return; }
@@ -1142,16 +1279,20 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     paint();
   }
 
-  // Model access › Copilot › Use another account: sign out, then the device sign-in, as on a first connection.
+  // Model access › Copilot › Use another account: sign out, then the device sign-in, as on a first connection. One at a
+  // time (cpBusy); a plan pick meanwhile leaves the account signed out, as the server is, and starts no sign-in.
   async function copilotSwitch() {
-    const a = S.answers.access;
+    if (S.cpBusy) return;
+    cancelCopilotFlow(); const seq = S.cpSeq; S.cpBusy = true; paint();
     const r = await call('/api/providers/copilot/logout', { method: 'POST', body: {} });
     if (closed) return;
-    if (!r.ok) { S.error = r.data?.error || "Couldn't sign out of GitHub Copilot"; paint(); return; }
+    S.cpBusy = false;
+    if (!r.ok) { if (seq === S.cpSeq) S.error = r.data?.error || "Couldn't sign out of GitHub Copilot"; paint(); return; }
+    const a = S.answers.access;
     S.cpSwitch = false; a.copilotConnected = false; a.copilotLogin = '';
     if (S.saved.providers?.copilot) S.saved.providers.copilot.connected = false;   // a Skip now keeps "signed out", the truth
     paint();
-    await copilotSignIn();
+    if (seq === S.cpSeq) await copilotSignIn();
   }
 
   // Network › Test: POST /api/proxy/test with the values on screen; a pass records { key, at } (A11).
@@ -1189,30 +1330,102 @@ export function openSetupAssistant({ doc = globalThis.document, fetchJson = defa
     paint();
   }
 
-  // Model access › Copilot: start the device flow, poll on the injected timers (A12).
+  // Model access › Copilot: drop the code on screen and make every request still in flight stale (its answer is
+  // ignored by the seq check). The poll timer goes; a save or login start in flight keeps cpBusy until it answers.
+  // True when a code or a request was pending.
+  function cancelCopilotFlow() {
+    const pending = !!S.cpFlow || S.cpBusy;
+    S.cpSeq++; timers.clearTimeout(S.cpT); S.cpT = null; S.cpFlow = null;
+    return pending;
+  }
+
+  // Model access › Copilot: save the plan and host when they differ from what is saved (the device flow reads the
+  // saved Copilot config, so the code is requested on the right GitHub host), start the device flow, poll on the
+  // injected timers (A12).
   async function copilotSignIn() {
     const a = S.answers.access;
-    if (S.saved.providers?.broker?.enabled) return;
+    if (S.saved.providers?.broker?.enabled || S.cpBusy) return;
+    const tenant = a.copilotAccount === 'ghe-com';
+    if (tenant && !normalizeGheHost(a.copilotHost)) { S.error = GHE_HOST_LINE; S.errField = HOST_FIELD; paint(); return; }
+    const seq = ++S.cpSeq; S.cpBusy = true; S.error = ''; S.errField = null; paint();
+    const want = copilotPlanBody(a); const now = S.saved.providers?.copilot || {};
+    if (want.accountType !== (now.accountType || 'individual') || (want.enterpriseHost || null) !== (now.enterpriseHost || null)) {
+      const r = await call('/api/providers/copilot', { method: 'PATCH', body: want });
+      if (closed) return;
+      if (!r.ok || !isRecord(r.data?.copilot)) {
+        S.cpBusy = false;
+        if (seq === S.cpSeq) { S.error = r.data?.error || "Couldn't save the GitHub Copilot plan"; S.errField = tenant && HOST_REFUSAL.test(r.data?.error || '') ? HOST_FIELD : null; }
+        paint(); return;
+      }
+      S.saved.providers = r.data;   // the server's truth, even when this sign-in was overtaken meanwhile
+      if (seq !== S.cpSeq) { S.cpBusy = false; paint(); return; }
+    }
     const start = await call('/api/providers/copilot/login', { method: 'POST', body: {} });
     if (closed) return;
+    S.cpBusy = false;
+    if (seq !== S.cpSeq) { paint(); return; }   // overtaken: the code is dropped and never polled
     if (!start.ok) { S.error = start.data.error || 'Sign-in did not start'; paint(); return; }
-    S.cpFlow = { ...start.data, status: 'Waiting for approval on github.com…' }; paint();
+    const flow = { ...start.data, status: `Waiting for approval on ${start.data.host || 'github.com'}…` };
+    S.cpFlow = flow; paint();
     const poll = async () => {
-      if (closed || !S.cpFlow) return;
-      const r = await call(`/api/providers/copilot/login/${encodeURIComponent(S.cpFlow.deviceCode)}`, { method: 'POST', body: {} });
-      if (closed || !S.cpFlow) return;
+      if (closed || S.cpFlow !== flow) return;
+      const r = await call(`/api/providers/copilot/login/${encodeURIComponent(flow.deviceCode)}`, { method: 'POST', body: {} });
+      if (closed || S.cpFlow !== flow) return;
       if (r.data?.ok) {
-        a.copilotConnected = true; a.copilotLogin = r.data.login || ''; S.cpFlow = null;
+        const live = S.answers.access;
+        live.copilotConnected = true; live.copilotLogin = r.data.login || ''; S.cpFlow = null;
         const list = await call('/api/providers/copilot/models');
-        if (closed) return;
+        if (closed || seq !== S.cpSeq) return;   // a move or a plan change meanwhile: this is not that account's list
         S.copilotModels = list.ok && Array.isArray(list.data?.models) ? list.data.models : []; S.copilotModelsAsked = true;
         paint(); return;
       }
-      if (r.status === 0) { S.cpT = timers.setTimeout(poll, Math.max(3, S.cpFlow.interval || 5) * 1000); return; }   // unreachable for a moment (ux-2-5)
-      if (r.data?.error || !r.ok) { S.cpFlow = { ...S.cpFlow, error: r.data?.error || `HTTP ${r.status}` }; paint(); return; }
-      S.cpT = timers.setTimeout(poll, Math.max(3, Number(r.data?.interval) || S.cpFlow.interval || 5) * 1000);
+      if (r.status === 0) { S.cpT = timers.setTimeout(poll, Math.max(3, flow.interval || 5) * 1000); return; }   // unreachable for a moment (ux-2-5)
+      if (r.data?.error || !r.ok) { S.cpFlow = { ...flow, error: r.data?.error || `HTTP ${r.status}` }; paint(); return; }
+      S.cpT = timers.setTimeout(poll, Math.max(3, Number(r.data?.interval) || flow.interval || 5) * 1000);
     };
-    S.cpT = timers.setTimeout(poll, Math.max(3, Number(S.cpFlow.interval) || 5) * 1000);
+    S.cpT = timers.setTimeout(poll, Math.max(3, Number(flow.interval) || 5) * 1000);
+  }
+
+  // The ask a move shows: where the account goes, and why it is signed out. `to` is null while the typed host is not valid yet.
+  const moveTitle = (m) => `Switch to ${m.to || 'your GHE.com tenant'}?`;
+  const moveLine = (m) => `This signs you out of GitHub Copilot${S.answers.access.copilotLogin ? ` (@${S.answers.access.copilotLogin})` : ''}, because the sign-in belongs to ${m.from || 'your GHE.com tenant'}.`;
+  /** Typing in the host field: the ask's title follows it in place (no repaint, so a press on its buttons is never lost). */
+  function refreshMoveTitle() {
+    const m = copilotHostMove(S.saved, S.answers); const t = body.querySelector('.sa-cp-move-title');
+    if (m && t) t.textContent = moveTitle(m);
+  }
+  // Cancel on the ask: the plan and host come back to what is saved. Nothing is sent (the button waits while a save is out).
+  function cancelMove() {
+    if (S.cpBusy) return;
+    const a = S.answers.access; const saved = S.saved.providers?.copilot || {};
+    cancelCopilotFlow();
+    a.copilotAccount = saved.accountType || 'individual'; a.copilotHost = saved.enterpriseHost || ''; S.cpSwitch = false;
+    S.error = ''; S.errField = null;
+    paint();
+  }
+  // Switch and sign in: one save (the server signs the account out in that same write), then the device flow on the new host.
+  // What the save answered is written to the answers on screen, not to the ones it was sent from.
+  async function copilotMove() {
+    if (S.saved.providers?.broker?.enabled || S.cpBusy) return;
+    const a = S.answers.access;
+    const tenant = a.copilotAccount === 'ghe-com';
+    if (tenant && !normalizeGheHost(a.copilotHost)) { S.error = GHE_HOST_LINE; S.errField = HOST_FIELD; paint(); return; }
+    const seq = ++S.cpSeq; S.cpBusy = true; S.error = ''; S.errField = null; paint();
+    const r = await call('/api/providers/copilot', { method: 'PATCH', body: copilotPlanBody(a) });
+    if (closed) return;
+    S.cpBusy = false;
+    if (!r.ok || !isRecord(r.data?.copilot)) {
+      if (seq === S.cpSeq) { S.error = r.data?.error || "Couldn't save the GitHub Copilot plan"; S.errField = tenant && HOST_REFUSAL.test(r.data?.error || '') ? HOST_FIELD : null; }
+      paint(); return;
+    }
+    S.saved.providers = r.data;
+    const live = S.answers.access;
+    live.copilotConnected = copilotConnectedIn(r.data); live.copilotLogin = r.data.copilot?.login || '';
+    S.copilotModels = []; S.copilotModelsAsked = false; S.cpSwitch = false;   // the old account's list
+    // A sign-in the server kept (a token from the shell env) is the truth: connected, nothing to sign in to.
+    if (seq !== S.cpSeq || live.copilotConnected) { paint(); return; }
+    paint();
+    await copilotSignIn();
   }
 
   /**

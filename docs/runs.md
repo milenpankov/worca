@@ -6,7 +6,7 @@ ends.
 
 ## Auto: Worca picks the workflow
 
-You don't have to choose a workflow yourself. **Auto** is first in the New pipeline **Workflow** picker and is
+You don't have to choose a workflow yourself. **Auto** is first in the New run **Workflow** picker and is
 selected by default (`--workflow auto` on the CLI).
 
 One model call reads the task text, any attached files and a small offline fingerprint of the repository. It may
@@ -57,15 +57,34 @@ work is committed to its own `worca-cc/…` branch, ready for **Create PR**.
 
 Every finished run keeps its full record, with one tab for each part:
 
-- **Overview**: the review verdict and its findings, time, cost and files changed.
-- **Diff**: every changed file with its +/− and patch.
+- **Overview**: time and cost, and, once the run is done, how many files changed, in its Progress card, which ends with
+  the row that needs you: the one thing the run needs from you, most urgent first (a question, kept work, a cost pause,
+  a failure, a pull request's conflicts or stopped watch, Away mode's answers, a warning), with the button that does
+  it. The others show once it clears. Beside **Where the work is** (the branch, the pull request and where the work
+  lands, every stop shown; before a pull request opens its stop says what the run's PR policy does, "Not opened by
+  this run · Worca default"), **Now** says what runs, one row per task or step with its time and model, and once the
+  run finished its work **Result** gives the review's verdict, the tasks done, the files changed and the artifacts,
+  each a way into its tab. The **Details** strip holds the group, where the agents ran
+  (Sandbox), what it reran and, at Expert, its worktree (the line under the run's title names its project and when it
+  started); the findings, the Perspective checklists and the skills follow, each in its own card.
+  Under the run's state line sits the **tag line**: the tag button ("Add tags", or just the tag icon once the run has tags), then the run's tags with a key (`client:acme`), a dashed slot for each mandatory key it still lacks, and its free tags. Click the button, or a dashed slot, to set tags: each key takes one value and every change applies at once. The **Live
+  workflow** card ends it (**Workflow** once the run ended): the run's workflow graph, with a switch to show or hide it
+  that is remembered for every run.
+- **Task**: the task the run was started with.
+- **Diff**: every changed file with its +/− and patch. It takes line comments ([Diff comments](diff-comments.md)).
 - **Artifacts**: the plans, reviews and other files the steps wrote.
+- **Memory**, on a run that changed memory: one row for each note it wrote, removed, or left waiting for approval
+  (a run in a sandbox), per step, with the agent that wrote it. A row opens the note in its Memory view; the row of
+  a removed note or of a failed write opens nothing. A write the store refused or that failed is listed too, its
+  "refused" or "failed" in red, with the reason on hover. A live run shows the tab as soon as its first note is stored.
 - **Actions**.
 - **Workflow**: the graph as it ran. At Expert it adds time and cost per step.
-- **Q&A**: the clarify answers and any questions asked mid-run.
-- **Logs** and **Agents**, at Expert.
+- **Q&A**: the clarify answers and any questions asked mid-run. While a live run's questions wait, the tab counts them
+  in amber.
+- **Logs**, and **Agents** at Expert.
 
-Diff, Artifacts and Actions start at Advanced (see [UI levels](ui-levels.md)).
+Overview, Task, Diff, Workflow and Q&A show in Simple mode. Artifacts, Memory and Actions start at Advanced; Logs and Agents at Expert (a live run's page
+shows Logs at Advanced). See [UI levels](ui-levels.md).
 
 A run in a Folder project works on a copy of the folder. Instead of **Diff** and **Actions** it has **Changes**, at
 every level, listing each file it added, updated or deleted. You land the work with **Apply to folder** or drop it
@@ -73,6 +92,10 @@ with **Discard**. Files that changed in the folder since the run started are ski
 
 A run with **No project** works in its own folder. It opens on **Artifacts** at every level and has no **Diff**,
 **Changes** or **Actions**.
+
+With [Workflow tests](workflow-tests.md) on (Labs), a run of one of your saved workflows uses the version marked in use, when there is
+one, and records which version it used. The tries of a test are not runs you see here: they never appear in
+the Runs list.
 
 ![A finished run, "CSV export for contacts", on its Diff tab: 4 files changed (+36 −0) in a file tree beside the highlighted patch of src/routes/contacts.js, with the run's worca-cc/ branch, its time and cost, and the Create PR and Publish branch buttons](screenshots/run-detail.png)
 
@@ -120,9 +143,20 @@ the control flow. Every step, verdict, cost and artifact is recorded. More in [A
 work that wasn't committed yet. **Resume at…** schedules the resume instead: at a time, or after another run ends,
 so paused runs can resume one after another.
 
+A resume doesn't redo finished work. A task that already finished in the earlier attempt is not run again, and the
+run's log says so. If its edits were taken away while the run was paused (a `git checkout .`, `git reset --hard` or
+`git stash` in the worktree), the task runs again. A file you changed to something new yourself is left as you made it.
+
 Paused runs survive a server restart. A run that was cut off mid-step comes back as *Interrupted*, and you can
 resume it from its last clean point. A step that loses the network waits for it and retries by itself, and a run
 parked by an outage resumes once the network is back.
+
+### When an agent goes quiet
+
+A step that produces no output for 5 hours is stopped as idle, and you can change that limit per step or per
+workflow (`idleLimitMinutes` in a step's config or in the workflow's `limits`; `WORCA_NODE_IDLE_LIMIT_MIN` sets the default for steps that set none). The limit no longer stops an agent that is busy: one waiting on a long job it started, such as a full test
+suite or a build, gets another window as long as that job is still working. An agent that is waiting on nothing, or a
+job that is stuck, is stopped as before.
 
 ### Isolated worktrees
 
@@ -131,6 +165,10 @@ side by side don't collide. When a run ends, its work is committed to that branc
 branch stays. A worktree isolates changes, not the host: natively, agents run as your user and can reach whatever
 you can (see [Guardrails](guardrails.md)).
 
+If agents read or wrote files outside the run's checkout, the row that needs you says so when nothing more urgent does, such as
+"3 steps touched 4 files outside the checkout". It is information, not an error. Click **Details** to see the paths
+grouped by step. Its icon turns amber when a path belongs to another run or session.
+
 ### Run on the source branch
 
 Sometimes you want the result on your own branch, not a new one. Turn on **Run on the source branch** under the
@@ -138,22 +176,58 @@ feature branch (or pass `--on-source-branch`). The run still works on a hidden b
 finishes `done`, Worca fast-forwards your source branch onto the result and deletes the hidden branch. The run's
 page then offers **Push <source>** instead of a pull request.
 
+Before a run starts, Worca can bring the source branch up to date with the remote ([Sync before run](sync-before-run.md)).
+
 Worca only ever fast-forwards. If the source branch moved in the meantime, its checkout has uncommitted changes, or
 the run didn't finish, the work stays on its own branch, and you get the commands to merge it yourself.
+
+### Chat runs: source branch
+
+A run proposed in a chat starts from the branch the chat names. When it names none, the project's setting **Chat runs:
+source branch** decides. Set it per project, on the project page under **Settings › Chat** (shown in every interface
+mode, Simple included). You can also pick it in **Add project**, for a project that uses git. It has four options:
+
+- **Auto (HEAD)** (the default): the run starts from the branch the project has checked out. The card names it, for
+  example "Auto (HEAD): feat/x", and Start is available at once.
+- **Chat asks me**: the chat asks you which branch to use before it proposes the run. A Start of a card with no
+  branch from Discord, Slack or Telegram is answered in the conversation ("Which branch should this run start
+  from?"): reply with the branch name and the chat proposes the run again.
+- **Chat decides**: the chat may pick a branch from the conversation itself. With nothing to go on it names none and
+  the run starts from Auto (HEAD). It never refuses and never asks.
+- **Fixed branch**: the run starts from the branch you pick next to the option (a local branch, or one that is only on
+  the remote). If that branch no longer exists, Start (and the chat's proposal) is refused with a message that names
+  the branch and points at this setting; nothing falls back silently.
+
+A branch the chat names, or you pick on the card, always wins over the setting, and so does **Run after** starting
+from the previous run's branch. Projects that never chose a value now start from the checked-out branch (they used to
+ask on the card), and a stored "Ask me on the card" now reads as **Chat asks me**.
+
+Folder projects, folders that are not git repositories, and machines without git never need a branch. Worca checks
+the setting again when you start or schedule the card, so a card proposed earlier follows the setting as it is now. A
+scheduled card keeps the fixed branch it had when it was scheduled.
 
 ### Following runs live
 
 **Runs** in the sidebar lists every run, live and finished. Its **View** menu shows All, Needs you, Running,
-Waiting, Finished, **Ready to ship** (finished, no PR yet) or Archived, and groups runs by project or by date.
+Waiting, Finished, **Ready to ship** (finished, no PR yet) or Archived, and groups runs by project or by date. More in [The Runs list](runs-list.md).
 
-A live run's page shows its state and current step, the time ticking, its cost and the files it changed. **Live
-view** shows the running step inside its workflow graph. **Diff** shows the worktree's changes so far. **Logs**
+A live run's page shows its state and current step, the time ticking, its cost and the files it changed. Its Overview leads with a one-line status bar: one stop per workflow step, the step it is on, work sent back, and the task cells of a step that fans out. The
+**Workflow** tab shows the running step inside its graph, and so does the Overview's **Live workflow** card: the whole graph, or on a narrow screen the running step alone, with the steps before and after it. **Diff** shows the worktree's changes so far. **Open in <Editor>** is at the top right (edits you make there go into the run). Each file's head, on live and finished runs, has an icon that opens the file at its first changed line; on a finished run that is not checked out, that one click checks it out first (see [Actions](actions.md#built-ins)). **Logs**
 streams every step with search, and at Expert you can filter by source, level, step and cycle.
 
 The top bar's **Activity** pill counts what needs you and what is running. To hear about it outside the tab, turn
 on Settings › General › **Alerts** for desktop notifications and a tab badge when a run waits for you.
 
 **Archived runs** (Advanced) lists deleted runs and lets you restore them.
+
+#### Run time
+
+A run's page shows its time as the **Time** numeral at the top of its Overview, ticking while the run works. This is the run clock: one second per
+real second, with parallel steps counted once. The clock stands still while the run waits for you (a question, an
+approval or a recovery prompt) and while it is paused, and it stops for good when the run ends. So a run that sat on
+**Waiting for you** overnight doesn't show the night.
+
+A run saved before Worca kept the clock shows its summed step time as its time.
 
 ### One-click pull requests
 
@@ -164,24 +238,65 @@ description as soon as the dialog opens.
 Worca then pushes the branch and opens the PR. On GitHub it uses the GitHub CLI (`gh`). On
 [Azure DevOps](azure-devops.md) it uses a personal access token, and on [Bitbucket Cloud](bitbucket.md) an access
 or API token. A run started from a GitHub issue closes the issue on merge, and a workspace run opens one linked PR
-per changed repo. Afterwards the button becomes **View PR**.
+per changed repo. Afterwards the button becomes **View PR**. A workspace run's button reads **View PRs** and lists each
+repository's PR; in the dialog, each repository row shows its own **View PR** link once its PR is open.
 
-To push the branch without a PR, use **Publish branch** (Advanced).
+To push the branch without a PR, use **Publish** on the branch's row in **Where the work is** (Advanced). Once the
+branch has commits the remote doesn't, the same button reads **Push changes** and sends them to the remote the branch is
+already on. A branch that already has a PR never offers **Publish**. The row also says where the branch is published.
+
+A run started from a GitHub issue ends its PR description with `Closes #N`. A run started from a prompt that names
+issues of the PR's repository (the issue's link, `owner/repo#N`, or `#N` after a word such as "issue", "fixes" or
+"refs") ends it with `Refs #N` instead, which links the issues without closing them. A description that already links
+an issue gets no `Refs` line.
+
+#### Shipping from a fork
+
+If you work in a fork, set **Push remote** in the Create PR dialog to your fork and **Into** to the repository that
+owns the base branch (usually `upstream`). Worca pushes to your fork and opens the PR across the two repositories; the
+line under the pickers shows the direction, for example `me:branch → up/repo main`. A remote cloned through an SSH host
+alias counts as its real host. [Azure DevOps](azure-devops.md) and [Bitbucket Cloud](bitbucket.md) don't open PRs
+between repositories yet: push to the base repository instead.
 
 ### Watch PR and conflicts
 
-With **Watch PR** on, Worca reads the open PR about once a minute. A failing check, a merge conflict or a requested
-change starts a fix run on the PR's branch, which pushes the fix.
+With **Watch PR** on, Worca reads the open PR about once a minute. A failing check, a merge conflict or requested
+change starts a fix run on the PR's branch, which pushes the fix. A failed check goes straight to a fix run: Worca
+never re-runs CI on the same commit first. When a fix is due but the branch is busy (a run is using it, or a terminal
+or action is open in the run's local copy), the watch says **Watch waiting** with the reason and starts the fix run
+once the branch is free. Review feedback is any unresolved inline thread
+or a review that requests changes from the PR author or a collaborator. A reviewer that is not a collaborator (a
+review bot, usually) counts too once its login is listed in the project's Settings under **Pull requests ›
+Reviewers that may trigger a fix**.
 
-After a run, Worca also checks whether the branch still merges into its base. If it does, you get **Update
-branch**. If it conflicts, you get **Resolve in a pipeline** or **Resolve in a terminal**.
+On GitHub, a PR-level comment from a listed reviewer counts too, if it was posted after Watch PR was turned on
+and asks for code changes. Review bots also post notices ("review skipped", "rate limit exceeded"), placeholders
+and summaries on the PR, so before starting a run Worca asks a small helper model (the project's classifier
+helper when one is set, else the Quick jobs role) whether the comment requests changes; this costs well under a cent. A comment that doesn't is skipped
+and noted in the run's activity log. A comment that does starts a fix run: Worca quotes it in the run and replies
+with the result on the PR. Worca waits until the comment has not changed for two minutes, so a verdict still being
+written is checked once it is finished. Editing the comment later (a bot that refreshes one summary comment after
+each push, or turns a placeholder into findings) counts as a new comment and is checked again. Comments from
+anyone not listed, and comments hidden on GitHub, never start a run. If the check can't run (the helper model is
+unreachable), Worca tries again ten minutes later.
+
+The reviewer list takes GitHub login names; on Bitbucket, list the account UUID (`{…}`). Azure DevOps already
+counts every reviewer.
+
+Some checks read only the PR's description and labels, not its code: on GitHub, a check from a
+`pull_request_target` workflow (a "Linked issue" check, say). No commit can fix one, so Worca never re-runs it or
+starts a fix run for it: it notes the check in the run's activity log and leaves it to you. When the PR is merged or
+closed while a fix run is still working or paused, Worca stops that run and turns Watch PR off.
+
+After a run, Worca also checks whether the branch still merges into its base. If it does, you get **Update**. If it
+conflicts, the row that needs you offers **Fix conflicts** (Advanced), with **Fix in terminal** in its menu.
 
 ### Mock mode
 
-To try Worca without spending anything, turn on **Mock mode** on New pipeline (`--mock` on the CLI, or
+To try Worca without spending anything, turn on **Mock mode** on New run (`--mock` on the CLI, or
 `WORCA_MOCK=1` for a whole server). The pipeline runs against a deterministic offline mock, with no `claude` and no
 tokens. It's meant for demos, development and CI.
 
-![Runs in Simple mode: three runs waiting on clarify questions under Needs you, the rest grouped by project, and a finished run's summary open — Ready to ship, 21m 32s, $4.82, +36 −0 across 4 files](screenshots/running.png)
+![Runs in Simple mode: three runs waiting on clarify questions under Needs you, the rest grouped by project, and a finished run's summary open. Ready to ship, 21m 32s, $4.82, +36 −0 across 4 files](screenshots/running.png)
 
-![The Create PR dialog for the finished run CSV export for contacts: 4 files, +36 −0, its worca-cc/ branch into main, Push remote and Into (GitHub) pickers set to origin — nimbus/nimbus-crm, a PR description previewed as What and How to test, Open as draft unticked and Watch PR ticked, Try it first with the Run, Test and Cursor buttons, and Cancel beside Create PR](screenshots/ship-it.png)
+![The Create PR dialog for the finished run CSV export for contacts: 4 files, +36 −0, its worca-cc/ branch into main, Push remote and Into (GitHub) pickers set to origin; nimbus/nimbus-crm, a PR description previewed as What and How to test, Open as draft unticked and Watch PR ticked, Try it first with the Run, Test and Cursor buttons, and Cancel beside Create PR](screenshots/ship-it.png)

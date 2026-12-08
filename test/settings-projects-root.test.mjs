@@ -17,8 +17,7 @@
 import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { appServer } from './helpers/app-server.mjs';
-import { mkdtemp, rm, mkdir, writeFile, readFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, mkdir, writeFile, readFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -37,6 +36,7 @@ import { _resetForTests } from '../src/core/db.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
 import { existsSync } from 'node:fs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 let home, srv, apiBase;
 const prev = {};
@@ -45,7 +45,7 @@ const projectsHome = () => join(home, '.worca-cc', 'projects');
 
 /** A throwaway directory (registered for cleanup). */
 async function tmp(prefix = 'worca-cc-pr-') {
-  const dir = await mkdtemp(join(tmpdir(), prefix));
+  const dir = tmpDir(prefix);
   scratch.push(dir);
   return dir;
 }
@@ -79,7 +79,7 @@ async function withWarnings(fn) {
 }
 
 before(async () => {
-  home = await mkdtemp(join(tmpdir(), 'worca-cc-projroot-'));
+  home = tmpDir('worca-cc-projroot-');
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_HOME', 'WORCA_TEST_ALLOW_HOME_FALLBACK',
     'WORCA_PROJECTS_ROOT']) prev[k] = process.env[k];
   process.env.HOME = home;
@@ -325,8 +325,8 @@ test('GET /api/settings returns {root, projectsRoot, projectsRootDefault, defaul
     const j = await getApi();
     // `app` = static identity for the Settings ▸ About card (version, repo URL,
     // release-tag URL — read from package.json). GET-only: POST still echoes settingsState() + chat.
-    assert.deepEqual(Object.keys(j).sort(), ['actions', 'actionsDetected', 'actionsGate', 'agentGenModel', 'agentGenModelEffective', 'app', 'askEngine', 'askMaxBudgetUsd', 'askMaxTurns', 'askModels', 'askWeb', 'autoGeneratePrDescription', 'autoWorkflowModel', 'autoWorkflowModelEffective', 'chat', 'chatLinksInPanel', 'commandSummaryModel', 'commandSummaryModelEffective', 'costLimitResetPeriod',
-      'debugSpawnEffective', 'debugSpawnEnabled', 'default', 'designModels', 'enforceTags', 'factoryModels', 'flags', 'git', 'hideBuiltinEngines', 'hideBuiltinModels', 'humanRateUsdPerHour', 'keepAwake', 'memoryDefrag', 'memoryDefragDefault', 'modelRoles', 'namingModel', 'namingModelEffective', 'networkWait', 'nightMode', 'nightModeEffective', 'nightModeToggle', 'pipelineCostLimitUsd', 'prDescriptionModel', 'prDescriptionModelEffective', 'projectsRoot', 'projectsRootDefault', 'resumeAfterUsageLimit', 'root', 'runEngine', 'runLimits',
+    assert.deepEqual(Object.keys(j).sort(), ['actions', 'actionsDetected', 'actionsGate', 'agentGenModel', 'agentGenModelEffective', 'app', 'askEngine', 'askMaxBudgetUsd', 'askMaxTurns', 'askModels', 'askWeb', 'autoGeneratePrDescription', 'autoWorkflowModel', 'autoWorkflowModelEffective', 'box', 'chat', 'chatLinksInPanel', 'claudeAuth', 'commandSummaryModel', 'commandSummaryModelEffective', 'costLimitResetPeriod',
+      'debugSpawnEffective', 'debugSpawnEnabled', 'default', 'designModels', 'dockerMaxSandboxes', 'dockerMaxWaitMin', 'dockerSandbox', 'e2bMaxSandboxes', 'e2bMaxWaitMin', 'enforceTags', 'execEnv', 'factoryModels', 'flags', 'git', 'guideModel', 'guideModelEffective', 'hideBuiltinEngines', 'hideBuiltinModels', 'humanRateUsdPerHour', 'keepAwake', 'memoryDefrag', 'memoryDefragDefault', 'modelRoles', 'namingModel', 'namingModelEffective', 'networkWait', 'nightMode', 'nightModeEffective', 'nightModeToggle', 'pipelineCostLimitUsd', 'prDescriptionModel', 'prDescriptionModelEffective', 'projectsRoot', 'projectsRootDefault', 'resumeAfterUsageLimit', 'roleDefaults', 'root', 'runEngine', 'runLimits',
       'schedule', 'screensaver', 'secondOpinionModel', 'smartNaming', 'stepModels', 'sync', 'tagDimensions', 'testWorkersAuto', 'theme', 'titleModel', 'titleModelEffective', 'totalCostLimitUsd', 'uiLevel', 'updateCheck', 'utilityModels', 'workspaceScan', 'workspaceScanDefault', 'workspaceScanFromRole']);
     assert.deepEqual(Object.keys(j.actionsDetected).sort(), ['editor', 'terminal'], 'what blank Editor / Terminal fall back to');
     assert.equal(j.autoWorkflowModel, '', 'no classifier model stored -> the catalog default applies');
@@ -335,12 +335,12 @@ test('GET /api/settings returns {root, projectsRoot, projectsRootDefault, defaul
     assert.equal(j.hideBuiltinModels, false);
     assert.deepEqual(j.hideBuiltinEngines, {}, 'no harness hides its built-ins by default');
     assert.deepEqual(j.memoryDefrag, { model: null, effort: null }, 'no defragment model stored -> the workflow default');
-    assert.equal(j.memoryDefragDefault, 'claude-sonnet-5');
+    assert.equal(j.memoryDefragDefault, 'claude-haiku-5-5', 'Worca\'s Quick jobs default');
     assert.deepEqual(j.agentGenModel, { model: null, effort: null }, 'no agent generation model stored -> the CLI default');
     assert.deepEqual(j.namingModel, { model: null, effort: null }, 'no run naming model stored -> the cheapest ready Claude model');
     assert.deepEqual(j.commandSummaryModel, { model: null, effort: null }, 'no command summaries model stored -> the cheapest ready Claude model');
     assert.equal(j.workspaceScan, null, 'no scan models stored -> the defaults');
-    assert.deepEqual(j.workspaceScanDefault, { scanModel: 'claude-sonnet-5', scanEffort: 'medium', agentModel: 'sonnet', agentEffort: 'medium' });
+    assert.deepEqual(j.workspaceScanDefault, { scanModel: 'claude-sonnet-5-5', scanEffort: 'medium', agentModel: 'sonnet', agentEffort: 'medium' });
     assert.equal(j.workspaceScanFromRole, false, 'no Everyday tasks role: the scan default is the built-in one');
     assert.equal(j.root, '', 'nothing set yet');
     assert.equal(j.projectsRoot, '', 'the RAW setting — "" when unset, exactly like root');

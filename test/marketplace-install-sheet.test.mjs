@@ -25,7 +25,7 @@ const closeBtn = (doc) => doc.querySelector('#mk-sheet .mk-close');   // P3's la
 const step = (doc) => doc.querySelector('#mk-sheet .mk-step[aria-current="step"] .mk-step-label')?.textContent;
 const act = (doc, a) => doc.querySelector(`#mk-sheet [data-act="${a}"]`);
 const posts = (calls, url) => calls.filter(([m, u]) => m === 'POST' && u === url);
-const INSTALL = { repoUrl: 'https://github.com/SinishaDjukic/worca-cc', subdir: 'plugins/slack-chat', name: 'slack-chat', sha: SHA, marketplace: 'official' };
+const INSTALL = { repoUrl: 'https://github.com/worca-org/worca', subdir: 'plugins/slack-chat', name: 'slack-chat', sha: SHA, marketplace: 'official' };
 const gate = () => { let release; const p = new Promise((r) => { release = r; }); return { p, release }; };
 const esc = async (doc) => { doc.getElementById('mk-sheet').dispatchEvent(new doc.defaultView.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })); await settle(); };
 const discardAsked = (doc) => !!doc.querySelector('dialog.discard-modal');
@@ -57,7 +57,7 @@ test('open: Review for a not-installed item; installed → openManage; { name, m
       assert.deepEqual([doc.getElementById('mk-sheet'), page.calls], [null, [['act', 'openManage', 'slack-chat']]]);
     } },
     { name: '{ name, marketplace } by id, name or url hint, else the first match', run: () => {
-      for (const marketplace of ['official', 'Worca CC Official', 'https://github.com/SinishaDjukic/worca-cc', '', 'other']) {
+      for (const marketplace of ['official', 'Worca CC Official', 'https://github.com/worca-org/worca', '', 'other']) {
         const { doc, sheet } = world();
         assert.equal(sheet.open({ name: 'slack-chat', marketplace }), true, String(marketplace));
         assert.equal(doc.getElementById('mk-sheet-title').textContent, 'slack-chat');
@@ -66,7 +66,7 @@ test('open: Review for a not-installed item; installed → openManage; { name, m
     { name: 'unknown plugin: today\'s not-found toast, no sheet', run: () => {
       const { doc, sheet, notes } = world();
       assert.equal(sheet.open({ name: 'ghost', marketplace: 'acme' }), false);
-      assert.deepEqual([doc.getElementById('mk-sheet'), notes], [null, [{ tone: 'err', title: 'ghost', detail: 'not found in a synced marketplace — refresh marketplaces (the policy names acme).' }]]);
+      assert.deepEqual([doc.getElementById('mk-sheet'), notes], [null, [{ tone: 'err', title: 'ghost', detail: 'not found in a synced marketplace; refresh marketplaces (the policy names acme).' }]]);
     } },
     { name: 'an installed plugin no synced marketplace lists any more: Manage, no toast', run: () => {
       const page = fakePage(); page.state.plugins = [{ name: 'ghost' }];
@@ -160,7 +160,7 @@ test('Install failures stay inside the sheet', async () => {
     { name: 'no message: "install failed"', run: async () => assert.equal(wash((await run({ ok: false, status: 500, data: {} })).doc), 'install failed') },
     { name: 'a sha the remote no longer has: the stale-snapshot sentence', run: async () => {
       for (const error of ['fatal: not a valid object name 735b354', `Command failed: git archive\nfatal: not a tree object: ${SHA}`]) {
-        assert.equal(wash((await run({ ok: false, status: 500, data: { error } })).doc), 'This plugin snapshot is stale — Refresh the marketplace and try again.', error);
+        assert.equal(wash((await run({ ok: false, status: 500, data: { error } })).doc), 'This plugin snapshot is stale; Refresh the marketplace and try again.', error);
       }
     } },
     { name: 'already installed (a stale catalog): the page reloads, the sheet closes, Manage opens', run: async () => {

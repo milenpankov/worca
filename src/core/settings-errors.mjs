@@ -4,6 +4,7 @@
 // visible label instead of an internal key, plus the path a Settings input carries in
 // data-setting.
 import { FIELD_LABELS as AWAY_LABELS } from '../shared/away-mode/labels.mjs';
+import { CHAT_SOURCE_BRANCH_ID, CHAT_SOURCE_BRANCH_SETTING, CHAT_SOURCE_BRANCH_FIXED_ID, CHAT_SOURCE_BRANCH_FIXED_LABEL } from '../shared/chat-source-branch.mjs';
 
 /** Visible labels, keyed by body path. Each must equal the text the Settings UI shows. */
 export const SETTINGS_FIELD_LABELS = Object.freeze({
@@ -15,6 +16,9 @@ export const SETTINGS_FIELD_LABELS = Object.freeze({
   costLimitResetPeriod: 'Reset period',
   humanRateUsdPerHour: 'Developer rate',
   askMaxTurns: 'Turn limit',
+  execEnv: 'Default execution environment',
+  e2bMaxSandboxes: 'Sandboxes at once',
+  e2bMaxWaitMin: 'Max wait for an answer (min)',
   askMaxBudgetUsd: 'Per-turn cost cap',
   askWeb: 'Web access',
   smartNaming: 'Smart run naming',
@@ -47,6 +51,9 @@ export const SETTINGS_FIELD_LABELS = Object.freeze({
   commandSummaryModel: 'Command summaries model',
   'commandSummaryModel.model': 'Command summaries model',
   'commandSummaryModel.effort': 'Effort',
+  guideModel: 'Refiner model',
+  'guideModel.model': 'Refiner model',
+  'guideModel.effort': 'Effort',
   workspaceScan: 'Workspace scan models',
   'workspaceScan.scanModel': 'Scan agent',
   'workspaceScan.scanEffort': 'Effort',
@@ -91,6 +98,8 @@ export const SETTINGS_FIELD_LABELS = Object.freeze({
   hideBuiltinEngines: 'Hide built-in models',
   chat: 'Chat notifications',
   'chat.verbosity': 'Reply style',
+  [CHAT_SOURCE_BRANCH_ID]: CHAT_SOURCE_BRANCH_SETTING,
+  [CHAT_SOURCE_BRANCH_FIXED_ID]: CHAT_SOURCE_BRANCH_FIXED_LABEL,
   runEngine: 'Default engine',
   stepModels: 'Step models',
   modelRoles: 'Model roles',
@@ -119,7 +128,7 @@ const SPECIAL = [
   [/^actions: the low port must not be above the high port$/, 'actions.portRange', 'The low port can’t be higher than the high port.'],
   [/^The (editor|terminal) command must be text of at most 2000 characters$/, (m) => `actions.${m[1]}`,
     (m) => `The ${m[1]} command must be at most 2000 characters.`],
-  [/^unknown model "(.+)" — (?:pick one from the catalog|add it to the catalog first)$/, null,
+  [/^unknown model "(.+)"(?:;| —) (?:pick one from the catalog|add it to the catalog first)$/, null,
     (m) => `The model “${m[1]}” is not in the catalog. Pick another one.`],
   [/^utilityModels\.claude: Claude's helper models are /, 'utilityModels.claude',
     'Claude’s helper models are set in Title generation model, Auto workflow model, PR description model and Defragment model.'],

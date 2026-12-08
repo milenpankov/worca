@@ -3,8 +3,8 @@
 // ownerDocument; app.js and group-page.mjs own the data.
 import { icon } from './icons.mjs';
 
-export const RUN_FACTS = Object.freeze([['project', 'Project'], ['branch', 'Branch'], ['labels', 'Labels'], ['tags', 'Cost tags'], ['group', 'Group']]);
-export const GROUP_FACTS = Object.freeze([['project', 'Project'], ['runs', 'Runs'], ['cost', 'Total cost'], ['labels', 'Labels']]);
+export const RUN_FACTS = Object.freeze([['project', 'Project'], ['branch', 'Branch'], ['group', 'Group']]);
+export const GROUP_FACTS = Object.freeze([['project', 'Project'], ['runs', 'Runs'], ['cost', 'Total cost'], ['labels', 'Tags']]);
 
 /** The group page's kind chip (clarify answer): the group's kind. */
 export function groupKindWord(row) {
@@ -13,6 +13,9 @@ export function groupKindWord(row) {
 }
 
 export const groupHrefOf = (row) => `${row.groupKind === 'feature' ? '#feature' : '#group'}/${encodeURIComponent(row.groupId)}`;
+
+/** Slice 7 (D6): the one route to a feature's Ship card, on Requirements (app.js reveals it, then drops `/ship`). */
+export const featureShipHref = (featureId) => `${groupHrefOf({ groupKind: 'feature', groupId: featureId })}/requirements/ship`;
 
 /** No second PR mention (D10): the PR bar carries "PR #N", so the page's status line drops " · PR #N". */
 export function pageModel(m) {

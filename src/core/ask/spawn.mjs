@@ -170,6 +170,8 @@ export function buildAskSpawnOptions({ thread = {}, turn = {}, limits = {}, mcpC
   if (chat) return buildLockedAskOptions({ chat, thread, turn, mcpConfigPath, scratchDir, web, relayed, commands, proxy, tabs, env, registry });
   const systemPrompt = String(turn.systemPrompt ?? '') + (turn.mock ? buildMockMarkers(turn.mock.card) : '');
   const reg = registry && Array.isArray(registry.copies) && registry.copies.length ? registry : null;
+  // No copies started: the result's env still holds MCP_TIMEOUT for worca's own server (it must survive the scrub too).
+  const timeoutEnv = !reg && registry?.env?.MCP_TIMEOUT ? { MCP_TIMEOUT: registry.env.MCP_TIMEOUT } : null;
   // Skills registry §4.4 (P3 probe 6): --disable-slash-commands hides the Skill tool AND every plugin skill, so a turn
   // that mounts ≥1 set skill drops it and adds Skill. `--setting-sources project` stays: personal ~/.claude skills,
   // plugins and commands stay out; ASK_SKILL_MOUNT_SETTINGS keeps Claude Code's bundled skills out (its built-in commands
@@ -227,7 +229,7 @@ export function buildAskSpawnOptions({ thread = {}, turn = {}, limits = {}, mcpC
     // present in worca's own env), their values for the redactor, and over-long tool names withheld (§5.6).
     // Agent mode (#574): the command bridge token. Never on disk (the mcp json is model-readable): spawnEnv
     // survives the scrub, and Claude Code hands its env to the stdio MCP child (command-deps.mjs reads it).
-    ...((reg || commands?.token || proxy?.token || tabs?.token) ? { spawnEnv: { ...(reg ? reg.env : {}), ...bridgeTokens({ commands, proxy, tabs }) } } : {}),
+    ...((reg || timeoutEnv || commands?.token || proxy?.token || tabs?.token) ? { spawnEnv: { ...(reg ? reg.env : timeoutEnv ?? {}), ...bridgeTokens({ commands, proxy, tabs }) } } : {}),
     ...(reg ? { redactValues: [...reg.secretValues], disallowedTools: [...reg.disallowedTools] } : {}),
   };
 }
@@ -249,6 +251,8 @@ function buildLockedAskOptions({ chat, thread, turn, mcpConfigPath, scratchDir, 
   // allows each by name), their secrets in spawnEnv (never on disk), their values redacted; a stdio copy's launcher
   // reads the keep-list from the engine's scrubbed env, as on Claude.
   const reg = registry && Array.isArray(registry.copies) && registry.copies.length ? registry : null;
+  // No copies started: the result's env still holds MCP_TIMEOUT for worca's own server (it must survive the scrub too).
+  const timeoutEnv = !reg && registry?.env?.MCP_TIMEOUT ? { MCP_TIMEOUT: registry.env.MCP_TIMEOUT } : null;
   const stdio = !!reg && Object.values(reg.servers).some((srv) => srv && typeof srv.command === 'string');
   return {
     engine: chat.engine,
@@ -272,7 +276,7 @@ function buildLockedAskOptions({ chat, thread, turn, mcpConfigPath, scratchDir, 
     ...(chat.turnImages && Array.isArray(turn.images) && turn.images.length ? { images: [...turn.images] } : {}),
     // Agent mode (#574): the command bridge token, as a Claude chat gets it — never on disk; the adapter hands an Ask
     // chat's spawn env to its MCP servers. The registry copies' secrets and MCP_TIMEOUT ride the same way.
-    ...(reg || commands?.token || proxy?.token || tabs?.token ? { spawnEnv: { ...(reg ? reg.env : {}), ...bridgeTokens({ commands, proxy, tabs }) } } : {}),
+    ...(reg || timeoutEnv || commands?.token || proxy?.token || tabs?.token ? { spawnEnv: { ...(reg ? reg.env : timeoutEnv ?? {}), ...bridgeTokens({ commands, proxy, tabs }) } } : {}),
     ...(reg && reg.secretValues.length ? { redactValues: [...reg.secretValues] } : {}),
     signal: turn.signal,
     onEvent: turn.onEvent,
@@ -286,6 +290,7 @@ function buildLockedAskOptions({ chat, thread, turn, mcpConfigPath, scratchDir, 
 // The engines' binary overrides: a locked-down chat's classifier runs its own engine from the child (workflow-deps.mjs).
 export const MCP_FORWARD_ENV = Object.freeze(['WORCA_CLAUDE_BIN', 'ORCH_CLAUDE_BIN', 'WORCA_AUTO_MODEL', 'WORCA_PROJECTS_ROOT', 'WORCA_CLONE_ALLOW',
   'WORCA_FLAGS',   // a WORCA_FLAGS lock (propose_run's flag checks) reaches the child too
+  'WORCA_BOX',     // the hardened box's mode (security-posture.mjs isHardenedBox): its add-project card offers clone only
   'WORCA_CODEX_BIN', 'WORCA_COPILOT_BIN', 'WORCA_GEMINI_BIN', 'WORCA_GOOSE_BIN', 'WORCA_OPENCODE_BIN', 'WORCA_QWEN_BIN']);
 /** The parent turn's Claude Code sign-in for the child's propose_run check (proposal.mjs claudeAuth): the child runs
  *  inside the chat's env, where the chat model's routing (ANTHROPIC_BASE_URL …) reads as a sign-in. Only the probe's

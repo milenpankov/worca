@@ -7,7 +7,7 @@ import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtemp, rm, mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
+import { rm, mkdir, writeFile, readFile, readdir, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
@@ -18,12 +18,13 @@ import { loadAgentRegistry } from '../src/core/agent-registry.mjs';
 import { writeMarketplaces } from '../src/core/marketplaces.mjs';
 import { stripHostCredentials } from '../src/core/host-credentials.mjs';
 import { exportWorkflowToMarketplace, _testing } from '../src/core/marketplace-publish.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 useGitSandbox(before, after);                                // empty global git config → commits as Worca
 const execFileP = promisify(execFile);
 const dirs = [];
-const tmp = async (p) => { const d = await mkdtemp(join(tmpdir(), p)); dirs.push(d); return d; };
+const tmp = async (p) => { const d = tmpDir(p); dirs.push(d); return d; };
 after(() => Promise.all(dirs.map((d) => rm(d, { recursive: true, force: true }))));
 afterEach(() => _testing.reset());
 
@@ -114,7 +115,7 @@ test('writable GitHub marketplace: one PR adding plugins/<name>/ + its index ent
   const { bare, fork } = await makeMarket({ files: { __plugins: ['plugins/other'], 'plugins/other/worca-cc-plugin.json': '{"name":"other","version":"1.0.0"}\n' } });
   const calls = stub({ bare, fork });
   const mainBefore = await remoteTip(bare, 'main');
-  const r = await exportWorkflowToMarketplace({ workflowId, marketplaceId: 'acme', draft: true, startedBy: 'alice' });
+  const r = await exportWorkflowToMarketplace({ workflowId, marketplaceId: 'acme', draft: true });
   assert.equal(r.status, 'opened');
   assert.equal(r.prUrl, 'https://github.com/acme/market/pull/1');
   assert.deepEqual([r.name, r.subdir, r.branch, r.base, r.oldVersion, r.newVersion], ['shared-flow', 'plugins/shared-flow', BRANCH, 'main', null, '0.1.0']);
@@ -130,7 +131,7 @@ test('writable GitHub marketplace: one PR adding plugins/<name>/ + its index ent
   assert.match(pr.body, /\*\*Agents:\*\* `agents\/sharedAgent\.md`/);
   assert.match(pr.body, /Built-in agents\/scripts:\*\* planner/);
   assert.match(pr.body, /adds `plugins\/shared-flow` to `plugins`/);
-  assert.match(pr.body, /Started by alice via worca/);
+  assert.doesNotMatch(pr.body, /via worca/);
   assert.doesNotMatch(JSON.stringify(r), /worca-mkt-publish-|market\.git/, 'no scratch or local paths leak');
 });
 
@@ -372,4 +373,32 @@ test('credentials never surface: a token in git/gh stderr is scrubbed from the e
   const { bare, fork } = await makeMarket();
   stub({ bare, fork, over: { createPr: async () => ({ ok: false, error: 'HTTP 401 for https://x-access-token:ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345@github.com/acme/market' }) } });
   await assert.rejects(exportWorkflowToMarketplace({ workflowId, marketplaceId: 'acme' }), (e) => e.code === 'PR_FAILED' && !/ghp_|x-access-token:/.test(e.message));
+});
+
+test('D17: use reaches the plugin build — version 1 bundles the agent the draft dropped; the draft (default) does not', async () => {
+  const { createVersion } = await import('../src/core/workflow-versions.mjs');
+  const node = (id, kind, key, x) => ({ id, kind, ...(key ? { key } : {}), x, y: 100, config: {} });
+  const w = (id, a, ap, b, bp) => ({ id, from: { node: a, port: ap }, to: { node: b, port: bp } });
+  const v1 = await writeGraphWorkflow({ name: 'Versioned Flow', domain: 'coding',
+    nodes: [node('n_task', 'task', null, 0), node('n_plan', 'agent', 'planner', 120), node('n_shared', 'agent', 'sharedAgent', 240), node('n_end', 'end', null, 360)],
+    wires: [w('w1', 'n_task', 'task', 'n_plan', 'task'), w('w2', 'n_plan', 'plan', 'n_shared', 'task'), w('w3', 'n_shared', 'out', 'n_end', 'result')] });
+  await createVersion(v1.id);
+  // The draft drops the user agent and is renamed: the plugin (its name, its PR branch) stays the workflow's.
+  await writeGraphWorkflow({ id: v1.id, name: 'Renamed Flow', domain: 'coding',
+    nodes: [node('n_task', 'task', null, 0), node('n_plan', 'agent', 'planner', 120), node('n_end', 'end', null, 360)],
+    wires: [w('w1', 'n_task', 'task', 'n_plan', 'task'), w('w2', 'n_plan', 'plan', 'n_end', 'result')] });
+  const AGENT = 'plugins/versioned-flow/agents/sharedAgent.md';
+  const dry = async (extra) => {
+    const { bare, fork } = await makeMarket();
+    stub({ bare, fork });
+    return exportWorkflowToMarketplace({ workflowId: v1.id, marketplaceId: 'acme', pluginName: 'versioned-flow', dryRun: true, ...extra });
+  };
+  assert.ok((await dry({ use: 1 })).files.created.includes(AGENT), 'version 1 has the user agent');
+  assert.equal((await dry({})).files.created.includes(AGENT), false, 'the draft no longer has it');
+  for (const use of ['abc', 'live']) await assert.rejects(dry({ use }), (e) => e.code === 'BAD_REQUEST');
+  await assert.rejects(dry({ use: 7 }), (e) => e.code === 'NOT_FOUND');
+  for (const use of [1, 'draft']) {
+    const r = await dry({ use, pluginName: undefined });
+    assert.deepEqual([r.name, r.branch], ['renamed-flow', 'worca/plugin/renamed-flow'], `use ${use}: named after the workflow, never the version`);
+  }
 });

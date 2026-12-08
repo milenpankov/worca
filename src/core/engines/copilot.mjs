@@ -43,7 +43,7 @@
 import { mkdirSync, readFileSync, writeFileSync, rmSync, existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
-import { execCli, cliRefusal } from './exec-cli.mjs';
+import { execCli, cliRefusal, cliCause } from './exec-cli.mjs';
 import { COPILOT_CLI } from './cli-specs.mjs';
 import { join, dirname, resolve } from 'node:path';
 import { worcaHome } from '../projects.mjs';
@@ -56,6 +56,7 @@ import { mcpResultText } from './codex.mjs';
 import { storeProjectDirs } from './gemini-family.mjs';
 import { makeChatDescriptor } from './chat-descriptor.mjs';
 import { copilotWireModel, COPILOT_EFFORTS as MODEL_ENV_COPILOT_EFFORTS } from '../model-env.mjs';
+import { sandboxMcpConfig } from '../exec-env/policy.mjs';
 
 export const COPILOT_DEFAULT_BIN = process.env.WORCA_COPILOT_BIN || 'copilot';
 
@@ -506,7 +507,7 @@ export function createCopilotNormalizer({ model = null, sessionId: qualifiedId =
 const ERROR_TYPES = Object.freeze({ authentication: 'auth', authorization: 'auth', quota: 'usage_limit', rate_limit: 'rate_limit' });
 
 /** What to do about a signed-out (or refused) Copilot CLI. */
-export const COPILOT_SIGNED_OUT_HINT = 'run `copilot login`, or set COPILOT_GITHUB_TOKEN in worca\'s environment — and check that your Copilot plan allows the CLI (github.com/settings/copilot)';
+export const COPILOT_SIGNED_OUT_HINT = 'run `copilot login`, or set COPILOT_GITHUB_TOKEN in worca\'s environment, and check that your Copilot plan allows the CLI (github.com/settings/copilot)';
 /** @returns {'auth'|'usage_limit'|'rate_limit'|'quota'|'network'|null} */
 export function classifyCopilotError(err) {
   if (err && typeof err === 'object' && 'errorClass' in err && err.errorClass !== undefined) return err.errorClass;
@@ -534,7 +535,7 @@ export function copilotPreflight({ bin = COPILOT_DEFAULT_BIN, timeoutMs = 15000 
     execCli(COPILOT_CLI, bin, ['--version', '--no-auto-update'], { timeout: timeoutMs, env: { ...process.env, COPILOT_AUTO_UPDATE: 'false' } }, (err, stdout) => {
       if (err && typeof err.code !== 'number') {
         resolve(/^(ENOENT|EACCES|EINVAL)$/.test(String(err.code))
-          ? { refusal: cliRefusal({ bin, err, install: 'install the GitHub Copilot CLI (npm i -g @github/copilot), or point WORCA_COPILOT_BIN at it' }) }
+          ? { refusal: cliRefusal({ bin, err, install: 'install the GitHub Copilot CLI (npm i -g @github/copilot), or point WORCA_COPILOT_BIN at it' }), cause: cliCause(err) }
           : { warning: `could not check ${bin} (${err.message})` });
         return;
       }
@@ -580,7 +581,7 @@ export function copilotAskSupport({ bin = COPILOT_DEFAULT_BIN, timeoutMs = 15000
       const help = String(stdout || '');
       const missing = COPILOT_ASK_FLAGS.filter((f) => !new RegExp(`(^|\\s)${f.replace(/-/g, '\\-')}(\\s|=|$)`, 'm').test(help));
       resolve(missing.length
-        ? { refusal: `this copilot has no ${missing.join(', ')} to lock a chat down — update the GitHub Copilot CLI to ${COPILOT_ASK_MIN_VERSION} or newer` }
+        ? { refusal: `this copilot has no ${missing.join(', ')} to lock a chat down; update the GitHub Copilot CLI to ${COPILOT_ASK_MIN_VERSION} or newer` }
         : {});
     });
   });
@@ -597,7 +598,7 @@ export async function runCopilotProcess({
   cwd = process.cwd(), systemPrompt = '', prompt = '', model, effort, onEvent = () => {}, signal,
   bin = COPILOT_DEFAULT_BIN, resumeSessionId, addDirs, writableDirs, sandbox, envScrub, envAllowlist, asAgent, usageDir = defaultUsageDir(),
   mcpConfigPath, spawnEnv: runSpawnEnv, redactValues, maxTurns, askLockdown,
-  permissionRules, allowedTools, agents, appendSubagentSystemPrompt, scratchBase = join(worcaHome(), 'tmp', 'copilot'),
+  permissionRules, allowedTools, agents, appendSubagentSystemPrompt, scratchBase = join(worcaHome(), 'tmp', 'copilot'), tryGuard = null, execEnv,
 } = {}) {
   if (signal?.aborted) { const e = new Error('aborted'); e.name = 'AbortError'; throw e; }
   const secrets = Array.isArray(redactValues) ? redactValues : [];
@@ -610,7 +611,7 @@ export async function runCopilotProcess({
   };
   let session = copilotSessionOf(resumeSessionId);
   if (resumeSessionId && !session) {
-    safeEmit(onEvent, { type: 'stderr', stream: 'err', text: `[worca] copilot: stored session ${JSON.stringify(String(resumeSessionId).slice(0, 12))}… is not a Copilot session — starting a fresh one` });
+    safeEmit(onEvent, { type: 'stderr', stream: 'err', text: `[worca] copilot: stored session ${JSON.stringify(String(resumeSessionId).slice(0, 12))}… is not a Copilot session; starting a fresh one` });
   }
   const resume = !!session;
   if (!session) session = randomUUID();
@@ -622,9 +623,18 @@ export async function runCopilotProcess({
   // A read-only spawn has no built-in tool and no added folder, so nothing is checked.
   if (!readOnly) {
     const inHome = writableRootsInWorcaHome({ cwd, roots: [...(addDirs || []), ...(writableDirs || [])] });
-    if (inHome.length) throw new Error(`${bin}: refusing to start copilot — it would be able to write ${inHome.join(', ')}, inside Worca's home (${worcaHome()}), where Worca keeps its database, settings and plugins; copilot cannot hold the rules that protect them`);
+    if (inHome.length) throw new Error(`${bin}: refusing to start copilot; it would be able to write ${inHome.join(', ')}, inside Worca's home (${worcaHome()}), where Worca keeps its database, settings and plugins; copilot cannot hold the rules that protect them`);
   }
-  const guardOn = hostGuardEnabled();
+  // A remote run (exec-env, e2b): the template's pinned copilot in offline mode, its model calls through worca's model
+  // relay, which signs them with the server's fine-grained token (no GitHub token in the sandbox); no host guard, the
+  // run's url MCP servers only (sandboxMcpConfig), the scratch dir uploaded and its sandbox copy removed. Offline mode
+  // has no default model and no GitHub MCP server, web tools or updater.
+  const remote = execEnv?.remote ? execEnv : null;
+  // Offline mode has no default model of its own, and worca names none in its place: the step names one.
+  if (remote && !model) throw Object.assign(new Error('Copilot in a sandbox needs a model; pick one for this step.'), { errorClass: 'config' });
+  if (remote && bin !== 'copilot') safeEmit(onEvent, { type: 'stderr', stream: 'err', text: `[worca] copilot: ${bin} (this machine's binary) is ignored; the ${remote.label} runs its own pinned copilot` });
+  const exe = remote ? 'copilot' : bin;
+  const guardOn = hostGuardEnabled() && !remote;
   const sys = guardOn ? [hostGuardSystemPrompt(process.pid), systemPrompt].filter(Boolean).join('\n\n') : String(systemPrompt || '');
 
   // MCP: the spawn's --mcp-config servers in Copilot's shape. `${VAR}` references stay references; their values
@@ -634,9 +644,11 @@ export async function runCopilotProcess({
   if (mcpConfigPath) {
     let doc;
     try { doc = JSON.parse(readFileSync(mcpConfigPath, 'utf8')); } catch (err) { throw new Error(`${bin}: cannot read the MCP config ${mcpConfigPath}: ${err.message}`); }
+    // In a sandbox only its url servers exist (the env logged each dropped one at sandbox start).
+    if (remote) doc = sandboxMcpConfig(doc).config;
     const all = doc && typeof doc.mcpServers === 'object' ? doc.mcpServers : {};
     const skipped = copilotMcpProblems(all);
-    if (skipped.length) safeEmit(onEvent, { type: 'stderr', stream: 'err', text: `[worca] MCP servers not attached on copilot — ${describeUnattachableMcp('copilot', skipped)}` });
+    if (skipped.length) safeEmit(onEvent, { type: 'stderr', stream: 'err', text: `[worca] MCP servers not attached on copilot: ${describeUnattachableMcp('copilot', skipped)}` });
     mcpServers = copilotMcpServers(all);
   }
   const refEnv = {};
@@ -648,15 +660,29 @@ export async function runCopilotProcess({
   // ask/spawn.mjs): a local server inherits copilot's env, and the chat has no shell to read it there.
   const askEnv = ask ? cleanRunEnv(runSpawnEnv) : null;
   const runEnv = { ...refEnv, ...(askEnv ?? {}) };
-  const { env } = composeSpawnEnv({ ...envOpts, ...(Object.keys(runEnv).length ? { runEnv } : {}) });
+  // Workflow tests 3a (D56): a try's outward guard (stand-ins first on PATH, git with no sign-in); absent ⇒ unchanged.
+  const { env } = composeSpawnEnv({ ...envOpts, ...(Object.keys(runEnv).length ? { runEnv } : {}), ...(tryGuard ? { tryGuard } : {}) });
   // P3-D20: the run env stays out of this child's env (its shell would read the registry secrets), but the git ceiling
   // of a run without a project is no secret and must reach the agent's own git.
   if (typeof runSpawnEnv?.TMPDIR === 'string') env.TMPDIR = runSpawnEnv.TMPDIR;   // the run's scratch folder, no secret
+  if (typeof runSpawnEnv?.PWTEST_SOCKETS_DIR === 'string') env.PWTEST_SOCKETS_DIR = runSpawnEnv.PWTEST_SOCKETS_DIR;   // Playwright's short socket folder
   if (typeof runSpawnEnv?.GIT_CEILING_DIRECTORIES === 'string') env.GIT_CEILING_DIRECTORIES = runSpawnEnv.GIT_CEILING_DIRECTORIES;
   env.COPILOT_AUTO_UPDATE = 'false';
   // Either would widen the allow list buildCopilotArgs sets (see the notes at the top).
   delete env.COPILOT_ALLOW_ALL;
   delete env.COPILOT_ASSISTED_APPROVAL;
+  // The relay route, the sandbox env and the template's copilot, BEFORE anything is staged or the session is named: a
+  // refusal or a template without copilot leaves nothing behind.
+  let childEnv = env;
+  let relayRoute = null;
+  if (remote) {
+    try {
+      relayRoute = remote.openEngineRoute('copilot', { spawnEnv: { ...env, ...cleanRunEnv(runSpawnEnv) }, model: copilotWireModel(String(model)) });
+      childEnv = remote.envFor(env, { engine: 'copilot', keep: Object.keys(refEnv), route: relayRoute });
+      await remote.ensureCli(exe);
+    } catch (err) { if (relayRoute) remote.closeModelRoute(relayRoute.id); throw redacted(err); }
+    onEvent = remote.meteredEvents(relayRoute.id, onEvent);
+  }
 
   // Scratch folder: the node agent (system prompt), the investigator, the MCP config and the usage file.
   const scratch = join(scratchBase, `${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`);
@@ -676,6 +702,7 @@ export async function runCopilotProcess({
     usageFile = join(scratch, 'usage.json');
   } catch (err) {
     cleanup();
+    if (relayRoute) remote.closeModelRoute(relayRoute.id);
     throw new Error(`${bin}: cannot prepare the spawn: ${err.message}`);
   }
 
@@ -689,7 +716,7 @@ export async function runCopilotProcess({
     addDirs: [scratch, ...includeDirs],
     // Off: the user's own Copilot servers, and the project's `.mcp.json` servers Copilot would load itself in a trusted
     // folder, but never a server worca hands it (an approved one of the same name stays on).
-    mcpConfigFile, disableMcp: [...new Set([...userCopilotMcpNames(env), ...projectCopilotMcpNames(cwd).filter((n) => !Object.hasOwn(mcpServers || {}, n))])],
+    mcpConfigFile, disableMcp: [...new Set([...(remote ? [] : userCopilotMcpNames(env)), ...projectCopilotMcpNames(cwd).filter((n) => !Object.hasOwn(mcpServers || {}, n))])],
     // Read-only: no built-in tool at all (the shell and file tools would read the whole checkout's secrets);
     // only the MCP servers it was handed (worca's own read_file/grep/glob behind the secret-path denies).
     availableTools: readOnly ? Object.keys(mcpServers || {}) : undefined,
@@ -714,11 +741,18 @@ export async function runCopilotProcess({
     if (total) storeUsage(usageDir, session, total);
     return total ? diffUsage(total, priorUsage) : null;
   };
+  // Remote: the staged scratch dir (system prompt, MCP config) must not outlive the spawn there. The usage file stays in
+  // the sandbox: the sandbox writes it, so the result's tokens are what the relay measured (meteredEvents).
+  const settleRemote = async () => {
+    if (!remote) return;
+    await remote.removeUploaded(scratch);
+  };
+  const closeRoute = () => { if (relayRoute) { remote.closeEngineRoute(relayRoute.id, onEvent); relayRoute = null; } };
   const res = await superviseSpawn({
     cli: COPILOT_CLI,
-    file: bin, args, displayBin: bin, cwd, env, stdin: String(prompt ?? ''), signal: spawnSignal, asAgent,
+    file: exe, args, displayBin: bin, cwd, env: childEnv, stdin: String(prompt ?? ''), signal: spawnSignal,
     // Copilot writes its usage file into the scratch folder, so an agent user gets it writable.
-    stagedDir: asAgent ? { dir: scratch, writable: true } : null, onEvent,
+    asAgent: remote ? false : asAgent, stagedDir: remote ? scratch : (asAgent ? { dir: scratch, writable: true } : null), onEvent, execEnv: remote,
     cleanup: () => {},
     redactText: redactor ? (t) => redactor.text(t) : null,
     stdoutErrorDetail: () => normalizer.finish().error || '',
@@ -733,29 +767,34 @@ export async function runCopilotProcess({
         }
       }
     },
-  }).catch((err) => {
+  }).catch(async (err) => {
+    await settleRemote();
     settleUsage();
     cleanup();
+    closeRoute();
     const f = normalizer.finish();
     if (capped && !signal?.aborted) throw redacted(Object.assign(new Error(`${bin}: stopped after ${cap} tool calls (the turn cap)`), { turnCap: true }));
     // The session's own error (session.error on stdout) leads, and its class counts too.
     if (f.error && err?.name !== 'AbortError') {
-      if (!String(err.message).includes(f.error)) err.message = `${bin}: ${f.error} — ${err.message}`;
+      if (!String(err.message).includes(f.error)) err.message = `${bin}: ${f.error}: ${err.message}`;
       err.errorClass = strongestClass(err.errorClass ?? null, classifyCopilotError({ errorType: f.errorType, message: f.error }));
     }
     throw redacted(err);
   });
+  await settleRemote();
   const delta = settleUsage();
   cleanup();
   const final = normalizer.finish();
-  if (capped && !signal?.aborted) throw redacted(Object.assign(new Error(`${bin}: stopped after ${cap} tool calls (the turn cap)`), { turnCap: true }));
+  if (capped && !signal?.aborted) { closeRoute(); throw redacted(Object.assign(new Error(`${bin}: stopped after ${cap} tool calls (the turn cap)`), { turnCap: true })); }
   if (final.error) {
+    closeRoute();
     const err = new Error(`${bin}: ${final.error}`);
     err.errorClass = classifyCopilotError({ errorType: final.errorType, message: final.error });
     throw redacted(err);
   }
   const out = redactor ? redactor.text(final.text) : final.text;
   safeEmit(onEvent, { type: 'result', text: out, isError: false, sessionId, ...(delta ? { usage: claudeStyleUsage(delta) } : {}) });
+  closeRoute();
   return { text: out, exitCode: res.code };
 }
 
@@ -767,12 +806,12 @@ export async function runCopilotProcess({
 export const copilotChat = makeChatDescriptor({
   engine: 'copilot',
   lockdown: () => COPILOT_ASK_LOCKDOWN,
+  bin: () => COPILOT_DEFAULT_BIN,
   noLockdownMessage: 'Chat on Copilot is unavailable: this copilot cannot be locked down for a chat. Use a Claude chat.',
   askSupport: (o, impl = copilotAskSupport) => impl(o),
   preflight: (_ctx, impl = copilotPreflight) => impl(),
   resumeNotFound: copilotResumeNotFound,
-  docsAnchor: 'github-copilot-cli',
-  shellTrippedMessage: 'GitHub Copilot tried to run a shell command although it was given none — worca stopped the turn.',
+  shellTrippedMessage: 'GitHub Copilot tried to run a shell command although it was given none; worca stopped the turn.',
   titles: true,
   // GPT-5 Mini is one of Copilot's included models (0× premium requests on a paid plan): a suggestion after every reply
   // costs no premium request there (one on the free plan).

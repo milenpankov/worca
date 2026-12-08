@@ -6,11 +6,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import {
-  mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readdirSync,
-  readlinkSync, lstatSync, readFileSync,
-} from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync, existsSync, readdirSync, readlinkSync, lstatSync, readFileSync } from 'node:fs';
 import { join, dirname, isAbsolute, resolve } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { checkRows } from './helpers/rows.mjs';
@@ -25,6 +21,7 @@ import {
   listOrphanPluginData, purgePluginData, pluginReferences,
   pythonNoticeFor, pythonProbeOrNull, PYTHON_MISSING_NOTICE,
 } from '../src/core/plugin-store.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 // plugin-shim.mjs (Task 11) may or may not exist while this file runs. When it
@@ -41,7 +38,7 @@ const curTarget = (name, sha7) =>
   process.platform === 'win32'
     ? resolve(pluginDir(name), 'versions', sha7)
     : join('versions', sha7);
-const scratch = mkdtempSync(join(tmpdir(), 'worca-cc-store-'));
+const scratch = tmpDir('worca-cc-store-');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 async function git(cwd, ...args) {
@@ -246,7 +243,7 @@ test('doctorPlugin: detects missing node_modules when setup.node; heals detectio
 });
 
 test('uninstallPlugin keeps data/ by default; purge removes everything', async () => {
-  writePluginConfig(NAME, [{ key: 'token', secret: true }], { token: 'keep' });
+  await writePluginConfig(NAME, [{ key: 'token', secret: true }], { token: 'keep' });
   // Bindings live in the DB, not in data/: uninstall must drop them (CLI path
   // included) or a reinstall with a same-named profile silently rebinds.
   setBinding({ scopeType: 'project', scopeKey: 'proj-x', plugin: NAME, sourceId: 'demo' }, 'work');
@@ -342,23 +339,23 @@ test('listOrphanPluginData: empty root, ignores installed + dataless + bad-name 
   writePluginsLock(lockBefore); // restore for later tests
 });
 
-test('purgePluginData: removes orphan dir; refuses installed; unknown throws', () => {
+test('purgePluginData: removes orphan dir; refuses installed; unknown throws', async () => {
   const lockBefore = readPluginsLock();
   assert.equal(existsSync(pluginDir('ghost-a')), true, 'fixture from previous test present');
-  const r = purgePluginData('ghost-a');
+  const r = await purgePluginData('ghost-a');
   assert.equal(r.ok, true);
   assert.equal(existsSync(pluginDir('ghost-a')), false, 'whole plugin dir gone');
 
   // still installed -> refuse with code INSTALLED
   writePluginsLock({ ...lockBefore, 'ghost-installed': { pinnedSha: 'x'.repeat(40), enabled: true } });
-  assert.throws(() => purgePluginData('ghost-installed'), (e) => e.code === 'INSTALLED');
+  await assert.rejects(async () => purgePluginData('ghost-installed'), (e) => e.code === 'INSTALLED');
   writePluginsLock(lockBefore);
 
   // nothing there -> plain error
-  assert.throws(() => purgePluginData('never-existed'), /nothing to purge/);
+  await assert.rejects(async () => purgePluginData('never-existed'), /nothing to purge/);
 
   // safeName-invalid name -> same "nothing to purge" contract, never "invalid plugin name"
-  assert.throws(() => purgePluginData('9ghost'), /nothing to purge/);
+  await assert.rejects(async () => purgePluginData('9ghost'), /nothing to purge/);
 });
 
 // --- model contributions (design §9.4): inventory, uninstall guard, doctor ---
@@ -403,7 +400,7 @@ test('plugin models: inventory (base URL verbatim, env keys, secrets), doctor se
       const sick = doc.checks.find((c) => c.id === 'model-secret:ds-token');
       assert.equal(sick.ok, false);
       assert.match(sick.detail, /not set/);
-      writePluginConfig('modelful-plugin', [{ key: 'ds-token', secret: true }], { 'ds-token': 'sk-team' });
+      await writePluginConfig('modelful-plugin', [{ key: 'ds-token', secret: true }], { 'ds-token': 'sk-team' });
       doc = await doctorPlugin('modelful-plugin');
       assert.equal(doc.checks.find((c) => c.id === 'model-secret:ds-token').ok, true);
 
@@ -450,7 +447,7 @@ test('doctorPlugin: a multiProfile source with an EMPTY roster is unhealthy, not
   assert.equal(empty.ok, false);
   const gap = empty.checks.find((c) => c.id === 'config:src');
   assert.equal(gap.ok, false);
-  assert.match(gap.detail, /no profiles yet — create one on the Marketplace page/);
+  assert.match(gap.detail, /no profiles yet; create one on the Marketplace page/);
 
   // With a roster the check runs per profile (WORCA_MOCK cans validateConfig ok).
   createProfile('profiled-plugin', 'work', 'Work');
@@ -477,7 +474,7 @@ test('v1-shaped data: listInstalledPlugins reports apiMismatch (null when clean)
       const p = listInstalledPlugins().find((x) => x.name === 'legacy-data');
       assert.deepEqual(p.apiMismatch, {
         builtFor: 1, host: 5, agents: 1, workflows: 1,
-        message: 'built for plugin API 1; this version of worca requires plugin API 3 for agents and pipeline templates \u2014 update or reinstall the plugin (1 agent(s), 1 template(s) ignored)',
+        message: 'built for plugin API 1; this version of worca requires plugin API 3 for agents and pipeline templates; update or reinstall the plugin (1 agent(s), 1 template(s) ignored)',
       });
       assert.equal(p.broken, false, 'an outdated data contract is not a broken install');
 
@@ -630,7 +627,7 @@ test('dropped contributions (agents, templates, scripts) reach the card and the 
       const check = report.checks.find((c) => c.id === 'contributions');
       assert.ok(check, 'the doctor names dropped contributions');
       assert.equal(check.ok, false);
-      assert.match(check.detail, /^3 ignored: agents\/badOrder\.meta\.json — sidecar "badOrder" has a non-numeric order "soon"; skipped; agents\/planner\.meta\.json — collides with an existing agent; workflows\/coll-flow\.json — invalid template \(V5: /);
+      assert.match(check.detail, /^3 ignored: agents\/badOrder\.meta\.json: sidecar "badOrder" has a non-numeric order "soon"; skipped; agents\/planner\.meta\.json: collides with an existing agent; workflows\/coll-flow\.json: invalid template \(V5: /);
       assert.equal(report.ok, false, 'a plugin whose contributions were dropped is not healthy');
 
       // …and a plugin with nothing dropped reports an empty list + a green check.
@@ -778,7 +775,7 @@ test('uninstall guard: scripts-only, agents-only and both kinds (one row per wor
       await assert.rejects(() => uninstallPlugin('scriptonly-plugin'), (err) => {
         assert.equal(err.code, 'REFERENCED');
         assert.equal(err.message,
-          'plugin "scriptonly-plugin" scripts are referenced by: Script Only — remove those references first');
+          'plugin "scriptonly-plugin" scripts are referenced by: Script Only; remove those references first');
         assert.deepEqual(err.references, [{ workflowId: 'wf_so', name: 'Script Only', keys: ['soloScript'] }]);
         return true;
       });
@@ -799,7 +796,7 @@ test('uninstall guard: scripts-only, agents-only and both kinds (one row per wor
       });
       await assert.rejects(() => uninstallPlugin('guarded-plugin'), (err) => {
         assert.equal(err.message,
-          'plugin "guarded-plugin" agents are referenced by: Agent Only — remove those references first');
+          'plugin "guarded-plugin" agents are referenced by: Agent Only; remove those references first');
         return true;
       });
 
@@ -870,4 +867,40 @@ test('updatePlugin: swapping an existing `current` link (junction on Windows) le
   assert.equal(readlinkSync(pluginCurrentDir(name)), curTarget(name, sha2.slice(0, 7)), 'current -> new version');
   assert.equal(existsSync(join(pluginCurrentDir(name), 'worca-cc-plugin.json')), true, 'new current resolves');
   assert.equal(existsSync(oldManifest), true, 'old version files survive the swap (target not deleted through the link)');
+});
+
+// ── secretVault on: plain uninstall keeps data/ and its vault entries; purge and orphan purge release them ─────────
+test('flag on: plain uninstall keeps the entries and a reinstall reads them; purge and purgePluginData leave none', async () => {
+  const { fakeVault } = await import('./helpers/vault-on.mjs');
+  const { readPluginConfig } = await import('../src/core/plugin-config.mjs');
+  const { isVaultRef } = await import('../src/core/secrets/refs.mjs');
+  const { vaultOn, vaultOf } = fakeVault(scratch);
+  const VNAME = 'vault-store-plugin';
+  const SCHEMA = [{ key: 'token', secret: true }];
+  const entries = async (name) => (await vaultOf().list()).filter((e) => e.store === 'plugin' && e.field.startsWith(`${name}/`)).length;
+  await vaultOn(async () => {
+    // No agents or flows: earlier tests leave saved workflows that place demoAgent, which would block the uninstall.
+    const root = join(scratch, 'origin-vault');
+    const files = Object.fromEntries(Object.entries(PLUGIN_FILES(VNAME)).filter(([rel]) => !/^(agents|workflows)\//.test(rel)));
+    writeTree(root, files);
+    await git(root, 'init', '-q', '-b', 'main');
+    await git(root, 'add', '-A');
+    await git(root, 'commit', '-qm', 'c1');
+    const origin = { root };
+    const { exec } = makeExec();
+    await installPlugin({ repoUrl: origin.root, subdir: '', name: VNAME }, { exec });
+    await writePluginConfig(VNAME, SCHEMA, { token: 'tok-store-0001' });
+    assert.ok(isVaultRef(JSON.parse(readFileSync(join(pluginDataDir(VNAME), 'secrets.json'), 'utf8')).profiles.default.token));
+    assert.equal(await entries(VNAME), 1);
+    await uninstallPlugin(VNAME);
+    assert.equal(await entries(VNAME), 1, 'plain uninstall keeps data/ and its entries');
+    await installPlugin({ repoUrl: origin.root, subdir: '', name: VNAME }, { exec });
+    assert.equal(readPluginConfig(VNAME, SCHEMA).token, 'tok-store-0001', 'a reinstall reads the kept secret');
+    await uninstallPlugin(VNAME, { purge: true });
+    assert.equal(await entries(VNAME), 0, 'purge releases every entry its secrets held');
+    await writePluginConfig('ghost-vault', SCHEMA, { token: 'tok-orphan-0002' });   // an orphan data/ (never installed)
+    assert.equal(await entries('ghost-vault'), 1);
+    await purgePluginData('ghost-vault');
+    assert.equal(await entries('ghost-vault'), 0);
+  });
 });

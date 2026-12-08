@@ -3,20 +3,22 @@
 // warning, and no project (or a workspace run) skipping the project layer.
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
-import { resolveSetting, resolveAll, settingIds, settingEntry, utilityModelFor } from '../src/core/settings-cascade.mjs';
+import { resolveSetting, resolveAll, settingIds, settingEntry, utilityModelFor, resolveRunExecEnv } from '../src/core/settings-cascade.mjs';
 import { writeTeamPolicyPrefs } from '../src/core/config.mjs';
 import { getDb, prepare } from '../src/core/db.mjs';
 import { projectKey } from '../src/core/store.mjs';
+import { _registerExecBackendForTests } from '../src/core/exec-env/registry.mjs';
+import { createLoopbackBackend } from './helpers/loopback-backend.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ALLOW: process.env.WORCA_TEST_ALLOW_HOME_FALLBACK };
-const home = mkdtempSync(join(tmpdir(), 'worca-cascade-home-'));
+const home = tmpDir('worca-cascade-home-');
 process.env.HOME = home; process.env.USERPROFILE = home; process.env.WORCA_TEST_ALLOW_HOME_FALLBACK = '1';
-const dir = mkdtempSync(join(tmpdir(), 'worca-cascade-proj-'));
+const dir = tmpDir('worca-cascade-proj-');
 after(() => {
   for (const [k, v] of [['HOME', prev.HOME], ['USERPROFILE', prev.USERPROFILE], ['WORCA_TEST_ALLOW_HOME_FALLBACK', prev.ALLOW]]) {
     if (v === undefined) delete process.env[k]; else process.env[k] = v;
@@ -97,7 +99,7 @@ test('an invalid layer is skipped once with a warning, never thrown (Review Focu
   } finally { console.warn = orig; }
   const capWarns = warns.filter((w) => w.includes('pipelineCostLimitUsd'));
   assert.equal(capWarns.length, 1, warns.join('\n'));
-  assert.match(capWarns[0], /^\[worca\] ignoring invalid pipelineCostLimitUsd -3 in settings\.json — the next layer applies$/);
+  assert.match(capWarns[0], /^\[worca\] ignoring invalid pipelineCostLimitUsd -3 in settings\.json; the next layer applies$/);
   assert.ok(warns.some((w) => /askMaxTurns "lots" in project settings/.test(w)), warns.join('\n'));
 });
 
@@ -134,7 +136,7 @@ test('helper slots: Claude reads today\'s keys; Codex reads utilityModels.codex'
 
 test('the registry: curated keys only, user-only keys refused, unknown ids throw', () => {
   const ids = settingIds({ roles: ['planner'] });
-  for (const id of ['run.engine', 'pipelineCostLimitUsd', 'humanRateUsdPerHour', 'askMaxTurns', 'askMaxBudgetUsd', 'askWeb',
+  for (const id of ['run.engine', 'run.execEnv', 'pipelineCostLimitUsd', 'humanRateUsdPerHour', 'askMaxTurns', 'askMaxBudgetUsd', 'askWeb',
     'contextMaxBytesPerFile', 'contextMaxBytesTotal', 'skillMount', 'watchNewPrs', 'memory.softBytesPerFile', 'memory.defrag.bytesPct',
     'nightMode.strategy', 'models.claude.steps.planner', 'models.codex.steps.planner', 'models.claude.utility.title',
     'models.codex.utility.prDescription', 'models.claude.memoryDefrag', 'models.codex.memoryDefrag', 'models.codex.workspaceScan']) {
@@ -224,4 +226,66 @@ test('chat.verbosity: project > user > team default > normal (with a projectKey)
   writeUser({ chat: { verbosity: 'concise' } });
   assert.deepEqual(pick(resolveSetting('chat.verbosity', {})), { value: 'concise', source: 'user' });
   assert.ok(settingIds().includes('chat.verbosity'), 'cascadable: listed for the project Settings API');
+});
+
+test('chat.sourceBranch: project only', async () => {
+  const { chatSourceBranchMode } = await import('../src/core/settings-cascade.mjs');
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectDir: dir })), { value: 'current', source: 'default' });
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch')), { value: 'current', source: 'default' });
+  // A value left in settings.json by an older Worca is never read, and never an error.
+  for (const stale of ['require', 'bogus']) {
+    writeUser({ chat: { sourceBranch: stale } });
+    for (const scope of [{ projectDir: dir }, null]) {
+      const r = resolveSetting('chat.sourceBranch', scope);
+      assert.deepEqual(pick(r), { value: 'current', source: 'default' });
+      assert.equal(r.layers.user, undefined);
+    }
+    assert.deepEqual(chatSourceBranchMode(null), { mode: 'current', source: 'default', branch: null });
+    assert.deepEqual(resolveAll({ projectDir: dir })['chat.sourceBranch'].value, 'current');
+  }
+  writeUser({ chat: { sourceBranch: 'current' } });
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'require' } } } });
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectDir: dir })), { value: 'require', source: 'project' });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'require', source: 'project', branch: null });
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'ask' } } } });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'require', source: 'project', branch: null }, 'the retired ask reads require');
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'fixed', sourceBranchFixed: 'release/x' } } } });
+  assert.deepEqual(chatSourceBranchMode({ projectDir: dir }), { mode: 'fixed', source: 'project', branch: 'release/x' });
+  writeProjectRow({ extra: { settings: { chat: { sourceBranch: 'bogus' } } } });
+  assert.deepEqual(pick(resolveSetting('chat.sourceBranch', { projectKey: projectKey(dir) })), { value: 'current', source: 'project' });
+  assert.deepEqual(chatSourceBranchMode({ projectKey: 42 }), { mode: 'current', source: 'default', branch: null }, 'a bad scope still answers');
+});
+
+test('run.execEnv: user default, project override, the run wins, an invalid stored value is skipped', () => {
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir }), { execEnv: 'local', source: 'default' });
+  writeUser({ execEnv: 'e2b' });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir }), { execEnv: 'e2b', source: 'user' });
+  writeProjectRow({ extra: { settings: { execEnv: 'local' } } });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir }), { execEnv: 'local', source: 'project' });
+  assert.deepEqual(resolveRunExecEnv({ explicit: ' e2b ', projectDir: dir }), { execEnv: 'e2b', source: 'run' });
+  writeProjectRow({ extra: { settings: { execEnv: 'podman' } } });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir }), { execEnv: 'e2b', source: 'user' });
+  // A saved e2b default does not reach a run e2b cannot take: it stays local and says why.
+  assert.deepEqual(resolveRunExecEnv({ workspace: true }),
+    { execEnv: 'local', source: 'user', fallback: 'the saved E2B default does not apply to a workspace run; it runs locally' });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir, engine: 'codex' }), { execEnv: 'e2b', source: 'user' });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir, engine: 'gemini' }),
+    { execEnv: 'local', source: 'user', fallback: 'the saved E2B default does not apply to the gemini engine; it runs locally' });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir, engine: 'claude' }), { execEnv: 'e2b', source: 'user' });
+  assert.deepEqual(resolveRunExecEnv({ projectDir: dir, workMode: 'folder' }),
+    { execEnv: 'local', source: 'user', fallback: 'the saved E2B default does not apply to a Folder project; it runs locally' });
+  assert.deepEqual(resolveRunExecEnv({ workMode: 'none' }),
+    { execEnv: 'local', source: 'user', fallback: 'the saved E2B default does not apply to a run without a project; it runs locally' });
+  // An explicit per-run e2b is never rewritten: the start's preflight refuses it with a reason.
+  assert.deepEqual(resolveRunExecEnv({ explicit: 'e2b', workspace: true }), { execEnv: 'e2b', source: 'run' });
+});
+
+test('run.execEnv: a saved default naming another registered backend falls back for workspace runs (generic refusal)', () => {
+  const unregister = _registerExecBackendForTests(createLoopbackBackend({ root: home }).backend);
+  try {
+    writeUser({ execEnv: 'loopback' });
+    assert.deepEqual(resolveRunExecEnv({ workspace: true }),
+      { execEnv: 'local', source: 'user', fallback: 'the saved Loopback default does not apply to a workspace run; it runs locally' });
+    assert.deepEqual(resolveRunExecEnv({ projectDir: dir }), { execEnv: 'loopback', source: 'user' });
+  } finally { unregister(); writeUser({}); }
 });

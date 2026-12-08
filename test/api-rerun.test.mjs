@@ -3,11 +3,11 @@
 // (GET /api/pipelines/:id/rerun, POST .../rerun/check).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, unlink } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { rm, writeFile, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { gitDir } from './helpers/git-dir.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 
@@ -21,9 +21,9 @@ const rowOf = (id) => db.prepare('SELECT * FROM pipelines WHERE id = ?').get(id)
 const count = () => db.prepare('SELECT COUNT(*) AS n FROM pipelines').get().n;
 
 before(async () => {
-  sandboxHome = await mkdtemp(join(tmpdir(), 'worca-cc-rerun-home-'));
-  projectsRoot = await mkdtemp(join(tmpdir(), 'worca-cc-rerun-proot-'));
-  scratch = await mkdtemp(join(tmpdir(), 'worca-cc-rerun-files-'));
+  sandboxHome = tmpDir('worca-cc-rerun-home-');
+  projectsRoot = tmpDir('worca-cc-rerun-proot-');
+  scratch = tmpDir('worca-cc-rerun-files-');
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_TEST_ALLOW_HOME_FALLBACK', 'WORCA_PROJECTS_ROOT', 'WORCA_MOCK']) prevEnv[k] = process.env[k];
   process.env.HOME = sandboxHome; process.env.USERPROFILE = sandboxHome;
   process.env.WORCA_TEST_ALLOW_HOME_FALLBACK = '1';
@@ -327,3 +327,18 @@ test('resolveRerunOf: a rerun of a rerun names its direct source; an archived so
   assert.equal(resolveRerunOf(null), null);
   assert.equal(resolveRerunOf('nope0000').exists, false);
 });
+
+test('workflow tests: a test try is not rerun as a run, on the read routes or at start, and no row is written', async () => {
+  const src = await seed();
+  db.prepare('UPDATE pipelines SET is_test = 1 WHERE id = ?').run(src);
+  const { RERUN_TEST_TRY } = await import('../src/shared/run-rerun.mjs');
+  const read = await fetch(`${base}/api/pipelines/${src}/rerun`);
+  assert.equal(read.status, 409);
+  assert.deepEqual(await read.json(), { error: 'rerun-test-try', message: RERUN_TEST_TRY });
+  const n = count();
+  const start = await post('/api/run', { ...START(), rerunOf: src });
+  assert.equal(start.status, 409);
+  assert.equal((await start.json()).error, 'rerun-test-try');
+  assert.equal(count(), n, 'no run was started from it');
+});
+

@@ -6,9 +6,13 @@ export function auditRunsLayout(root, env, doc = root.ownerDocument) {
   const rect = env && env.rect ? env.rect : (n) => n.getBoundingClientRect();
   const vp = env && env.viewport ? env.viewport : { width: win.innerWidth, height: win.innerHeight };
   const out = [];
-  const ends = [];
+  // Right ends per tail shape: a member list with no ⌄ keeps one narrow action column, so its rows end further right.
+  const buckets = { tail: [], narrow: [] };
+  const folds = (list) => !!list.querySelector(':scope > .runs-item > .runs-row-tail > .runs-expand');
   for (const item of root.querySelectorAll('.runs-item')) {
-    for (const n of item.querySelectorAll(':scope > a.runs-row > .runs-row-right, :scope > a.runs-row > .runs-stage .run-prog-track, :scope > a.runs-row > .runs-row-prog')) {
+    const list = item.parentElement;
+    const ends = list && list.classList.contains('runs-members') && !folds(list) ? buckets.narrow : buckets.tail;
+    for (const n of item.querySelectorAll(':scope > a.runs-row > .runs-row-right, :scope > a.runs-row > .runs-row-prog')) {
       const r = rect(n);
       if (r.width > 0) ends.push({ n, x: r.right });
     }
@@ -34,16 +38,15 @@ export function auditRunsLayout(root, env, doc = root.ownerDocument) {
       const rt = rightEl ? rect(rightEl) : null;
       if (rt && rt.width > 0 && rt.top < t.bottom - 1 && t.width < rr.width / 2 - 1) out.push({ rule: 'title-share', got: `${t.width} of ${rr.width}`, text: titleEl.textContent });
     }
-    // #955: a row inside a group is one line, 26px (40px on a coarse pointer), unless it draws its live 3px line
-    // or (#1012) its stage block.
-    if (item.dataset.level === 'member' && rowEl && !rowEl.querySelector(':scope > .runs-row-prog, :scope > .runs-stage')) {
+    // #955: a row inside a group is one line, 26px (40px on a coarse pointer), unless it draws its live 3px line.
+    if (item.dataset.level === 'member' && rowEl && !rowEl.querySelector(':scope > .runs-row-prog')) {
       const coarse = env && 'coarse' in env ? !!env.coarse : !!(win.matchMedia && win.matchMedia('(pointer: coarse)').matches);
       const want = coarse ? 40 : 26;
       const h = rect(item).height;
       if (h > 0 && Math.abs(h - want) > 0.5) out.push({ rule: 'member-height', got: `${h} not ${want}`, text: titleEl ? titleEl.textContent : '' });
     }
   }
-  if (ends.length) {
+  for (const ends of Object.values(buckets)) {
     const x0 = Math.max(...ends.map((e) => e.x));
     for (const e of ends) if (Math.abs(e.x - x0) > 1) out.push({ rule: 'right-edge', got: `${e.x} vs ${x0}`, text: e.n.className });
   }

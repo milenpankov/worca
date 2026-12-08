@@ -7,7 +7,8 @@
 import { lstat, readdir, realpath } from 'node:fs/promises';
 import { join } from 'node:path';
 import { membersOfRow } from '../checkout.mjs';
-import { engineReportsCost } from '../../shared/engine-switch.mjs';
+import { runCostKnown } from '../../shared/engine-switch.mjs';
+import { runEnginesOfRow } from '../artifacts.mjs';
 import { refFromHref, refsInText } from '../../shared/chip-refs.mjs';
 import { shownKindOf } from './show-files.mjs';
 
@@ -63,15 +64,18 @@ export async function listOutFiles(dir, { max = 500, depth = 4 } = {}) {
   return out;
 }
 
-/** A PR watch fix round's parent (the marker names round 1, `branch.roundOf.pipelineId`, with `by: 'watch'`), or null. */
+/** A PR watch fix round's parent (the marker names round 1, `branch.roundOf.pipelineId`, with `by: 'watch'`, or `by: 'resolve'` for a conflict-fix run), or null. */
 function watchParentOf(row) {
   const m = parse(row?.branch)?.roundOf;
-  return m && m.by === 'watch' && typeof m.pipelineId === 'string' && PID_RE.test(m.pipelineId) && m.pipelineId !== row.id ? m.pipelineId : null;
+  return m && (m.by === 'watch' || m.by === 'resolve') && typeof m.pipelineId === 'string' && PID_RE.test(m.pipelineId) && m.pipelineId !== row.id ? m.pipelineId : null;
 }
+/** True for a conflict-fix run (marker `by: 'resolve'`), false for a Watch PR fix run. */
+function isResolveFix(row) { return parse(row?.branch)?.roundOf?.by === 'resolve'; }
 /** A round's number from its own marker (Infinity for a legacy fix run with none: it sorts by its start). */
 function roundNo(row) { const n = parse(row?.branch)?.roundOf?.round; return Number.isInteger(n) ? n : Infinity; }
 const usable = (row) => !!row && !row.deleted_at;
-const costOf = (row, runEngine) => (engineReportsCost(runEngine) && Number.isFinite(row.total_cost_usd) ? row.total_cost_usd : null);
+/** The run's cost figure, unless no harness it used reports one (a mixed run's figure is the known part). */
+const costOf = (row, runEngine, runEngines = null) => (runCostKnown(runEngine, runEngines) !== 'none' && Number.isFinite(row.total_cost_usd) ? row.total_cost_usd : null);
 
 const CODE_RE = /```[\s\S]*?(?:```|$)|`[^`\n]*`/g;
 const LINK_RE = /\[[^\]\n]*\]\(\s*<?([^)\s>]+)>?(?:\s+"[^"]*")?\s*\)/g;
@@ -153,8 +157,9 @@ export async function buildThreadOverview(threadId, deps) {
   rows.sort((a, z) => time(z.row.started_at) - time(a.row.started_at));
   const runs = rows.slice(0, OVERVIEW_LIMIT).map(({ row, runId }) => {
     const runEngine = runEngineOf(row);
+    const runEngines = runEnginesOfRow(row);
     return { runId, pipelineId: row.id, title: row.title || row.id, status: row.status || 'unknown', phase: row.phase || null,
-      costUsd: costOf(row, runEngine), runEngine, startedAt: row.started_at || null, href: hrefOf(row), branch: firstBranch(row), fixes: [] };
+      costUsd: costOf(row, runEngine, runEngines), runEngine, ...(runEngines ? { runEngines } : {}), startedAt: row.started_at || null, href: hrefOf(row), branch: firstBranch(row), fixes: [] };
   });
   const shownRuns = new Set(runs.map((r) => r.pipelineId));
   // A started run past the cap is still "started here": it never moves to Mentioned.
@@ -202,10 +207,10 @@ export async function buildThreadOverview(threadId, deps) {
     try { real = await realpath(deps.outDir(threadId)); } catch { real = null; }
     if (real) out = out.filter((f) => !sources.has(join(real, ...f.path.split('/'))));
   }
-  // Designs: the design chat's own design, the ones this chat asked for (stored: designs.origin_thread_id), then the ones
+  // Designs: the chat's own designs (every one its designs point at), the ones this chat asked for (stored: designs.origin_thread_id), then the ones
   // the chat's side named (the fallback for designs made before the stored link). getDesign answers only what the viewer
   // may see. Each opens its design chat.
-  const designIds = [...new Set([deps.designOfThread?.(threadId), ...(deps.originDesignIds?.(threadId) || []),
+  const designIds = [...new Set([...(deps.designIdsOfThread?.(threadId) || []), ...(deps.originDesignIds?.(threadId) || []),
     ...namedDesignIds(messages)].filter(Boolean))];
   const designs = typeof deps.getDesign === 'function' ? designIds.map((id) => deps.getDesign(id)).filter((d) => d && d.id)
     .map((d) => ({ source: 'design', designId: d.id, name: d.title || 'Untitled design', kind: d.kind || null, at: d.updatedAt || d.createdAt || null })) : [];
@@ -242,7 +247,7 @@ export async function buildThreadOverview(threadId, deps) {
   const rounds = parents.length && typeof deps.roundsOf === 'function' ? deps.roundsOf(parents) : null;
   for (const [origin, list] of rounds instanceof Map ? rounds : []) {
     for (const r of Array.isArray(list) ? list : []) {
-      if (!r || r.by !== 'watch' || typeof r.pipelineId !== 'string' || !PID_RE.test(r.pipelineId)) continue;
+      if (!r || (r.by !== 'watch' && r.by !== 'resolve') || typeof r.pipelineId !== 'string' || !PID_RE.test(r.pipelineId)) continue;
       noteFix(r.pipelineId, r.pipelineId, null);
       if (!fixes.get(r.pipelineId).parent) fixes.get(r.pipelineId).parent = origin;
     }
@@ -258,8 +263,9 @@ export async function buildThreadOverview(threadId, deps) {
     .sort((a, z) => (roundNo(a.row) - roundNo(z.row)) || (time(a.row.started_at) - time(z.row.started_at)))
     .map(({ row, runId }, i) => {
       const runEngine = runEngineOf(row);
-      return { runId, pipelineId: row.id, n: i + 1, status: row.status || 'unknown', phase: row.phase || null,
-        ...(withCost ? { costUsd: costOf(row, runEngine), runEngine } : {}), startedAt: row.started_at || null, href: hrefOf(row) };
+      const runEngines = runEnginesOfRow(row);
+      return { runId, pipelineId: row.id, n: i + 1, ...(isResolveFix(row) ? { by: 'resolve' } : {}), status: row.status || 'unknown', phase: row.phase || null,
+        ...(withCost ? { costUsd: costOf(row, runEngine, runEngines), runEngine, ...(runEngines ? { runEngines } : {}) } : {}), startedAt: row.started_at || null, href: hrefOf(row) };
     });
   for (const r of runs) r.fixes = fixRows(r.pipelineId, true);
   const mentionedRows = [...mentioned].map(([p, m]) => ({ row: rowOf(p), ...m }))

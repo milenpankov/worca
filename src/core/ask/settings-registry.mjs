@@ -9,15 +9,20 @@ import {
   assertThemeInput, assertUiLevelInput, assertDebugSpawnInput, assertUpdateCheckInput, assertAutoGeneratePrDescriptionInput, assertCostLimitInputs,
   assertHumanRateInput, assertAskLimitInputs, assertAskEngineInput, assertRunEngineInput, assertSyncSettingsInput,
   assertScheduleDefaultsInput, assertWorkspaceScanInput, assertMemoryDefragModelInput, assertAgentGenModelInput, assertNamingModelInput, assertSecondOpinionModelInput, normalizeModelPair, normalizeRolePair,
+  assertExecEnvInput, assertE2bIntInput, assertDockerSandboxInput,
   SETTINGS_POST_KEYS, DEFAULT_SYNC_SETTINGS, DEFAULT_SCHEDULE_GRACE_MIN, DEFAULT_SCHEDULE_IF_MISSED,
   DEFAULT_SCHEDULE_MAX_FAILURES, DEFAULT_COST_RESET_PERIOD, DEFAULT_HUMAN_RATE_USD, DEFAULT_ASK_MAX_TURNS,
 } from '../settings.mjs';
 import { RUN_ENGINES, MODEL_ENGINES, ASK_ENGINES, EFFORTS, SUBAGENT_MODELS, effortsForEngine } from '../model-env.mjs';
 import { engineLabel } from '../../shared/engine-switch.mjs';
-import { MODEL_ROLES, ROLE_LABELS, ROLE_HARNESSES } from '../../shared/model-roles.mjs';
+import { MODEL_ROLES, ROLE_LABELS, ROLE_HARNESSES, isCliDecides } from '../../shared/model-roles.mjs';
 import { VERBOSITY_LEVELS, VERBOSITY_LABELS, VERBOSITY_HINT, isVerbosity } from '../../shared/chat-verbosity.mjs';
+import { describeExecEnvs } from '../exec-env/index.mjs';
+import { DEFAULT_E2B_MAX_SANDBOXES, DEFAULT_E2B_MAX_WAIT_MIN } from '../exec-env/e2b-config.mjs';
+import { DEFAULT_DOCKER_MAX_SANDBOXES, DEFAULT_DOCKER_MAX_WAIT_MIN, DEFAULT_RESOURCES as DOCKER_DEFAULT_RESOURCES } from '../exec-env/backends/docker.mjs';
 import { receiptCard } from './receipt.mjs';
 import { WORKSPACE_SCAN_DEFAULT_MODELS } from '../factory-models.mjs';
+import { CHAT_SOURCE_BRANCH_ID, CHAT_SOURCE_BRANCH_SETTING, CHAT_SOURCE_BRANCH_MODES, CHAT_SOURCE_BRANCH_LABELS, CHAT_SOURCE_BRANCH_FIXED_ID, CHAT_SOURCE_BRANCH_FIXED_LABEL } from '../../shared/chat-source-branch.mjs';
 
 /** What the chat never reads or changes, and why (list_settings returns `what`; a refused change names `why`). */
 export const SETTING_EXCLUSIONS = Object.freeze([
@@ -59,9 +64,11 @@ const PERIOD = choice([['weekly', 'Weekly'], ['monthly', 'Monthly']]);
 const DIVERGED = choice([['ask', 'Ask me'], ['origin', 'Start from origin'], ['fail', "Don't run"]]);
 const MISSED = choice([['run', 'Start it late'], ['skip', 'Skip it']]);
 const MOUNT = choice([['copy', 'Copy'], ['symlink', 'Link']]);
+const SOURCE_BRANCH = choice(CHAT_SOURCE_BRANCH_MODES.map((m) => [m, CHAT_SOURCE_BRANCH_LABELS[m]]));
 const RUN_ENGINE = choice(RUN_ENGINES.map((e) => [e, engineLabel(e)]));
 const VERBOSITY = choice(VERBOSITY_LEVELS.map((v) => [v, VERBOSITY_LABELS[v]]));   // #1230: the Chat reply style
 const CHAT_ENGINE = choice(ASK_ENGINES.map((e) => [e, engineLabel(e)]));
+const EXEC_ENV = choice(describeExecEnvs().map((e) => [e.name, e.label]));
 const NOTIFY = Object.freeze({ question: 'Approval / question needed', done: 'Run finished', error: 'Run failed', paused: 'Run paused', away: 'Away hours start or end' });
 const JOBS = Object.freeze({ title: 'Title model', classifier: 'Auto workflow classifier model', overview: 'Run overview model', prDescription: 'PR description model', memoryDefrag: 'Memory defragment model', workspaceScan: 'Workspace scan model', secondOpinion: 'Second-opinion reviewer model' });
 const CLAUDE_HELPER_KEYS = Object.freeze({ title: 'titleModel', classifier: 'autoWorkflowModel', prDescription: 'prDescriptionModel' });
@@ -76,11 +83,19 @@ const SCAN_FIELDS = Object.freeze({
   agentModel: { label: 'Workspace scan: project agents model', allowed: SUBAGENT_MODELS.map((e) => JSON.stringify(e)).join(' | ') },
   agentEffort: { label: 'Workspace scan: project agents effort', allowed: EFFORTS.map((e) => JSON.stringify(e)).join(' | ') },
 });
+const DOCKER_SANDBOX_FIELDS = Object.freeze({
+  memory: { label: 'Docker sandbox: memory per sandbox', allowed: 'a size such as "4g", at least "512m"', fmt: (v) => (v == null ? 'Default' : String(v)) },
+  cpus: { label: 'Docker sandbox: CPUs per sandbox', allowed: 'a number 0.5–256', fmt: (v) => (v == null ? 'Default' : String(v)) },
+  pids: { label: 'Docker sandbox: processes per sandbox', allowed: 'a whole number 64–65536', fmt: (v) => (v == null ? 'Default' : String(v)) },
+  runtime: { label: 'Docker sandbox: container runtime', allowed: 'a runtime name such as "runsc" (gVisor)', fmt: (v) => (v == null ? 'Docker default' : String(v)) },
+});
 const PROJECT_ONLY = Object.freeze({
   contextMaxBytesPerFile: { label: 'Context size per file', group: 'Runs', fmt: bytes, allowed: 'a whole number of bytes' },
   contextMaxBytesTotal: { label: 'Context size in all', group: 'Runs', fmt: bytes, allowed: 'a whole number of bytes' },
   skillMount: { label: 'Skill mount', group: 'Runs', fmt: MOUNT.fmt, allowed: MOUNT.allowed },
   watchNewPrs: { label: 'Watch new pull requests', group: 'Runs', fmt: onOff, allowed: 'true | false' },
+  [CHAT_SOURCE_BRANCH_ID]: { label: CHAT_SOURCE_BRANCH_SETTING, group: 'Runs', fmt: SOURCE_BRANCH.fmt, allowed: SOURCE_BRANCH.allowed },
+  [CHAT_SOURCE_BRANCH_FIXED_ID]: { label: CHAT_SOURCE_BRANCH_FIXED_LABEL, group: 'Runs', fmt: (v) => (v == null ? 'Default' : String(v)), allowed: 'a branch name, local or on the remote' },
   runUserClaudeSettings: { label: 'Runs load my Claude Code setup', group: 'Runs', fmt: onOff, allowed: 'true | false' },
   'memory.softBytesPerFile': { label: 'Memory: flag files above', group: 'Memory', fmt: bytes, allowed: 'a whole number of bytes' },
   'memory.maxBytesPerFile': { label: 'Memory: largest file', group: 'Memory', fmt: bytes, allowed: 'a whole number of bytes' },
@@ -103,7 +118,7 @@ const pairCheck = (engine) => async (v, ctx) => {
 /** A model role: the model must exist and run on the harness; its effort is any reasoning level, mapped when used (A7). */
 const roleCheck = (engine) => async (v, ctx) => {
   const pair = normalizeRolePair(v, ctx.def.id);
-  if (pair) await ctx.slot([{ id: ctx.def.id, engine, value: { model: pair.model } }]);
+  if (pair && !isCliDecides(pair)) await ctx.slot([{ id: ctx.def.id, engine, value: { model: pair.model } }]);   // #1450: no catalog check
   return pair;
 };
 
@@ -193,6 +208,28 @@ function buildUserDefs(roles, scanDefaults) {
       check: async (v, ctx) => { const pair = assertMemoryDefragModelInput(v, await ctx.models()); return pair ? { model: pair.model, ...(pair.effort ? { effort: pair.effort } : {}) } : null; } }),
     userDef({ id: 'run.engine', label: 'Engine for new runs', group: 'Models', read: (s) => ownKey(s, 'runEngine'), body: (unit) => ({ runEngine: unit ?? null }),
       dflt: 'claude', fmt: RUN_ENGINE.fmt, allowed: RUN_ENGINE.allowed, check: (v) => assertRunEngineInput(v) }),
+    // Settings › Runs › Execution environment (docs/e2b.md): where new runs execute, and the E2B mode's two limits.
+    userDef({ id: 'run.execEnv', label: 'Execution environment for new runs', group: 'Runs', read: (s) => ownKey(s, 'execEnv'), body: (unit) => ({ execEnv: unit ?? null }),
+      dflt: 'local', fmt: EXEC_ENV.fmt, allowed: EXEC_ENV.allowed, check: (v) => { const x = assertExecEnvInput(v); return x === 'local' ? null : x; } }),
+    userDef({ id: 'e2bMaxSandboxes', label: 'E2B sandboxes at once', group: 'Runs', read: (s) => ownKey(s, 'e2bMaxSandboxes'), body: (unit) => ({ e2bMaxSandboxes: unit ?? null }),
+      dflt: DEFAULT_E2B_MAX_SANDBOXES, fmt: String, allowed: 'a whole number 1–64', check: (v) => assertE2bIntInput('e2bMaxSandboxes', v) }),
+    userDef({ id: 'e2bMaxWaitMin', label: 'E2B max wait for an answer', group: 'Runs', read: (s) => ownKey(s, 'e2bMaxWaitMin'), body: (unit) => ({ e2bMaxWaitMin: unit ?? null }),
+      dflt: DEFAULT_E2B_MAX_WAIT_MIN, fmt: minutes, allowed: 'whole minutes 5–1440', check: (v) => assertE2bIntInput('e2bMaxWaitMin', v) }),
+    // Settings › Runs › Execution environment › Local sandbox (Docker) (docs/local-sandbox.md): its two limits and the
+    // container's resources. dockerSandbox is ONE stored object, so each field reads and writes its own key of it.
+    userDef({ id: 'dockerMaxSandboxes', label: 'Docker sandboxes at once', group: 'Runs', read: (s) => ownKey(s, 'dockerMaxSandboxes'), body: (unit) => ({ dockerMaxSandboxes: unit ?? null }),
+      dflt: DEFAULT_DOCKER_MAX_SANDBOXES, fmt: String, allowed: 'a whole number 1–64', check: (v) => assertE2bIntInput('dockerMaxSandboxes', v) }),
+    userDef({ id: 'dockerMaxWaitMin', label: 'Docker max wait for an answer', group: 'Runs', read: (s) => ownKey(s, 'dockerMaxWaitMin'), body: (unit) => ({ dockerMaxWaitMin: unit ?? null }),
+      dflt: DEFAULT_DOCKER_MAX_WAIT_MIN, fmt: minutes, allowed: 'whole minutes 5–1440', check: (v) => assertE2bIntInput('dockerMaxWaitMin', v) }),
+    ...Object.entries(DOCKER_SANDBOX_FIELDS).map(([f, { label, allowed, fmt }]) => userDef({ id: `dockerSandbox.${f}`, label, group: 'Runs', allowed, fmt,
+      dflt: DOCKER_DEFAULT_RESOURCES[f] ?? null,
+      read: (s) => (isObj(s.dockerSandbox) && Object.keys(s.dockerSandbox).length ? s.dockerSandbox : null),
+      get: (unit) => (isObj(unit) && unit[f] !== undefined && unit[f] !== null && unit[f] !== '' ? unit[f] : null),
+      // null = this field's default; no field left = the whole key unset.
+      put: (unit, v) => { const next = { ...(isObj(unit) ? unit : {}) }; if (v == null) delete next[f]; else next[f] = v; return Object.keys(next).length ? next : null; },
+      body: (unit) => ({ dockerSandbox: unit ?? null }),
+      // The Settings page's own check (settings.mjs assertDockerSandboxInput → sandboxResources), on the merged object.
+      check: (v, ctx) => { const next = ctx.def.put(ctx.unit, v ?? null); const ok = assertDockerSandboxInput(next ?? null); return ok && ok[f] !== undefined ? ok[f] : null; } })),
     ...MODEL_ENGINES.flatMap((e) => roles.map((r) => pairDef(`models.${e}.steps.${r.key}`, `${r.label || r.key} model (${engineLabel(e)})`, 'Models', e,
       (s) => (isObj(s.stepModels) && isObj(s.stepModels[e]) && isObj(s.stepModels[e][r.key]) ? s.stepModels[e][r.key] : null),
       (unit) => ({ stepModels: { [e]: { [r.key]: unit ?? null } } })))),
@@ -424,11 +461,11 @@ export function createSettingsRegistry(deps = {}) {
     let project = null;
     if (scope === 'project') {
       project = await projectOf(t.projectKey);
-      if (!project) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — the project is no longer registered' };
+      if (!project) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: the project is no longer registered' };
     }
     let now;
     try { now = current(def, project); } catch (err) { return { ok: false, code: 'REVERT_FAILED', error: String((err && err.message) || err) }; }
-    if (!sameValue(now.unit, raw.after)) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since — not reverted' };
+    if (!sameValue(now.unit, raw.after)) return { ok: false, code: 'CHANGED_SINCE', error: 'Changed since: not reverted' };
     try { await write(def, project, raw.before ?? null); } catch (err) { return { ok: false, code: 'REVERT_FAILED', error: String((err && err.message) || err) }; }
     return { ok: true, notice: `Reverted: ${card.label}${scope === 'project' && t.title ? ` (${t.title})` : ''} back to ${card.before}` };
   }

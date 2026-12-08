@@ -10,6 +10,8 @@
 // `mem-*`: `mv-*` belongs to the Models page (models-view.mjs). Every string that came from disk
 // (names, hooks, bodies, reasons) is a textContent / value — never innerHTML.
 
+import { setRunButton } from './icons.mjs';
+
 function h(doc, tag, cls, text) {
   const n = doc.createElement(tag);
   if (cls) n.className = cls;
@@ -48,9 +50,10 @@ export function formatWhen(iso) {
 // Plain words for a memory source (docs/design-system.md › Patterns: ids in a tooltip).
 const SLUG_RE = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(.+?)(?:-(\d{2}))?$/;
 
-/** Where a write came from, as { kind: 'run'|'user'|'chat'|'other', ref }. `defrag:` is a run too. */
+/** Where a write came from, as { kind: 'run'|'user'|'chat'|'other', ref }. `defrag:` and `sandbox:` (a remote
+ *  run's write, held for review) are runs too. */
 export function memorySource(src) {
-  const m = /^(run|defrag|ask):(.+)$/.exec(String(src || ''));
+  const m = /^(run|defrag|sandbox|ask):(.+)$/.exec(String(src || ''));
   if (m) return m[1] === 'ask' ? { kind: 'chat', ref: m[2] } : { kind: 'run', ref: m[2] };
   return String(src || '') === 'user' ? { kind: 'user', ref: '' } : { kind: 'other', ref: '' };
 }
@@ -61,7 +64,7 @@ export function parseSnapshotId(id) {
   if (!m) return { iso: '', source: { kind: 'other', ref: '' } };
   const [, y, mo, d, hh, mi, ss, slug] = m;
   const iso = new Date(Date.UTC(+y, +mo - 1, +d, +hh, +mi, +ss)).toISOString();
-  const s = /^(run|defrag|ask)-(.+)$/.exec(slug);
+  const s = /^(run|defrag|sandbox|ask)-(.+)$/.exec(slug);
   const source = s ? (s[1] === 'ask' ? { kind: 'chat', ref: s[2] } : { kind: 'run', ref: s[2] })
     : slug === 'user' ? { kind: 'user', ref: '' } : { kind: 'other', ref: '' };
   return { iso, source };
@@ -148,14 +151,17 @@ export function renderHealthCard(report, { doc = globalThis.document, host = nul
     (health.failedWrites ? ` · ${plural(health.failedWrites, 'failed write')}` : '') +
     (report?.defragRunId ? ' · defragmenting now' : '')));
   // The ONE control sits at the head's right edge (margin-left:auto), styled like every other
-  // secondary pill (btn) with the defragment glyph before its label.
+  // secondary pill (btn): the run icon on Defragment (it starts a run), the defragment glyph on Open run.
   const runId = report?.defragRunId ? String(report.defragRunId) : '';
   const btn = h(doc, 'button', 'btn btn-sm mem-defrag');
   btn.type = 'button';
-  btn.appendChild(defragIcon(doc));
-  btn.appendChild(doc.createTextNode(runId ? 'Open run' : 'Defragment'));
-  if (runId) btn.dataset.runId = runId;
-  else if (isGlobal && !host) { btn.disabled = true; btn.title = NO_HOST_HINT; }
+  if (runId) {
+    btn.append(defragIcon(doc), doc.createTextNode('Open run'));
+    btn.dataset.runId = runId;
+  } else {
+    setRunButton(btn, 'Defragment');
+    if (isGlobal && !host) { btn.disabled = true; btn.title = NO_HOST_HINT; }
+  }
   head.appendChild(btn);
   card.appendChild(head);
   if (Array.isArray(health.reasons) && health.reasons.length) {
@@ -171,7 +177,7 @@ export function renderHealthCard(report, { doc = globalThis.document, host = nul
   return card;
 }
 
-/** Proposed notes (#943): what pipeline agents wrote, waiting for a person. One row per proposal with its text (and the
+/** Proposed notes (#943): what a run in a sandbox (or an earlier run) wrote, waiting for a person. One row per proposal with its text (and the
  *  note it replaces, folded), Approve and Reject (routing classes mem-prop-approve / mem-prop-reject, data-id). null when
  *  there is none, so a scope without proposals renders exactly as before. */
 export function renderProposals(list, { doc = globalThis.document, runInfo = () => null, locked = false } = {}) {
@@ -179,9 +185,9 @@ export function renderProposals(list, { doc = globalThis.document, runInfo = () 
   if (!items.length) return null;
   const wrap = h(doc, 'div', 'card mem-proposals');
   const head = h(doc, 'div', 'mem-list-head');
-  head.appendChild(h(doc, 'span', 'mem-list-title', `Proposed by runs (${items.length})`));
+  head.appendChild(h(doc, 'span', 'mem-list-title', `Waiting for approval (${items.length})`));
   wrap.appendChild(head);
-  wrap.appendChild(h(doc, 'small', 'hint', 'Runs never change memory themselves: each note an agent wrote waits here. Approve writes it (and shares it, when team memory is on); Reject drops it.'));
+  wrap.appendChild(h(doc, 'small', 'hint', 'Notes from runs in a sandbox and from earlier runs wait here; a run on this machine writes its notes itself. Approve writes a note (and shares it, when team memory is on); Reject drops it.'));
   for (const p of items) {
     const row = h(doc, 'div', 'mem-prop');
     row.dataset.id = p.id;
@@ -246,15 +252,23 @@ export function renderFileList(files, { doc = globalThis.document, selected = ''
       meta.append(when ? ' · ' : '', sourceNode(memorySource(f.source), { doc, runInfo }));
     }
     if (f.hasFrontmatter === false) meta.append(' · no frontmatter');
+    if (f.held) {
+      const b = h(doc, 'span', 'badge amber mem-held', 'Held for review');
+      b.title = HELD_HINT;
+      meta.append(' ', b);
+    }
     row.appendChild(meta);
     wrap.appendChild(row);
   }
   return wrap;
 }
 
+const HELD_HINT = 'A run in a sandbox wrote this file. No agent loads it until you approve it: read it, then Approve (it becomes yours) or Delete it.';
+
 /** The editor: the whole file (frontmatter included) as text. A NEW file has an editable name and
  *  no Delete; `locked` (a live defragment run on this scope) disables Save and Delete — Cancel
- *  always closes. */
+ *  always closes. A `held` file (a sandbox run's, security evaluation E5) says so, and its Save reads Approve:
+ *  saving re-stamps it as the user's, and agents load it from then on. */
 export function renderEditor(file, { doc = globalThis.document, isNew = false, msg = '', msgErr = false, locked = false } = {}) {
   const wrap = h(doc, 'div', 'mem-editor');
   const nameField = h(doc, 'div', 'field field-compact');
@@ -274,6 +288,7 @@ export function renderEditor(file, { doc = globalThis.document, isNew = false, m
   textField.appendChild(ta);
   textField.appendChild(h(doc, 'small', 'hint', 'Keep name, description (one line on when the file matters, shown here and to Chat) and optional paths (the file loads only when a matching file is read) in the frontmatter; worca stamps source and updated.'));
   wrap.appendChild(textField);
+  if (file?.held && !isNew) wrap.appendChild(h(doc, 'div', 'hint mem-held-hint', HELD_HINT));
   const text = msg || (locked ? 'A defragment run is live on this scope. Save and Delete resume when it finishes.' : '');
   const status = h(doc, 'div', `hint mem-msg${msgErr ? ' err' : ''}`, text);
   status.setAttribute('role', 'status');
@@ -285,7 +300,7 @@ export function renderEditor(file, { doc = globalThis.document, isNew = false, m
     actions.appendChild(d);
   }
   const cancel = h(doc, 'button', 'btn btn-sm mem-cancel', 'Cancel'); cancel.type = 'button';
-  const save = h(doc, 'button', 'btn btn-primary btn-sm mem-save', 'Save'); save.type = 'button'; save.disabled = !!locked;
+  const save = h(doc, 'button', 'btn btn-primary btn-sm mem-save', file?.held && !isNew ? 'Approve' : 'Save'); save.type = 'button'; save.disabled = !!locked;
   actions.append(cancel, save);
   wrap.appendChild(actions);
   return wrap;
@@ -362,7 +377,7 @@ export const teamLoadOf = (status) => (!status?.enabled ? 'local' : status.load 
 /** The PATCH value of `memory.team` for a load: null (off), "only" or true. */
 export const teamLoadValue = (load) => (load === 'team' ? 'only' : load === 'both' ? true : null);
 function teamLoadHint(load, status) {
-  if (load === 'team') return `Runs and chats load the team's notes only — your shared notes and teammates' (every note scoped to files, and the newest ${status?.caps?.teamMaxFiles ?? 50} that always load) — not the notes that stay on this machine. Notes written or changed here are shared on the ${status.branch} branch after a secret check.`;
+  if (load === 'team') return `Runs and chats load the team's notes only: your shared notes and teammates' (every note scoped to files, and the newest ${status?.caps?.teamMaxFiles ?? 50} that always load), not the notes that stay on this machine. Notes written or changed here are shared on the ${status.branch} branch after a secret check.`;
   if (load === 'both') return `Runs and chats load your notes and teammates'. Notes written or changed here are shared on the ${status.branch} branch of this repository after a secret check. Your note wins over the team's of the same name, and changing it replaces the team's version.`;
   return `${status?.available?.branchOnOrigin === true ? `${TEAM_AVAILABLE_TEXT}: its worca-memory branch is on origin. ` : ''}Runs and chats load this machine's notes only. Team or Both shares this project's notes with teammates on a worca-memory branch of its repository, after a secret check; the notes that exist now stay on this machine until you pick which to share.`;
 }
@@ -394,7 +409,7 @@ export function renderTeamCard(status, { doc = globalThis.document, busy = false
   card.appendChild(h(doc, 'small', blocked ? 'hint mem-team-cannot' : 'hint', blocked ? teamStartRefusal(status.startError) : teamLoadHint(load, status)));
   if (!on) return card;
   const r = status.remote || {};
-  const where = r.exists === false ? 'not on origin yet — the first note shared starts it' : r.headSha ? `at ${String(r.headSha).slice(0, 7)}` : 'not fetched yet';
+  const where = r.exists === false ? 'not on origin yet; the first note shared starts it' : r.headSha ? `at ${String(r.headSha).slice(0, 7)}` : 'not fetched yet';
   const sync = h(doc, 'div', 'mem-team-sync-row');
   sync.appendChild(h(doc, 'span', 'mem-team-sync-text', [`Branch ${status.branch} ${where}`, r.fetchedAt ? `fetched ${formatWhen(r.fetchedAt)}` : '', r.lastSyncAt ? `last push ${formatWhen(r.lastSyncAt)}` : ''].filter(Boolean).join(' · ')));
   const syncBtn = h(doc, 'button', 'btn btn-sm btn-quiet mem-team-sync', 'Sync now');
@@ -408,7 +423,7 @@ export function renderTeamCard(status, { doc = globalThis.document, busy = false
     if (r.hint) err.appendChild(h(doc, 'div', 'mem-team-hint', `To fix: ${r.hint}`));
     card.appendChild(err);
   }
-  if (r.lastFetchError) card.appendChild(h(doc, 'div', 'mem-team-warn', `Could not fetch the team's notes: ${firstLine(r.lastFetchError)} — the last fetched ones stay in use.`));
+  if (r.lastFetchError) card.appendChild(h(doc, 'div', 'mem-team-warn', `Could not fetch the team's notes: ${firstLine(r.lastFetchError)}; the last fetched ones stay in use.`));
   const order = ['shared', 'pending', 'deleting', 'local', 'held', 'blocked', 'team'];
   const counts = order.filter((s) => status.counts?.[s]).map((s) => `${status.counts[s]} ${teamStateBadge(s).text.toLowerCase()}`);
   card.appendChild(h(doc, 'div', 'mem-team-counts', counts.join(' · ') || 'No notes yet.'));
@@ -416,7 +431,7 @@ export function renderTeamCard(status, { doc = globalThis.document, busy = false
   const n = seedableCount(status);
   if (status.seed?.offer === 'pending' && n > 0) {
     const offer = h(doc, 'div', 'mem-team-offer');
-    offer.appendChild(h(doc, 'span', '', `${plural(n, 'note')} on this machine ${n === 1 ? 'is' : 'are'} not shared. Pick the ones the team should have — each passes the secret check first.`));
+    offer.appendChild(h(doc, 'span', '', `${plural(n, 'note')} on this machine ${n === 1 ? 'is' : 'are'} not shared. Pick the ones the team should have; each passes the secret check first.`));
     const go = h(doc, 'button', 'btn btn-primary btn-sm mem-team-seed', 'Review notes…'); go.type = 'button'; go.disabled = !!busy;
     const later = h(doc, 'button', 'btn btn-sm btn-quiet mem-team-dismiss', 'Not now'); later.type = 'button'; later.disabled = !!busy;
     offer.append(go, later);
@@ -477,16 +492,16 @@ function teamStateDetail(n, load) {
   const by = [n.author ? `by ${n.author}` : '', n.updated ? formatWhen(n.updated) : ''].filter(Boolean).join(', ');
   switch (n.state) {
     case 'local':
-      if (n.shadows && load === 'team') return 'The team has a different note of this name — the team\'s is the one loaded here (Team loads team notes only) until you compare them.';
-      return n.shadows ? 'The team has a different note of this name — yours is the one loaded here until you compare them.' : 'On this machine only.';
+      if (n.shadows && load === 'team') return 'The team has a different note of this name; the team\'s is the one loaded here (Team loads team notes only) until you compare them.';
+      return n.shadows ? 'The team has a different note of this name; yours is the one loaded here until you compare them.' : 'On this machine only.';
     case 'held': return 'Differs from the team\'s version and held: none of its changes are shared until you keep yours or take the team\'s.';
     case 'blocked': return `Not shared: ${n.reason || 'the secret check flagged it'}. Edit the note so the check passes; it is shared then.`;
-    case 'pending': return n.error ? `Waiting to be pushed — the last push failed (${firstLine(n.error)}).` : 'Waiting to be pushed.';
-    case 'deleting': return `Being removed from the team${n.error ? ` — the last push failed (${firstLine(n.error)})` : ''}.${n.local ? ' Your local copy stays here.' : ''}`;
+    case 'pending': return n.error ? `Waiting to be pushed; the last push failed (${firstLine(n.error)}).` : 'Waiting to be pushed.';
+    case 'deleting': return `Being removed from the team${n.error ? `; the last push failed (${firstLine(n.error)})` : ''}.${n.local ? ' Your local copy stays here.' : ''}`;
     case 'shared':
       if (n.behind && !n.team) return 'No longer on the team: the next sync removes this copy if a teammate deleted the note, or keeps it as a local note.';
       return n.behind ? 'The team has a newer version: it replaces this copy at the next sync.' : `On the team${by ? ` (${by})` : ''}; your copy follows the team's changes.`;
-    case 'team': return `A teammate's note${by ? ` (${by})` : ''}${n.mounted ? '' : ' — not loaded into runs: over the team note cap or this machine\'s size cap, or a note here spells the name in another case'}.`;
+    case 'team': return `A teammate's note${by ? ` (${by})` : ''}${n.mounted ? '' : ', not loaded into runs: over the team note cap or this machine\'s size cap, or a note here spells the name in another case'}.`;
     default: return '';
   }
 }
@@ -497,7 +512,7 @@ export function renderTeamNotes(status, { doc = globalThis.document, busy = fals
   const wrap = h(doc, 'div', 'mem-team-list');
   wrap.appendChild(h(doc, 'div', 'mem-list-title', 'Notes'));
   const notes = Array.isArray(status?.notes) ? status.notes : [];
-  if (!notes.length) { wrap.appendChild(h(doc, 'div', 'hist-empty', 'No notes yet — on this machine or on the team.')); return wrap; }
+  if (!notes.length) { wrap.appendChild(h(doc, 'div', 'hist-empty', 'No notes yet; on this machine or on the team.')); return wrap; }
   for (const n of notes) {
     const row = h(doc, 'div', 'mem-team-row');
     row.dataset.name = n.name; row.dataset.state = n.state;
@@ -510,7 +525,7 @@ export function renderTeamNotes(status, { doc = globalThis.document, busy = fals
     if (detail) main.appendChild(h(doc, 'div', 'mem-team-detail', detail));
     if (n.state === 'blocked' && Array.isArray(n.findings) && n.findings.length) {
       const ul = h(doc, 'ul', 'mem-team-findings');
-      for (const f of n.findings) ul.appendChild(h(doc, 'li', '', `${f.label || f.rule}${f.line ? ` — line ${f.line}` : f.field && f.field !== 'body' ? ` — in the ${f.field}` : ''}`));
+      for (const f of n.findings) ul.appendChild(h(doc, 'li', '', `${f.label || f.rule}${f.line ? `, line ${f.line}` : f.field && f.field !== 'body' ? `, in the ${f.field}` : ''}`));
       main.appendChild(ul);
     }
     row.appendChild(main);
@@ -537,11 +552,11 @@ export function renderClashCompare(note, { doc = globalThis.document } = {}) {
   };
   const t = note?.team || {};
   const by = [t.author ? `by ${t.author}` : '', t.updated ? formatWhen(t.updated) : ''].filter(Boolean).join(', ');
-  box.append(col('mem-cmp-mine', `Mine — ${note.name}.md`, note.text, t.text), col('mem-cmp-team', `Team — ${t.name || note.name}.md${by ? ` (${by})` : ''}`, t.text, note.text));
+  box.append(col('mem-cmp-mine', `Mine: ${note.name}.md`, note.text, t.text), col('mem-cmp-team', `Team: ${t.name || note.name}.md${by ? ` (${by})` : ''}`, t.text, note.text));
   return box;
 }
 
-const CLASH_CHOICES = [['share', 'Keep mine'], ['take-team', 'Take team'], ['skip', 'Skip — hold it']];
+const CLASH_CHOICES = [['share', 'Keep mine'], ['take-team', 'Take team'], ['skip', 'Skip: hold it']];
 /**
  * The seeding dialog's body: a checklist of the notes that pass the secret check (none ticked — nothing is uploaded
  * unless picked), every same-name clash side by side with Keep mine / Take team / Skip (Skip by default: never
@@ -552,7 +567,7 @@ export function renderSeedReview(preview, { doc = globalThis.document } = {}) {
   const wrap = h(doc, 'div', 'mem-seed');
   const notes = Array.isArray(preview?.notes) ? preview.notes : [];
   wrap.appendChild(h(doc, 'small', `hint mem-seed-fetch${preview?.fetchError ? ' warn' : ''}`, preview?.fetchError
-    ? `Could not reach the team branch (${firstLine(preview.fetchError)}) — compared with the copy fetched ${formatWhen(preview.fetchedAt) || 'earlier'}.`
+    ? `Could not reach the team branch (${firstLine(preview.fetchError)}); compared with the copy fetched ${formatWhen(preview.fetchedAt) || 'earlier'}.`
     : `Compared with the team branch as fetched ${formatWhen(preview?.fetchedAt) || 'just now'}.`));
   // A note recorded BLOCKED (an edit the check blocked, the host's refusal) stays here whatever the team holds: listed
   // with its reason, never a decision — the commit refuses one. A note the check would block only now is a clash still
@@ -585,7 +600,7 @@ export function renderSeedReview(preview, { doc = globalThis.document } = {}) {
     clashes.forEach((n, i) => {
       const box = h(doc, 'div', 'mem-seed-clash');
       box.dataset.name = n.name; box.dataset.hash = n.hash; box.dataset.teamHash = n.team.hash;
-      box.append(h(doc, 'div', 'mem-seed-clash-title mono', `${n.name}.md${n.state === 'held' ? ' — held' : ''}`), renderClashCompare(n, { doc }));
+      box.append(h(doc, 'div', 'mem-seed-clash-title mono', `${n.name}.md${n.state === 'held' ? ' (held)' : ''}`), renderClashCompare(n, { doc }));
       const choices = h(doc, 'div', 'mem-seed-choices');
       for (const [value, label] of CLASH_CHOICES) {
         const l = h(doc, 'label', 'mem-seed-choice');
@@ -603,7 +618,7 @@ export function renderSeedReview(preview, { doc = globalThis.document } = {}) {
   }
   if (blocked.length) {
     const sec = h(doc, 'section', 'mem-seed-sec mem-seed-blocked');
-    sec.appendChild(h(doc, 'b', '', `Blocked by the secret check — they stay on this machine (${blocked.length})`));
+    sec.appendChild(h(doc, 'b', '', `Blocked by the secret check: they stay on this machine (${blocked.length})`));
     for (const n of blocked) {
       const row = h(doc, 'div', 'mem-seed-pick');
       row.append(h(doc, 'span', 'mono', `${n.name}.md`), h(doc, 'span', 'mem-seed-desc', n.blocked?.reason || 'the secret check flagged it'));
@@ -611,7 +626,7 @@ export function renderSeedReview(preview, { doc = globalThis.document } = {}) {
     }
     wrap.appendChild(sec);
   }
-  if (same.length) wrap.appendChild(h(doc, 'small', 'hint mem-seed-same', `Already on the team as they are: ${same.map((n) => `${n.name}.md`).join(', ')} — tracked at the next sync.`));
+  if (same.length) wrap.appendChild(h(doc, 'small', 'hint mem-seed-same', `Already on the team as they are: ${same.map((n) => `${n.name}.md`).join(', ')}; tracked at the next sync.`));
   wrap.appendChild(h(doc, 'small', 'hint', 'Worca snapshots this project\'s memory first. Undo seeding puts your notes back and pushes nothing; what it shared stays on the team.'));
   return wrap;
 }

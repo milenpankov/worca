@@ -11,12 +11,14 @@ import { readGuardrailSet as realReadGuardrailSet } from '../guardrail-store.mjs
 import { validateMemoryScope } from '../memory-sync.mjs';
 import { checkRunPrBody } from '../pr-auto.mjs';
 import { isWorkspaceScanWorkflow, GRAPH_SHAPE_WORKFLOW, GRAPH_SHAPE_UX_WORKFLOW, GRAPH_SHAPE_REQ_WORKFLOW, GRAPH_SHAPE_UX_REQ_WORKFLOW, AUTO_WORKFLOW_ID, SHAPE_UX_WORKFLOW_ID } from '../graph/builtin-workflows.mjs';
-import { sanitizeBranchName } from '../worktree.mjs';
+import { sanitizeBranchName, isValidSourceRef } from '../worktree.mjs';
 import { deriveBranchName } from '../naming.mjs';
 import { flagEnabled } from '../flags.mjs';
 import { sanitizeTitle } from '../title.mjs';
 import { ASK_LIMITS } from './limits.mjs';
 import { resolveScheduleSpec } from './schedule-spec.mjs';
+import { branchNeeds, fixedSources, fixedSourceRefusal, targetsForBody } from '../chat-source-branch-gate.mjs';
+import { proposalSourceRequired, proposalSourceRequiredMembers, proposalFixedMissing, proposalFixedMissingMembers } from '../../shared/chat-source-branch.mjs';
 import { validateRunSource, checkTask } from './source-spec.mjs';
 import { listTaskSources as realListTaskSources } from '../sources.mjs';
 import { afterRefOf as realAfterRefOf } from '../scheduler.mjs';
@@ -30,6 +32,9 @@ import { runsOn } from '../../shared/connections.mjs';
 import { normaliseTags } from '../../shared/run-tags.mjs';
 import { listModels as realListModels, modelCostConfig, modelHasBaseUrlRouting } from '../config.mjs';
 import { resolveRunEngine } from '../settings-cascade.mjs';
+import { execEnvNames, isExecEnvName, getExecBackend } from '../exec-env/index.mjs';
+import { remoteRefusesDefault } from '../../shared/exec-env.mjs';
+import { defaultExecEnvReady } from './security-deps.mjs';
 import { cachedPolicyFor } from '../policy/cache.mjs';
 import { fieldsForRun, deviationsFor } from '../policy/effective.mjs';
 import { autoModelsFor } from '../auto/runnable.mjs';
@@ -63,7 +68,7 @@ export function permissiveCardNote({ askLink, cardStart, picked, resolved }) {
   if (resolved !== 'permissive' || (!askLink && !cardStart)) return null;
   if (askLink && !cardStart && picked) return null;
   const from = picked ? 'the run it changes is on Permissive' : 'the install default is Permissive';
-  return `Guardrails: Normal, not Permissive — ${from}, and a run started from a Chat card uses Permissive only when it is picked on the card`;
+  return `Guardrails: Normal, not Permissive: ${from}, and a run started from a Chat card uses Permissive only when it is picked on the card`;
 }
 
 /** A start's guardrail set: the trimmed pick, else the install default (fallback()); a Chat-card start whose result is a
@@ -82,6 +87,9 @@ export function cardEngineRefusal(guardrailsNote, runEngine) {
   return { code: GUARDRAILS_CARD_ENGINE_CODE,
     error: `this run would start on the Normal guardrail set, which ${runEngine.engine} cannot enforce — start it from New run and pick a guardrail set` };
 }
+
+/** A backend's picker label ("E2B sandbox"); the bare name for one no longer registered. */
+function execEnvLabelOf(name) { try { return getExecBackend(name).label; } catch { return name; } }
 
 export const PROPOSAL_ERRORS = Object.freeze({
   bothTargets: 'provide workspaceId OR projectKey, not both',
@@ -102,6 +110,11 @@ export const PROPOSAL_ERRORS = Object.freeze({
   guardrailsType: 'guardrailsId must be a string',
   unknownEngine: (e) => `unknown engine "${e}" — one of ${ENGINE_NAMES.join(', ')}, or omit it for the user's default`,
   unknownGuardrails: (id) => `unknown guardrailsId "${id}"`,
+  unknownExecEnv: (v) => `unknown execEnv "${v}" — one of ${execEnvNames().join(', ')}, or omit it for the default`,
+  // The run start refuses the same (run-harness execEnvStartRefusal): say so before the user presses Start.
+  execEnvRefused: (name, why) => `execEnv "${name}": ${execEnvLabelOf(name)} cannot take ${why} — omit execEnv or give "local"`,
+  // The backend's own refusal, as the run start would give it (security-deps.mjs execEnvPreflightErrors).
+  execEnvNotReady: (name, why) => `execEnv "${name}": ${execEnvLabelOf(name)} cannot start this run now: ${why.join(' ')} Offer execEnv "local", another engine or model, or ask the user to fix it first`,
   permissive: 'guardrailsId "permissive" is not allowed for proposed runs — use "normal" or a stricter set',
   briefRequired: 'brief is required',
   briefAndSource: 'give brief OR source, not both — with a task source the run reads the task itself; put what you learned in the note',
@@ -112,6 +125,11 @@ export const PROPOSAL_ERRORS = Object.freeze({
   byKeyFolder: (k) => `sourceBranchByKey: ${k} is a Folder project and has no branches`,
   byKeyProjectOnly: 'sourceBranchByKey is only valid for a workspace',
   missingSource: (v, remote) => `sourceBranch "${v}" exists neither locally nor on ${remote}`,
+  // Chat runs: source branch = Chat asks me: the assistant must ask the user first.
+  sourceRequired: proposalSourceRequired,
+  sourceRequiredMembers: proposalSourceRequiredMembers,
+  fixedMissing: proposalFixedMissing,
+  fixedMissingMembers: proposalFixedMissingMembers,
   shapeSlices: 'shape.slices must be "auto" or "off"',
   shapeScheduled: 'Shaper starts now and waits for the user to approve its plan: drop when / every / after',
   nodesAuto: 'nodes needs a saved workflow — Auto (wf_auto) picks its agents and their models when the run starts',
@@ -250,6 +268,14 @@ export function createProposalValidator({
   // Run presets (#712 slice 3): propose_run's presetId. Null by default, so a validator built on fake readers
   // never reads presets; the module singleton below binds the real one.
   readPreset = null,
+  // Chat runs: source branch (target, { sourceBranch, sourceBranchByKey }) → the `require` entries of the one gate
+  // (chat-source-branch-gate.mjs). Null by default, so a validator built on fakes never reads git or settings.
+  sourceBranchNeeds = null,
+  fixedSourceProblems = null,
+  // The sandbox preflight (security-deps.mjs defaultExecEnvReady): ({name, engine, isWorkspace, workMode}) → the run start's
+  // refusals (Docker not running, E2B not configured, the engine's key missing on the server, a legacy run root). Null by
+  // default, so a validator built on fakes never probes Docker; the module singleton below binds the real one.
+  execEnvReady = null,
 } = {}) {
   /** propose_run `nodes` → { nodes, errors, warnings }: the run API's check (run-overlay.mjs) on the catalog the run's
    *  engine runs, plus Ask's own: signed out, every agent node needs a model the install can run (auto/runnable.mjs,
@@ -353,7 +379,7 @@ export function createProposalValidator({
       if (!p) { errors.push(PROPOSAL_ERRORS.unknownProject(projectKeyIn)); return fail(); }
       if (!pathExists(p.path)) { errors.push(PROPOSAL_ERRORS.projectPathMissing(p.path)); return fail(); }
       target = { target: 'project', projectKey: p.key, projectName: p.name, projectDir: p.path,
-        workspaceId: null, workspaceName: null, members: null };
+        workspaceId: null, workspaceName: null, members: null, ...(p.vcs === 'none' ? { workMode: 'folder' } : {}) };
     } else {
       if (!WORKSPACE_KEY_RE.test(workspaceIdIn)) { errors.push(PROPOSAL_ERRORS.workspaceNotFound); return fail(); }
       const ws = await readWorkspace(workspaceIdIn);
@@ -456,6 +482,31 @@ export function createProposalValidator({
     if (inp.engine !== undefined && inp.engine !== null && inp.engine !== '') {
       const e = typeof inp.engine === 'string' ? inp.engine.trim().toLowerCase() : '';
       if (ENGINE_NAMES.includes(e)) engine = e; else errors.push(PROPOSAL_ERRORS.unknownEngine(String(inp.engine)));
+    }
+
+    // ── execution environment: only when named; omitted, /api/run resolves the run.execEnv default ──
+    // A remote one takes what the run start takes (resolveRunExecEnv's rule): one git project, on an engine a sandbox
+    // runs. The backend's own readiness (its key, its template) is the start's to check: the chat's MCP child never
+    // holds its credentials.
+    let execEnv = null;
+    if (inp.execEnv !== undefined && inp.execEnv !== null && inp.execEnv !== '') {
+      const x = typeof inp.execEnv === 'string' ? inp.execEnv.trim().toLowerCase() : '';
+      if (!isExecEnvName(x)) errors.push(PROPOSAL_ERRORS.unknownExecEnv(String(inp.execEnv)));
+      else if (x !== 'local') {
+        const workspace = target.target === 'workspace';
+        const runEngine = engine || resolveEngine(workspace ? { workspace: true } : { projectDir: target.projectDir });
+        const workMode = target.target === 'none' ? 'none' : target.workMode || 'git';
+        const why = remoteRefusesDefault({ engine: runEngine, workspace, workMode }) ?? getExecBackend(x).refusesDefault?.({ engine: runEngine, workspace, workMode }) ?? null;
+        if (why) errors.push(PROPOSAL_ERRORS.execEnvRefused(x, why));
+        else {
+          // The run start's own preflight, when the card is built: the chat hears why now and can offer Local or another model.
+          let notReady = [];
+          if (typeof execEnvReady === 'function') {
+            try { notReady = (await execEnvReady({ name: x, engine: runEngine, isWorkspace: workspace, workMode })) || []; } catch { notReady = []; }
+          }
+          if (notReady.length) errors.push(PROPOSAL_ERRORS.execEnvNotReady(x, notReady)); else execEnv = x;
+        }
+      } else execEnv = x;
     }
 
     // ── per-agent picks (`nodes`): a per-run overlay over the project's agent settings ──
@@ -561,6 +612,23 @@ export function createProposalValidator({
     if (spec.ok && spec.schedule && spec.schedule.kind === 'after' && spec.schedule.sourceFromPrevious && (sourceBranch || (sourceBranchByKey && Object.keys(sourceBranchByKey).length))) {
       errors.push('sourceFromPrevious and sourceBranch / sourceBranchByKey cannot both be given');
     }
+    // ── Chat runs: source branch = require: no branch for a git target is refused; a sourceFromPrevious chain never is ──
+    const fromPrevious = spec.ok && spec.schedule && spec.schedule.kind === 'after' && spec.schedule.sourceFromPrevious;
+    if (typeof sourceBranchNeeds === 'function' && !none && !fromPrevious) {
+      let needs = [];
+      try { needs = (await sourceBranchNeeds(target, { sourceBranch, sourceBranchByKey })) || []; } catch { needs = []; }
+      if (needs.length) {
+        errors.push(target.target === 'project' ? PROPOSAL_ERRORS.sourceRequired(target.projectName)
+          : PROPOSAL_ERRORS.sourceRequiredMembers(needs.map((n) => n.name)));
+      }
+    }
+
+    // ── Chat runs: source branch = fixed: a card with no branch is refused when the stored branch is gone (advisory: Start re-checks) ──
+    if (typeof fixedSourceProblems === 'function' && !none && !fromPrevious) {
+      let problems = [];
+      try { problems = (await fixedSourceProblems(target, { sourceBranch, sourceBranchByKey })) || []; } catch { problems = []; }
+      errors.push(...problems);
+    }
 
     // ── source branch vs the remote (#527): only for a card that is otherwise valid ──
     let sourceRef = null;
@@ -622,6 +690,8 @@ export function createProposalValidator({
         ...(engine ? { engine } : {}),
         // Only a proposal that asks for a PR when the run finishes.
         ...(cardPr ? { pr: cardPr } : {}),
+        // Likewise an execution environment: the card otherwise runs where the run.execEnv default says.
+        ...(execEnv ? { execEnv } : {}),
         // Only when the source is remote-only, behind its remote or unverifiable (offline).
         ...(sourceRef ? { sourceRef } : {}),
         // Only a proposal with per-agent picks: { nodeId: { model, effort, subagentModel?, reason?, facts? } } and the
@@ -648,4 +718,24 @@ export const validateProposal = createProposalValidator({
   estimate: (wfs) => estimateChoices(wfs),
   readPreset: async (id, opts) => readPresetRow(id, opts),
   hasHouseBrief: async ({ projectKey, projectDir }) => (await ensureHouseBrief({ projectKey, projectDir })).words > 0,
+  sourceBranchNeeds: async (target, branches) => (branches.sourceBranch ? [] : branchNeeds(
+    await targetsForBody(target.target === 'workspace' ? { workspaceId: target.workspaceId } : { projectDir: target.projectDir }), branches)
+    .filter((n) => n.mode === 'require')),
+  // Fixed branch: a stored branch that is gone (or none picked) refuses a branchless card; an unreachable remote does not.
+  fixedSourceProblems: async (target, branches) => {
+    if (branches.sourceBranch) return [];   // a named branch covers every target: nothing to look up
+    const entries = fixedSources(
+      await targetsForBody(target.target === 'workspace' ? { workspaceId: target.workspaceId } : { projectDir: target.projectDir }), branches);
+    const refusal = await fixedSourceRefusal(entries, {
+      resolveRef: async (e) => {
+        if (await isValidSourceRef(e.path, `refs/heads/${e.branch}`)) return { ok: true };
+        const r = await resolveGitSourceRef(e.path, e.branch, { remote: effectiveSyncSettings(e.key).remote });
+        return r && r.ok && !r.remoteOnly ? { ok: false } : r;   // a tag or commit id of that name is not a branch
+      } });
+    if (!refusal) return [];
+    const missing = entries.filter((e) => refusal.members.includes(e.key));
+    return [target.target === 'project' ? PROPOSAL_ERRORS.fixedMissing(target.projectName, missing[0]?.branch)
+      : PROPOSAL_ERRORS.fixedMissingMembers(missing)];
+  },
+  execEnvReady: defaultExecEnvReady(),
 }).validateProposal;

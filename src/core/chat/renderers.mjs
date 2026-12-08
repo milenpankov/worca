@@ -13,9 +13,10 @@ import { pauseConsequences, describePauseReason, giveUpOption } from '../failure
 import { projectForm } from '../../shared/forms/project.mjs';
 import { CHAT_PROJECTION_MAX } from '../ask-projection.mjs';
 import { awayAnswersSummary } from '../../shared/away-mode/labels.mjs';
-import { usageLimitSwitches, engineLabel, engineReportsCost, runCostLabel } from '../../shared/engine-switch.mjs';
+import { usageLimitSwitches, engineLabel, engineReportsCost, runCostLabel, runCostKnown } from '../../shared/engine-switch.mjs';
 import { readyEnginesCached } from '../engines/ready-cache.mjs';
 import { runHeadlineMs } from '../../shared/run-elapsed.mjs';
+import { ANSWERED_BY_WORDS, GAP_REPLY_WORDS, gapKindOf, gapKindChip, gapAnswerWords, stopInCriteria } from '../../shared/shape/verifier.mjs';
 
 const md = (value) => ({ kind: 'markdown', value });
 
@@ -32,9 +33,10 @@ export function fmtUsd(usd) {
   return `$${Number(usd).toFixed(2)}`;
 }
 
-/** A run's cost: fmtUsd (null when unset), or "cost unknown" on an engine that reports no cost — never $0.00. */
-export function fmtRunCost(engine, usd) {
-  return engineReportsCost(engine) ? fmtUsd(usd) : runCostLabel(engine, usd, fmtUsd);
+/** A run's cost: fmtUsd (null when unset), or "cost unknown" on an engine that reports no cost — never $0.00; "cost
+ *  partly unknown" on a run whose steps (`engines`) used such a harness beside one that reports a cost. */
+export function fmtRunCost(engine, usd, engines = null) {
+  return runCostKnown(engine, engines) === 'all' ? fmtUsd(usd) : runCostLabel(engine, usd, fmtUsd, engines);
 }
 
 function mdMsg(text, severity) {
@@ -69,7 +71,7 @@ export function renderDone(meta, payload = {}) {
     const isError = severity === 'error';
     const reason = payload.reason ? (describePauseReason(payload.reason) || payload.reason) : null;
     const parts = head(isError ? '\u{1F534}' : '⏸', meta);
-    parts.push(`   **Status:** paused${reason ? ` — ${reason}` : ''}`);
+    parts.push(`   **Status:** paused${reason ? `: ${reason}` : ''}`);
     if (payload.detail && payload.reason) {
       // Already bounded (PAUSE_DETAIL_MAX, middle-clipped so the runner's trailing
       // cause survives) — a head clip here would throw exactly that tail away.
@@ -84,7 +86,12 @@ export function renderDone(meta, payload = {}) {
       parts.push(`   Or continue now on ${engineLabel(e)}: /resume ${runRef(meta.runId)} ${e} (may need Allow unguarded in the Worca UI)`);
     }
     // Any usage limit (the sign-in's or a provider's): a model on another connection has its own allowance.
-    if (payload.reason === 'usage_limit') parts.push('   Or resume with another model in the Worca UI (Resume › Resume with another model…)');
+    if (payload.reason === 'usage_limit') parts.push('   Or switch model and continue in the Worca UI (Resume › Switch model and continue…)');
+    // #1450: a premium model nobody chose — a person confirms it or switches; a plain /resume asks again.
+    if (payload.reason === 'model_confirm') {
+      const m = payload.modelConfirm?.model;
+      parts.push(`   Continue on ${m || 'that model'} or switch model in the Worca UI (Resume › Continue on … / Switch model and continue…)`);
+    }
     return mdMsg(parts.join('\n'), isError ? 'error' : 'warning');
   }
   if (status === 'stopped') {
@@ -98,7 +105,7 @@ export function renderDone(meta, payload = {}) {
   parts.push('   **Status:** completed');
   const dur = fmtMs(runHeadlineMs(meta));
   if (dur) parts.push(`   **Duration:** ${dur}`);
-  const cost = fmtRunCost(meta.runEngine, meta.totalCostUsd);
+  const cost = fmtRunCost(meta.runEngine, meta.totalCostUsd, meta.runEngines);
   if (cost) parts.push(`   **Cost:** ${cost}`);
   pushPending(parts, meta);
   pushAway(parts, meta);
@@ -149,6 +156,29 @@ export function renderQuestion(meta, payload = {}) {
   const kind = payload.kind || 'questions';
   const parts = head('❓', meta);
 
+  // Shaper small runs slice 10 (D11): the Verifier's gap stop lists its gaps and says the one chat reply (/retry fixes
+  // every gap); shipping with a gap or changing a requirement needs text, so it is answered on the feature card, or the
+  // feature page when no chat follows the feature (slice 18: `meta.hasChat === false`). The Verifier's notes are never
+  // listed here.
+  if (payload.stop?.form === 'gaps') {
+    const stop = payload.stop;
+    // Slice 12: a stop built in the story-criteria words (flag AND a marked feature) keeps them in the message.
+    const criteria = stopInCriteria(stop);
+    const clip120 = (t) => { const x = String(t || '').trim(); return x.length > 120 ? `${x.slice(0, 120)}…` : x; };
+    const capped = (list, line) => {
+      for (const x of list.slice(0, 5)) parts.push(`   • ${line(x)}`);
+      if (list.length > 5) parts.push(`   • …and ${list.length - 5} more`);
+    };
+    parts.push(`   **Status:** ${String(stop.head || 'Verifier · gaps found')}, waiting for an answer per gap`);
+    capped(Array.isArray(stop.gaps) ? stop.gaps : [], (g) => {
+      const k = gapKindOf(g?.kind);
+      return `${g?.id}: ${clip120(g?.why)}${k === 'plain' ? '' : ` (${gapKindChip(k, criteria)})`}`;
+    });
+    capped(Array.isArray(stop.decided) ? stop.decided : [], (a) => `${a?.id} → fix · ${ANSWERED_BY_WORDS.away}`);
+    parts.push(`   Reply: \`/retry ${ref}\`: ${GAP_REPLY_WORDS.retry} · ${gapAnswerWords(meta.hasChat, { criteria })}`);
+    return mdMsg(parts.join('\n'), 'warning');
+  }
+
   if (kind === 'gate' || kind === 'recovery') {
     parts.push(`   **Status:** waiting for ${kind === 'gate' ? 'approval' : 'a recovery decision'}${payload.agent ? ` (${payload.agent})` : ''}`);
     const issues = Array.isArray(payload.issues) ? payload.issues : [];
@@ -166,7 +196,7 @@ export function renderQuestion(meta, payload = {}) {
     // is tap-to-copy on Telegram, so the whole command — ref included — is one tap.
     const giveUp = giveUpOption(payload.recovery?.options).id === 'abort' ? 'abort the run' : 'pause the run';
     parts.push(kind === 'gate'
-      ? `   Reply: \`/approve ${ref}\` — no more cycles, continue · \`/retry ${ref}\` — run another cycle`
+      ? `   Reply: \`/approve ${ref}\`: no more cycles, continue · \`/retry ${ref}\`: run another cycle`
       : `   Reply: \`/approve ${ref}\` to retry · \`/abort ${ref}\` to ${giveUp}`);
     return mdMsg(parts.join('\n'), 'warning');
   }
@@ -196,7 +226,7 @@ export function renderQuestion(meta, payload = {}) {
     } catch {
       // A junk envelope must still NOTIFY — the notifier's guard would otherwise
       // swallow the throw and the user would never learn a run is waiting.
-      projection = `${String(payload.title || payload.form || 'form')}${payload.agent ? ` — ${payload.agent}` : ''}`;
+      projection = `${String(payload.title || payload.form || 'form')}${payload.agent ? ` (${payload.agent})` : ''}`;
     }
     for (const line of projection.split('\n')) parts.push(line ? `   ${line}` : '');
     if (webOnly) parts.push('   Answer this form in the worca web UI.');
@@ -238,7 +268,7 @@ export function renderAway(text) {
 export function renderPrWatch({ kind = 'needs-person', title = 'Pull request', message = '' } = {}) {
   const icon = kind === 'published' ? '✅' : kind === 'started' ? '🔧' : '⚠️';
   const severity = kind === 'needs-person' ? 'warning' : 'info';
-  return mdMsg(`${icon} **PR watch — ${String(title).slice(0, 80)}:** ${String(message).slice(0, 300)}`, severity);
+  return mdMsg(`${icon} **PR watch (${String(title).slice(0, 80)}):** ${String(message).slice(0, 300)}`, severity);
 }
 
 export function renderTest() {

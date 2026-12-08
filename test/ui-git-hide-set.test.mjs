@@ -46,7 +46,7 @@ test('hide set: static markup', async () => {
 });
 
 import { bootGitApp } from './helpers/git-app-boot.mjs';
-import * as homeActions from '../ui/public/chat/home-actions.mjs';   // namespace: a missing ACTION_NEEDS_GIT is a row failure, not a link error
+import * as homeFeatures from '../ui/public/chat/home-features.mjs';   // namespace: a missing FEATURE_CARDS is a row failure, not a link error
 import { buildPullRequestCard } from '../ui/public/chat/action-cards.mjs';
 import { renderFeature } from '../ui/public/shape/feature-view.mjs';
 import { createSchedulesView } from '../ui/public/schedules-view.mjs';
@@ -111,12 +111,14 @@ test('hide set: JS-built surfaces and requests', async () => {
       on.ws._msg({ type: 'git', git: { available: false, version: null } }); await tick();
       assert.equal(active(on.doc), 'overview');
     } },
-    { name: 'chat tile Explain a diff carries the gate; Add project does not', run: () => {
+    { name: 'chat card Explain a diff carries the gate; no other card does', run: () => {
       const { document: d } = trackDom(new JSDOM('<!doctype html><html><body></body></html>')).window;
-      const qa = homeActions.createQuickActions({ doc: d, deps: { setIntent: () => {} } });
-      assert.deepEqual(homeActions.ACTION_NEEDS_GIT, ['diff']);
-      const tagged = [...qa.el.querySelectorAll('[data-needs-git]')].map((b) => b.textContent);
-      assert.deepEqual(tagged.sort(), ['Explain a diff']);
+      const block = homeFeatures.createFeatureBlock({ doc: d, deps: { setIntent: () => {} } });
+      assert.deepEqual(Object.values(homeFeatures.FEATURE_CARDS).flat().filter((c) => c.needsGit).map((c) => c.id), ['diff']);
+      block.select('review');
+      const tagged = [...block.el.querySelectorAll('[data-needs-git]')].map((b) => b.querySelector('.chat-feat-card-l').textContent);
+      assert.deepEqual(tagged, ['Explain a diff']);
+      for (const t of homeFeatures.FEATURE_TABS.filter((x) => x !== 'review')) { block.select(t); assert.equal(block.el.querySelectorAll('[data-needs-git]').length, 0, t); }
     } },
     { name: 'chat PR card buttons, Shape Ship as box and merge-order line carry the gate', run: () => {
       const { window: w } = trackDom(new JSDOM('<!doctype html><html><body></body></html>'));
@@ -151,7 +153,7 @@ test('hide set: JS-built surfaces and requests', async () => {
     } },
     { name: 'app.js / ask-panel wiring the boot cannot reach cheaply (source rows)', run: () => {
       for (const re of [/function prHostAvailable\(\) \{ return gitOn\(\) && /, /if \(t\.needsGit\) btn\.dataset\.needsGit = '';/,
-        /base: gitOn\(\) \? baseRowNote\(p\.baseCheck\) : ''/, /function syncApplies\(\) \{\n  if \(!gitOn\(\)\) return false;/,
+        /base: gitOn\(\) && [^\n]*\? baseRowNote\(p\.baseCheck\) : ''/, /function syncApplies\(\) \{\n  if \(!gitOn\(\)\) return false;/,
         /async function refreshSyncStatusQuiet\(\) \{\n  if \(!gitOn\(\)\) return;/,
         /levelAtLeast\(cells\.get\(k\)\.tab\.level \|\| 'simple'\) && \(gitOn\(\) \|\| !cells\.get\(k\)\.tab\.needsGit\)/,
         /if \(!box \|\| !list\) return;\n  if \(!gitOn\(\)\) \{ box\.hidden = true; return; \}/,
@@ -159,7 +161,11 @@ test('hide set: JS-built surfaces and requests', async () => {
         /import \{[^}]*\bGIT_MISSING_TEXT\b[^}]*\} from '\.\/git-gate\.mjs';/,
         /if \(!gitOn\(\)\) for \(const k of \['sourceBranch', 'sourceBranchByKey', 'featureBranch', 'featureBranchSuggested', 'featureBranchFallback', 'sameAsSource', 'sourceFromPrevious', 'syncBeforeStart', 'syncOnDiverged'\]\) delete body\[k\];/,
         /gitOn: \(\) => gitOn\(\),/,
-        /row\.className = 'hd-ov-wt';\n\s+row\.dataset\.needsGit = '';/]) assert.match(appSrc, re);
+        /const parts = git \? hdWorktreeRow\(/]) assert.match(appSrc, re);
+      // Run page restyle run 08 (C9): the worktree is the saved page's Details strip cell, git-gated in the template.
+      const wtRow = trackDom(new JSDOM(html)).window.document.getElementById('hist-detail-tpl').content.querySelector('.rov-strip > [data-fact="worktree"]');
+      assert.ok(wtRow && wtRow.hasAttribute('data-needs-git'), 'the Worktree cell hides with git off');
+      assert.equal(wtRow.dataset.minLevel, 'expert');
       // One level: the card's tab-opening rows and the Overview "Files changed" box (each git-gated) are gone.
       assert.doesNotMatch(appSrc, /rdSheetRow\(\{ label: cell\.tab\.label/);
       assert.doesNotMatch(appSrc, /'Open the diff'/);
@@ -170,7 +176,7 @@ test('hide set: JS-built surfaces and requests', async () => {
       // The worktrees section's git gate: the panel computes it (showWorktrees), the one Context renderer obeys it (issue 1064 D4).
       assert.match(askSrc, /showWorktrees: gitOn\(doc\)/);
       assert.match(ctxViewSrc, /if \(!list\.length \|\| !d\.showWorktrees\) return null;/);
-      for (const re of [/const off = noBranches\(projSel\.value\);\n\s+for \(const f of \[srcField, featureField, sameField\]\) f\.hidden = off;\n\s+if \(!off\) loadBranchesInto\(srcSel, projSel\.value, want\)\.then\(updateTargetSub\); else updateTargetSub\(\);/, /=== 'folder' \|\| !gitOn\(doc\);/]) assert.match(askSrc, re);
+      for (const re of [/const off = noBranches\(projSel\.value\);\n\s+for \(const f of \[srcField, featureField, sameField\]\) f\.hidden = off;\n(?:.*\n){0,2}\s+if \(off\) \{ local\.branchGate = \{ status: 'off' \}; syncBranchGate\(\); return; \}\n(?:.*\n){0,3}\s+loadBranchesInto\(srcSel, projSel\.value, want,/, /=== 'folder' \|\| !gitOn\(doc\);/]) assert.match(askSrc, re);
       for (const key of ['diff', 'actions']) {
         const n = (appSrc.match(new RegExp(`key: '${key}'[^\\n]*needsGit: true`, 'g')) || []).length;
         assert.ok(n >= (key === 'diff' ? 2 : 4), `${key} tabs tagged: ${n}`);

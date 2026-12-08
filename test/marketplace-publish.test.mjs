@@ -7,8 +7,9 @@ import { useTempHome } from './helpers/temp-home.mjs';
 import { checkRows } from './helpers/rows.mjs';
 import {
   publishTargetOf, publishRefusal, listPublishTargets, derivePluginName, pluginBranchName, pluginSubdir,
-  placePlugin, placementSubdir, parseLsTree, assertNoSymlinkOnPath, addToIndex, buildPrTitle, buildPrBody, describeVersion, findCredentialLeaks,
+  placePlugin, placementSubdir, parseLsTree, assertNoSymlinkOnPath, addToIndex, buildPrTitle, buildPrBody, describeVersion, findCredentialLeaks, _testing as mktPublish,
 } from '../src/core/marketplace-publish.mjs';
+import { withEnv } from './helpers/with-env.mjs';
 
 useTempHome(after);
 
@@ -183,6 +184,17 @@ test('findCredentialLeaks: token shapes, URL userinfo and live credential values
   assert.deepEqual(findCredentialLeaks([{ rel: 'a', text: 'nothing here' }], []), []);
 });
 
+test('publish leak scan: a Bitbucket Server token in the env is a live credential the scan catches', async () => {
+  await withEnv({ WORCA_BB_SERVER_TOKEN: 'SrvTokenValue_0123456789', WORCA_BB_SERVER_READ_TOKEN: 'SrvRead_0123456789', WORCA_BB_SERVER_WRITE_TOKEN: undefined }, async () => {
+    const live = mktPublish.liveCredentialValues();
+    assert.ok(live.includes('SrvTokenValue_0123456789'), 'the single Server token is scanned');
+    assert.ok(live.includes('SrvRead_0123456789'), 'the split read token is scanned');
+    const hits = findCredentialLeaks([{ rel: 'plugins/x/skills/k/notes.txt', text: 'token=SrvTokenValue_0123456789' }], live);
+    assert.deepEqual(hits, [{ rel: 'plugins/x/skills/k/notes.txt', kind: 'a credential this Worca uses' }]);
+    assert.doesNotMatch(JSON.stringify(hits), /SrvTokenValue/);
+  });
+});
+
 test('buildPrTitle / buildPrBody: version, grouped files, left-out built-ins, validation; repo-relative only', () => {
   assert.equal(buildPrTitle({ name: 'x', update: false, oldVersion: null, newVersion: '0.1.0' }), 'Add plugin x v0.1.0');
   assert.equal(buildPrTitle({ name: 'x', update: true, oldVersion: '0.1.0', newVersion: '0.1.1' }), 'Update plugin x 0.1.0 → 0.1.1');
@@ -203,7 +215,6 @@ test('buildPrTitle / buildPrBody: version, grouped files, left-out built-ins, va
     updated: ['plugins/x/workflows/shared-flow.json', 'plugins/x/worca-cc-plugin.json'],
     builtins: ['planner'], skippedSkills: ['bundled-skill'], indexAdded: false,
     validation: { lint: 'passed', cases: 'no cases shipped', discovery: 'finds x v0.1.1 at plugins/x/' },
-    startedBy: 'alice',
   });
   assert.match(body, /\*\*Version:\*\* 0\.1\.0 → 0\.1\.1/);
   assert.match(body, /## Created\n\n- \*\*Agents:\*\* `agents\/a\.md`, `agents\/a\.meta\.json`/);
@@ -211,6 +222,7 @@ test('buildPrTitle / buildPrBody: version, grouped files, left-out built-ins, va
   assert.match(body, /Built-in agents\/scripts:\*\* planner/);
   assert.match(body, /Built-in skills:\*\* bundled-skill/);
   assert.match(body, /Marketplace discovery: finds x v0\.1\.1/);
-  assert.match(body, /Started by alice via worca$/);
+  assert.doesNotMatch(body, /via worca/);
+  assert.match(body, /Marketplace discovery: finds x v0\.1\.1 at plugins\/x\/$/);
   assert.doesNotMatch(body, /\/tmp|\/var\/|[A-Z]:\\/);
 });

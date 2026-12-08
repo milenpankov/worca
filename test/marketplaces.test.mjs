@@ -4,8 +4,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync, existsSync, readFileSync, readdirSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { withNoGit } from './helpers/git-off.mjs';
 import { useTempHome } from './helpers/temp-home.mjs';
@@ -20,10 +19,11 @@ import { repoCacheDir, repoSlug } from '../src/core/plugin-repo.mjs';
 import { writePluginsLock, pluginsRoot } from '../src/core/plugins-lock.mjs';
 import { checkRows } from './helpers/rows.mjs';
 import { GithubError } from '../src/core/git-free/github.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 const execFileP = promisify(execFile);
-const scratch = mkdtempSync(join(tmpdir(), 'worca-cc-mkt-'));
+const scratch = tmpDir('worca-cc-mkt-');
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
 async function git(cwd, ...args) {
@@ -291,7 +291,7 @@ const GH = { url: 'https://github.com/o/worca', ref: 'dev' };
 
 test('builtinMarketplaceSource: the package repository on GitHub, branch dev; WORCA_BUILTIN_MARKETPLACE replaces it at HEAD', () => {
   assert.equal(BUILTIN_MARKETPLACE_REF, 'dev');
-  assert.deepEqual(builtinMarketplaceSource({}), { url: 'https://github.com/SinishaDjukic/worca-cc', ref: 'dev' });
+  assert.deepEqual(builtinMarketplaceSource({}), { url: 'https://github.com/worca-org/worca', ref: 'dev' });
   assert.deepEqual(builtinMarketplaceSource({ WORCA_BUILTIN_MARKETPLACE: '  ' }), builtinMarketplaceSource({}), 'blank = unset');
   assert.deepEqual(builtinMarketplaceSource({ WORCA_BUILTIN_MARKETPLACE: scratch }), { url: scratch, ref: null });
   assert.deepEqual(builtinMarketplaceSource({ WORCA_BUILTIN_MARKETPLACE: 'https://github.com/o/r.git' }),
@@ -343,6 +343,29 @@ test('seedBuiltinMarketplace: a local-checkout builtin (older worca) is replaced
   assert.equal(now[r.id].builtin, true);
   assert.equal(now[r.id].ref, 'dev');
   assert.ok(!existsSync(repoCacheDir(root)), 'no installed plugin shares it');
+});
+
+test('seedBuiltinMarketplace: the builtin repo moved on GitHub; plugins installed from it follow, others and checkout swaps do not', () => {
+  const OLD = { url: 'https://github.com/someone/worca-cc', ref: 'dev' };
+  writeMarketplaces({ seededBuiltin: false, marketplaces: {} });
+  const before = seedBuiltinMarketplace({ source: OLD });
+  writePluginsLock({
+    a: { marketplace: before.id, repo: OLD.url, version: '1.0.0' },
+    b: { marketplace: 'github.com-acme-plugins-1a2b3c4d', repo: 'https://github.com/acme/plugins', version: '2.0.0' },
+    c: { linked: true, version: 'dev' },
+  });
+  const moved = seedBuiltinMarketplace({ source: GH });
+  assert.equal(moved.replaced, before.id);
+  const lock = JSON.parse(readFileSync(join(pluginsRoot(), 'plugins.lock.json'), 'utf8'));
+  assert.equal(lock.a.marketplace, moved.id, 'follows the moved builtin');
+  assert.equal(lock.a.repo, OLD.url, 'install URL kept: GitHub redirects it');
+  assert.equal(lock.b.marketplace, 'github.com-acme-plugins-1a2b3c4d', 'another marketplace untouched');
+  assert.deepEqual(lock.c, { linked: true, version: 'dev' });
+  const local = seedBuiltinMarketplace({ source: { url: scratch, ref: null } });
+  assert.equal(local.replaced, moved.id);
+  assert.equal(JSON.parse(readFileSync(join(pluginsRoot(), 'plugins.lock.json'), 'utf8')).a.marketplace, moved.id,
+    'a local checkout swapped in is not a move');
+  writePluginsLock({});
 });
 
 test('seedBuiltinMarketplace: WORCA_BUILTIN_MARKETPLACE swaps the builtin to a checkout at HEAD, and back', () => {
@@ -535,7 +558,7 @@ test('a hand-edited snapshot whose plugins is not a list reads as no plugins (G1
 });
 
 test('each snapshot plugin carries its own manifest notes; warnings stay as today; an older snapshot reads notes: [] (G14)', async () => {
-  const NOTE = 'plugins/ds/worca-cc-plugin.json: models[0] ("ds-stable"): env key "CLAUDE_CODE_SUBAGENT_MODEL" is reserved — ignored';
+  const NOTE = 'plugins/ds/worca-cc-plugin.json: models[0] ("ds-stable"): env key "CLAUDE_CODE_SUBAGENT_MODEL" is reserved; ignored';
   const root = join(scratch, 'noted');
   writeTree(root, {
     'worca-cc-marketplace.json': JSON.stringify({ name: 'noted market', plugins: ['plugins/clean', 'plugins/ds'] }),

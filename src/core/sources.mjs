@@ -206,7 +206,7 @@ function buildResultSummary(row, bundle, event) {
     : event === 'completed' ? 'completed'
       : event === 'pr-opened' ? 'PR opened'
         : row.status;
-  const lines = [`### Worca CC run \`${row.id}\` — ${header}`];
+  const lines = [`### Worca CC run \`${row.id}\`: ${header}`];
   if (row.title) lines.push('', `**${row.title}**`);
   if (event === 'started') {
     lines.push('', 'Worca CC started working on this ticket.');
@@ -219,7 +219,7 @@ function buildResultSummary(row, bundle, event) {
     return lines.join('\n');
   }
   if (event === 'completed') {
-    lines.push('', bundle?.prUrl ? `**Completed — PR opened:** ${bundle.prUrl}` : '**Completed — no PR opened yet.**');
+    lines.push('', bundle?.prUrl ? `**Completed, PR opened:** ${bundle.prUrl}` : '**Completed, no PR opened yet.**');
   }
   const s = bundle?.results?.summary; // { filesNew, filesChanged, filesDeleted, linesAdded, linesRemoved, blockingIssues, nitpicks }
   if (s) {
@@ -411,7 +411,7 @@ async function terminalBundle(row) {
   let prUrl = null;
   if (branch) {
     try {
-      const meta = readStoreMeta(row.project_key);
+      const meta = row.is_test ? null : readStoreMeta(row.project_key);   // 3a: a try never had a pull request
       if (meta?.path && (await anyPrHost())) {
         // The persisted pr_url (SELECT * above) resolves a cross-repo PR by URL; the
         // branch search stays the fallback for rows that never recorded one.
