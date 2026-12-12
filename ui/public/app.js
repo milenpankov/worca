@@ -1915,9 +1915,10 @@ function handleServerMessage(msg) {
       dropParkedRuns((e) => gone.has(e.runId));
     }
     // The Archived feed, once loaded, goes stale on the same change: reloadRunsHistory refetches it while the Runs
-    // page is open; elsewhere it is dropped so the next Archived paint fetches afresh.
+    // page is open; elsewhere it is dropped so the next Archived paint fetches afresh. Neither list is reloaded
+    // there, so neither may decide a remembered run is gone until it is (#1566).
     if (inRunsView()) reloadRunsHistory();
-    else if (state.historyArchived !== null) state.historyArchived = null;
+    else { historyFresh = false; historyArchivedFresh = false; if (state.historyArchived !== null) state.historyArchived = null; }
     gatherRunGroups();
     if (currentView() === 'stats') loadStatsView();
     if (askPanel) chatWidgetsHost.onFrame(msg);   // chat widgets fixes C2: a settled run's card reads it again (after `settled`)
@@ -25025,12 +25026,14 @@ function carryHistoryPr(next) {
 let historyLoadToken = 0;                 // monotonically increasing; newest wins (per-tab)
 let historyInFlight = null;               // AbortController for the current skeleton fetch
 let historyBooted = false;                // first-connect guard: background-load history once
-// #1566: state.historyAll holds a fresh, successful /api/history answer (not the cache paint, not an error's leftovers).
-// Unlike historySeen (an error sets it too), only this may decide that a remembered run is gone.
+// #1566: state.historyAll holds the last /api/history answer, that answer was a run list, no newer load has started,
+// and no change has arrived that this tab did not reload (not the cache paint, not an error's leftovers). Unlike
+// historySeen (an error sets it too), only this may decide that a remembered run is gone.
 let historyFresh = false;
 
 async function loadHistoryView({ force = false } = {}) {
   const token = ++historyLoadToken;       // any earlier resolved fetch/push is now stale
+  historyFresh = false;                   // a load is on its way: the rows in hand decide nothing until it answers
   if (historyInFlight) { try { historyInFlight.abort(); } catch {} }
   const ac = new AbortController();
   historyInFlight = ac;
@@ -25040,7 +25043,6 @@ async function loadHistoryView({ force = false } = {}) {
     const cached = readHistoryCache();
     if (cached) {
       state.historyAll = carryHistoryPr(cached.pipelines);
-      historyFresh = false;              // cache-only rows never decide (#1566)
       state.ghAvailable = cached.ghAvailable;
       state.adoAvailable = !!cached.adoAvailable;
       paintHistory();                    // instant; rows read their last known PR until Phase 2
@@ -25056,7 +25058,6 @@ async function loadHistoryView({ force = false } = {}) {
     if (e.name === 'AbortError') return;                 // superseded; newer load owns the spinner
     if (token !== historyLoadToken) return;
     if (!state.historyAll.length) renderHistoryError(e.message);  // else keep the stale paint
-    historyFresh = false;                                // an error never decides a remembered run is gone (#1566)
     setHistoryLoading(false);
     historySeen = true;                                  // History answered (with an error): the list says so
     return;
@@ -25064,15 +25065,16 @@ async function loadHistoryView({ force = false } = {}) {
   if (token !== historyLoadToken) return;                // a newer load won the race -> drop
   if (!res.ok) {
     if (!state.historyAll.length) renderHistoryError((data && data.error) || `HTTP ${res.status}`);
-    historyFresh = false;                                // an error never decides a remembered run is gone (#1566)
     setHistoryLoading(false);
     historySeen = true;                                  // History answered (with an error): the list says so
     return;
   }
-  const pipelines = carryHistoryPr(Array.isArray(data.pipelines) ? data.pipelines : []);
+  // A 200 without a `pipelines` array (a proxy's page) paints as an empty History, as it always did, and decides nothing.
+  const listed = Array.isArray(data && data.pipelines);
+  const pipelines = carryHistoryPr(listed ? data.pipelines : []);
   state.historyAll = pipelines;
   state.historyError = '';
-  historyFresh = true;                                   // #1566: only this answer may decide a remembered run is gone
+  historyFresh = listed;                                 // #1566: only a run list may decide a remembered run is gone
   historySeen = true;       // History answered: an empty list now reads as no runs, never as loading
   state.ghAvailable = !!data.ghAvailable;
   state.adoAvailable = !!(data.prHosts && (data.prHosts.azure || data.prHosts.bitbucket || data.prHosts['bitbucket-server']));
@@ -25082,7 +25084,7 @@ async function loadHistoryView({ force = false } = {}) {
   pokeAskRuns(null, 'history');                          // Chat P3: a finished run card's Create pull request reads prHostAvailable()
   // Never cache empty or error: an empty answer clears the cache, so the last run's deleted rows never paint again.
   if (pipelines.length) writeHistoryCache(pipelines, data.ghAvailable, state.adoAvailable);
-  else clearHistoryCache();
+  else if (listed) clearHistoryCache();
   requestHistoryPr(token);                               // Phase 2: ask server to push gh enrichment
   // NOTE: the spinner intentionally stays ON here; onHistoryPr (or the watchdog) clears it.
 }
@@ -37575,7 +37577,10 @@ async function groupCall(url, method, body, ok, what) {
 // exactly one re-fetch, so the last change is never dropped.
 let historyArchivedLoading = false;
 let historyArchivedAgain = false;
+// #1566: state.historyArchived holds the feed's last answer, that answer was a run list, and no newer load has started.
+let historyArchivedFresh = false;
 async function loadHistoryArchived() {
+  historyArchivedFresh = false;
   if (historyArchivedLoading) { historyArchivedAgain = true; return; }
   historyArchivedLoading = true;
   setArchivedLoading(true);
@@ -37583,8 +37588,10 @@ async function loadHistoryArchived() {
     const res = await fetch('/api/history?archived=1');
     const data = await safeJson(res);
     if (!res.ok) throw new Error((data && data.error) || `HTTP ${res.status}`);
-    state.historyArchived = Array.isArray(data.pipelines) ? data.pipelines.filter(Boolean) : [];
+    const listed = Array.isArray(data && data.pipelines);
+    state.historyArchived = listed ? data.pipelines.filter(Boolean) : [];
     state.historyArchivedError = '';
+    historyArchivedFresh = listed;
   } catch (e) {
     state.historyArchived = state.historyArchived || [];
     state.historyArchivedError = e.message;

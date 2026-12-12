@@ -189,3 +189,13 @@ test('a failed History load keeps the cache', async () => {
   assert.equal(rows.length, 1, 'the cached row stays painted');
   assert.equal(title(rows[0]), 'Cached');
 });
+
+test('a 200 History answer that carries no run list keeps the cache (it decides nothing)', async () => {
+  const ctx = await boot({ fetchHandler: (url) => (url.endsWith('/api/history')
+    ? Promise.resolve({ ok: true, status: 200, json: async () => { throw new SyntaxError('<!doctype html>'); } })
+    : null) });
+  seedCache(ctx.window);
+  ctx.showRuns();
+  await ctx.tick();
+  assert.ok(ctx.window.localStorage.getItem(CACHE_KEY), 'an unreadable answer never clears the cache');
+});

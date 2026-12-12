@@ -1063,6 +1063,60 @@ test('a remembered archived run reopens under Show = Archived', async () => {
   assert.equal(lastRun(window).pipelineId, 'cccc0009', 'the memory is kept');
 });
 
+// PR 1918 review: a run is gone only when both lists, each fresh, do not hold it; only the page the restore opened is
+// left, and only when its own run is gone.
+const paneOpen = (doc) => doc.getElementById('hist-shell').classList.contains('detail-open');
+const savedRun = (id) => ({ [LAST]: JSON.stringify({ runId: '', pipelineId: id, projectKey: KEY }) });
+const failing = (window, re, status = 500) => {
+  const inner = window.fetch;
+  const wrapped = (u, init) => (re.test(String(u))
+    ? Promise.resolve({ ok: false, status, json: async () => ({ error: 'boom' }) }) : inner(u, init));
+  window.fetch = wrapped; globalThis.fetch = wrapped;
+};
+
+test('a run restored from the archive elsewhere is kept, whichever feed answers first', async () => {
+  const archived = [ARCH];
+  const box = { rows: [...HIST], hold: null };
+  const { window, recv } = await boot({ storage: { ...VIEW({ show: 'archived' }), ...savedRun('cccc0009') }, archived,
+    history: () => (box.hold ? box.hold.then(() => box.rows) : box.rows) });
+  go(window, 'runs'); await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+  // Restored in another tab: the Archived feed drops the run at once, History lists it late.
+  archived.length = 0;
+  box.rows = [...HIST, { ...ARCH, archived: false, archivedAt: null }];
+  let release;
+  box.hold = new Promise((r) => { release = r; });
+  recv({ type: 'pipelines-changed' }); await settle(window, 8);
+  assert.equal(lastRun(window)?.pipelineId, 'cccc0009', 'History has not answered: nothing is decided');
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+  release(); await settle(window, 12);
+  assert.equal(lastRun(window)?.pipelineId, 'cccc0009');
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+});
+
+test('a 200 History answer that carries no run list decides nothing', async () => {
+  const box = { rows: HIST };
+  const { window, recv } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('aaaa0001'), history: () => box.rows });
+  await settle(window, 8);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
+  box.rows = undefined;                                  // a proxy's page: 200, no `pipelines` array
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(lastRun(window)?.pipelineId, 'aaaa0001');
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
+});
+
+test('a change that arrived outside the Runs page never decides from the list it made stale', async () => {
+  const box = { rows: [HIST[1]] };
+  const { window, recv } = await boot({ history: () => box.rows });
+  recv({ type: 'hello', runs: [] }); await settle(window, 8);   // the first connect loads History: only aaaa0002
+  box.rows = [...HIST];                                  // aaaa0001 finished elsewhere
+  recv({ type: 'pipelines-changed' }); await settle(window);   // not on Runs: History is not reloaded
+  window.localStorage.setItem(LAST, savedRun('aaaa0001')[LAST]);   // opened in another tab
+  go(window, 'runs'); await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
+  assert.equal(lastRun(window)?.pipelineId, 'aaaa0001');
+});
+
 test('a plain Run-after chain lists its failed member with "!" and its merged member as Merged (runChains member shape)', async () => {
   // runChains members carry state done|current|waiting|failed and prUrl, never status / pr (memberRun maps them).
   const chains = [{ id: 'p:aaaa0001', title: 'Chain', members: [
