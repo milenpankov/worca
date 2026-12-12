@@ -11,7 +11,7 @@ import { validateTicketUpdates, isProjectKey, TU_CATEGORIES, TU_LIMITS } from '.
 
 export { isProjectKey };
 
-/** listProjects pages up to 2,000 Jira Cloud projects (§3, A6-D14). */
+/** listProjects pages through a whole list (§3, A6-D14): up to 2,000 Jira Cloud projects, 1,000 GitHub repositories. */
 export const LIST_PROJECTS_TIMEOUT_MS = 60_000;
 export const CANNOT_UPDATE = 'This plugin cannot update tickets.';
 

@@ -6,6 +6,7 @@ import { readPluginsLock } from '../../../src/core/plugins-lock.mjs';
 import { clearBinding, listBindingsForScope, resolveProfile, setBinding } from '../../../src/core/source-bindings.mjs';
 import { listTaskSources } from '../../../src/core/sources.mjs';
 import { projectKey } from '../../../src/core/store.mjs';
+import { LIST_PROJECTS_TIMEOUT_MS } from '../../../src/core/ticket-updates-routes.mjs';
 import { filterProjects, projectFilter } from '../../../src/core/ticket-updates.mjs';
 import { readWorkspace } from '../../../src/core/workspaces.mjs';
 import path from 'node:path';
@@ -138,7 +139,9 @@ app.post('/api/sources/call', async (req, res) => {
     return badRequest(res, `task source "${sourceId}" does not use profiles, so omit profile`);
   }
   try {
-    let result = await callSource({ plugin, sourceId, op, args, profile });
+    // a source may page through its whole project list (Jira's projects, GitHub's repositories): the longer timeout
+    let result = await callSource({ plugin, sourceId, op, args, profile,
+      ...(op === 'listProjects' ? { timeoutMs: LIST_PROJECTS_TIMEOUT_MS } : {}) });
     // Ticket updates (D9): New run's project select lists only the projects this connection works on (flag off or none picked: all)
     if (op === 'listProjects') result = filterProjects(result, projectFilter(plugin, sourceId, profile || DEFAULT_PROFILE));
     res.json({ ok: true, result });
