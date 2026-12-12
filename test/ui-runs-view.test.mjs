@@ -1074,6 +1074,37 @@ const failing = (window, re, status = 500) => {
   window.fetch = wrapped; globalThis.fetch = wrapped;
 };
 
+test('a restored page stays when the memory is emptied elsewhere and History still lists its run', async () => {
+  const { window, doc, recv } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('aaaa0001') });
+  await settle(window, 8);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`, 'the restore opened it');
+  window.localStorage.removeItem(LAST);                  // another tab's Back: the memory is shared
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
+  assert.ok(paneOpen(doc));
+});
+
+test('a restored page whose details fail to load stays while History still lists its run', async () => {
+  const { window, doc, recv } = await boot({ storage: savedRun('aaaa0001') });
+  failing(window, /\/api\/history\/[^/?]+\/aaaa0001$/);
+  go(window, 'runs'); await settle(window, 8);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
+  assert.equal(lastRun(window), null, 'a run that does not load is not reopened next time (as before)');
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`, 'the page keeps its error; the run is still listed');
+  assert.equal(doc.querySelector('#hist-detail .hd-error').hidden, false);
+});
+
+test('a restored group page that is gone keeps its own message', async () => {
+  const storage = { [LAST]: JSON.stringify({ group: 'group/g-gone' }) };
+  const { window, doc, recv } = await boot({ url: 'http://localhost:4317/#runs', storage });
+  await settle(window, 12);
+  assert.equal(window.location.hash, '#group/g-gone');
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(window.location.hash, '#group/g-gone', 'History does not decide a group page');
+  assert.ok(doc.querySelector('.feature-page-gone'), 'its own "no longer exists" message with the way to Runs');
+});
+
 test('a remembered archived run reopens under Show = All on a cold Archived feed', async () => {
   const { window, doc } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('cccc0009') });
   await settle(window, 12);
@@ -1142,6 +1173,21 @@ test('a 200 Archived answer that carries no run list decides nothing, and is not
   assert.equal(asked, before, 'an answer that decides nothing is not asked for again until something changes');
 });
 
+test('a run the person opened from the list is never bounced, though the restore opened it before', async () => {
+  const box = { rows: [...HIST] };
+  const { window, doc, recv } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('aaaa0001'), history: () => box.rows });
+  await settle(window, 8);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`, 'the restore opened it');
+  click(window, doc.querySelector('#hist-detail .hd-back')); await settle(window);
+  assert.equal(window.location.hash, '#runs');
+  click(window, rowEl(doc, '[data-pipeline-id="aaaa0001"]')); await settle(window);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`, 'the person opened it');
+  box.rows = HIST.filter((r) => r.id !== 'aaaa0001');    // deleted in another tab
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`, 'a clicked route is never bounced');
+  assert.equal(lastRun(window), null, 'the gone run is still forgotten');
+});
+
 test('a change that arrived outside the Runs page never decides from the list it made stale', async () => {
   const box = { rows: [HIST[1]] };
   const { window, recv } = await boot({ history: () => box.rows });
@@ -1152,6 +1198,16 @@ test('a change that arrived outside the Runs page never decides from the list it
   go(window, 'runs'); await settle(window, 12);
   assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
   assert.equal(lastRun(window)?.pipelineId, 'aaaa0001');
+});
+
+test('a restored live run that ended and was deleted lands on the list, not on a page that cannot load', async () => {
+  const storage = { [LAST]: JSON.stringify({ runId: 'r-dead', pipelineId: 'gone0001', projectKey: KEY }) };
+  const { window, doc, recv } = await boot({ url: 'http://localhost:4317/#runs', storage });
+  await settle(window, 4);
+  recv({ type: 'hello', runs: [] }); await settle(window, 16);
+  assert.equal(window.location.hash, '#runs');
+  assert.equal(paneOpen(doc), false);
+  assert.equal(lastRun(window), null);
 });
 
 test('the existing bounce still happens: a restored page whose run is in neither list is left (replaced)', async () => {
