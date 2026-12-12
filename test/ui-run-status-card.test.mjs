@@ -6,7 +6,7 @@ import { JSDOM } from 'jsdom';
 import { useDomRelease } from './helpers/jsdom-release.mjs';
 import { checkRows } from './helpers/rows.mjs';
 import { runModel, groupModel } from '../src/shared/run-model.mjs';
-import { statusText, memberStatusText, kindLabel, paintRunStatus, syncActions, pauseResumeOwn, renderMemberRows, groupShipLine } from '../ui/public/run-status-card.mjs';
+import { statusText, kindLabel, paintRunStatus, paintStateLine, stateLineParts, syncActions, pauseResumeOwn, statusSplit } from '../ui/public/run-status-card.mjs';
 import { RUN_STATE_ROWS, NOW, REPLAY_FRAMES } from './helpers/run-states.mjs';
 import { readStyleCss } from '../src/core/read-style-css.mjs';
 
@@ -40,6 +40,56 @@ test('statusText: head and detail split the line; text stays the one-line form',
     assert.deepEqual([t.head, t.detail], [head, detail], m.line);
   }
   assert.equal(statusText({ word: 'Ready', line: 'Ready to ship · not in dev yet' }).text, 'Ready to ship · not in dev yet');
+  // 08-7b: no head is held any more, so a line that is the word itself keeps its own first segment, `still` or not.
+  assert.equal(statusText({ word: 'Paused', line: 'paused' }).head, 'paused');
+  assert.equal(statusText({ word: 'Paused', line: 'paused', still: true }).head, 'paused');
+});
+
+// Run page restyle 09 (C4): the header state line's five children, built once by whichever painter reaches it first
+// (paintStateLine, or a chip painter), so a chip put in before the line's first paint survives it.
+const stagesOf = (label) => ({ mode: 'stages', label, fraction: 0.5, stages: [{ id: label.toLowerCase(), label, state: 'current', agents: [] }] });
+const PAUSED_LINE = { state: 'paused', dot: 'amber', word: 'Paused', line: 'Build · paused · cost limit', progress: stagesOf('Build') };
+
+test('stateLineParts: the dot, word, step, facts and chips, built once in order; a chip put in first survives the paint', () => {
+  const host = dom().createElement('div');
+  const parts = stateLineParts(host);
+  const kids = [parts.dot, parts.word, parts.step, parts.facts, parts.chips];
+  assert.deepEqual([...host.children], kids);
+  assert.deepEqual(kids.slice(1).map((c) => c.className), ['run-state-word', 'run-state-step', 'run-state-facts', 'run-state-chips']);
+  const again = stateLineParts(host);
+  assert.deepEqual([again.dot, again.word, again.step, again.facts, again.chips], kids, 'the same nodes on a second call');
+  const chip = host.ownerDocument.createElement('span');
+  chip.className = 'kind-chip';
+  parts.chips.append(chip);
+  paintStateLine(host, PAUSED_LINE);
+  assert.deepEqual([...host.children], kids, 'the paint builds nothing new');
+  assert.equal(parts.chips.firstChild, chip, 'the chip is still there');
+  assert.equal(parts.dot.classList.contains('status-dot'), true, 'the paint fills the first-built dot');
+  assert.equal(stateLineParts(null), null);
+});
+
+test('paintStateLine facts: " · project · time" after the state, empty ones dropped, none hides the span; data-text never holds them', () => {
+  const host = dom().createElement('div');
+  const { facts } = stateLineParts(host);
+  paintStateLine(host, PAUSED_LINE, { rest: true, where: 'Implementation', facts: ['worca', 'started 13:21'] });
+  assert.equal(facts.textContent, ' · worca · started 13:21');
+  assert.equal(facts.hidden, false);
+  assert.equal(host.dataset.text, 'Paused · Implementation · cost limit', 'data-text: the state, the step and the reason only');
+  assert.equal(host.title, 'Paused · Implementation · cost limit · worca · started 13:21', 'the title adds the facts');
+  paintStateLine(host, PAUSED_LINE, { rest: true, where: 'Implementation', facts: ['', 'started 13:21'] });
+  assert.equal(facts.textContent, ' · started 13:21', 'an empty fact is dropped');
+  assert.equal(stateLineParts(host).facts, facts, 'a second paint rewrites the same node');
+  paintStateLine(host, PAUSED_LINE, { rest: true, where: 'Implementation', facts: ['', ''] });
+  assert.equal(facts.textContent, '');
+  assert.equal(facts.hidden, true, 'no fact left: hidden');
+  assert.equal(host.title, host.dataset.text);
+  paintStateLine(host, PAUSED_LINE, { rest: true, facts: ['worca'] });
+  assert.equal(host.dataset.text, 'Paused · Build · cost limit', 'rest reads as before');
+  paintStateLine(host, PAUSED_LINE, { where: 'Implementation', facts: ['worca'] });
+  assert.equal(host.dataset.text, 'Paused · Implementation', 'where reads as before');
+  paintStateLine(host, PAUSED_LINE);
+  assert.equal(facts.textContent, '', 'no facts given: the line reads as today');
+  assert.equal(host.textContent, host.dataset.text);
 });
 
 test('paintRunStatus: the state word over a detail line; no detail, no line; data-text keeps the one line', () => {
@@ -203,90 +253,34 @@ test('pauseResumeOwn: the button stands for what it reads, never Pause for a par
   assert.deepEqual(pauseResumeOwn(null, 'running'), {});
 });
 
-test('kindLabel, member rows and ship lines for a feature group', () => {
+test('a growing sequence (chat flow C15): the kind label counts the build runs and says Planning before it grew', () => {
+  const doc = dom();
+  const grow = { state: 'done' };
+  const model = groupModel({ kind: 'sequence', title: 'A', grow, members: [{ status: 'done', plans: true }, { status: 'done', endReached: true }, { status: 'running' }] }, { now: NOW });
+  const row = { kind: 'chain', groupKind: 'sequence', title: 'A', grow, model,
+    members: model.members.map((m, i) => ({ position: i + 1, title: `M${i + 1}`, href: '#runs', pipelineId: `p${i + 1}`, model: m, ...(i ? {} : { plans: true }) })) };
+  assert.equal(kindLabel(row), 'Run sequence · 2 runs');
+  const pending = { state: 'pending' };
+  const before = groupModel({ kind: 'sequence', title: 'A', grow: pending, members: [{ status: 'running', plans: true }] }, { now: NOW });
+  assert.equal(kindLabel({ ...row, grow: pending, model: before, members: [{ ...row.members[0], model: before.members[0] }] }), 'Run sequence · Planning');
+});
+
+test('kindLabel for a chain', () => {
   const doc = dom();
   const done = { status: 'done', endReached: true };
-  const model = groupModel({ kind: 'feature', title: 'Run tags', planning: done,
+  // (groupModel's planning run left in plan 08, slice 08-7a: the rows are the members alone.)
+  const model = groupModel({ kind: 'chain', title: 'Run tags',
     members: [done, { status: 'error' }, { ticket: { status: 'scheduled', after: { index: 2 } } }] }, { now: NOW });
-  const row = { kind: 'chain', groupKind: 'feature', title: 'Run tags', model,
-    planning: { title: 'Planning', href: '#running/r0', model: model.planning },
+  const row = { kind: 'chain', groupKind: 'chain', title: 'Run tags', model,
     members: model.members.map((m, i) => ({ position: i + 1, title: `Slice ${i + 1}`, href: `#history/acme/p${i + 1}`, model: m, cost: 1 })) };
   assert.equal(kindLabel(null), 'Run');
-  assert.equal(kindLabel(row), 'Feature · 3 runs');
-  assert.equal(kindLabel({ ...row, groupKind: 'chain' }), 'Chain · 3 runs');
-  const ol = renderMemberRows(doc, row);
-  assert.ok(ol.classList.contains('is-table'), 'one layout for the group page and the chat card');
-  const lis = [...ol.querySelectorAll('li.run-member')];
-  assert.deepEqual(lis.map((li) => li.querySelector('.run-member-num').textContent), ['', '1', '2', '3']);
-  assert.equal(lis[2].querySelector('.status-dot').getAttribute('aria-label'), 'Failed', 'a failed member draws "!"');
-  // A13: no Open button; title over its status line, then PR, cost and a quiet chevron; the title link is the target.
-  assert.equal(ol.querySelectorAll('.run-member-open').length, 0);
-  assert.equal(ol.querySelectorAll('.run-member-go').length, 4);
-  for (const li of lis) {
-    const main = li.querySelector(':scope > .run-member-main');
-    assert.deepEqual([...main.children].map((c) => c.className), ['run-member-title', 'run-member-line']);
-    assert.equal(li.querySelector('.run-member-go').getAttribute('aria-hidden'), 'true');
-    assert.ok(li.querySelector('.run-member-go svg'), 'the chevron icon');
-  }
-  assert.equal(lis[1].querySelector('.run-member-title').getAttribute('href'), '#history/acme/p1');
-  assert.equal(lis[1].querySelector('.run-member-title').title, 'Slice 1');
-  assert.equal(lis[1].querySelector('.run-member-cost').textContent, '$1.00');
-  assert.equal(groupShipLine(row), 'Ship card comes when all 3 runs are done, here and in the chat.');
-  const ready = groupModel({ kind: 'feature', members: [done, done, done] }, { now: NOW });
-  assert.equal(groupShipLine({ ...row, model: ready, members: ready.members.map((m, i) => ({ position: i + 1, model: m })) }),
-    'Merge in order 1 → 2 → 3, or ship as one PR');
-  assert.equal(groupShipLine({ ...row, groupKind: 'user' }), 'Create PR comes when all 3 runs are done.');
-});
-
-test('groupShipLine (one ship flow): a chain waits, then reads the merge order; stacked In review keeps it, One drops it', () => {
-  const done = { status: 'done', endReached: true };
-  const gh = (n) => ({ url: `https://github.com/o/r/pull/${n}`, number: n, state: 'OPEN' });
-  const mk = (members) => { const model = groupModel({ kind: 'chain', members });
-    return { groupKind: 'chain', model, members: model.members.map((m, i) => ({ position: i + 1, model: m })) }; };
-  assert.equal(groupShipLine(mk([done, { status: 'running' }])), 'Create PR comes when all 2 runs are done.');
-  assert.equal(groupShipLine(mk([done, done])), 'Merge in order 1 → 2, or ship as one PR');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(1) }, done, done])), 'Merge in order 1 → 2 → 3', 'partly shipped: One is disabled, so not offered');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(1) }, { ...done, pr: gh(2) }])), 'Merge in order 1 → 2');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(3) }, { ...done, pr: gh(3) }])), '', 'shipped as One');
-});
-
-test('groupShipLine (slice 3): a user group reads Any order, or as one PR when the runs combine; Any order in review', () => {
-  const done = { status: 'done', endReached: true };
-  const gh = (n) => ({ url: `https://github.com/o/r/pull/${n}`, number: n, state: 'OPEN' });
-  const mk = (members) => { const model = groupModel({ kind: 'user', members });
-    return { groupKind: 'user', model, members: model.members.map((m, i) => ({ position: i + 1, adhoc: true, model: m })) }; };
-  assert.equal(groupShipLine(mk([done, { status: 'running' }])), 'Create PR comes when all 2 runs are done.');
-  assert.equal(groupShipLine(mk([done, done, done])), 'Any order, or as one PR when the runs combine');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(1) }, done, done])), 'Any order', 'a member PR turns One off');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(1) }, { ...done, pr: gh(2) }, { ...done, pr: gh(3) }])), 'Any order');
-  assert.equal(groupShipLine(mk([{ ...done, pr: gh(4) }, { ...done, pr: gh(4) }, { ...done, pr: gh(4) }])), '', 'one PR on every run has no order');
-  assert.equal(groupShipLine(mk([done])), '', 'a group of one run');
+  assert.equal(kindLabel(row), 'Chain · 3 runs');
+  assert.equal(kindLabel({ ...row, groupKind: 'sequence' }), 'Run sequence · 3 runs', 'a run sequence names its kind (integration reach)');
 });
 
 test('QA 3: the run page status text names the reason the chip gives', () => {
   const m = runModel({ status: 'done', pr: { url: 'https://github.com/o/r/pull/803', number: 803, state: 'OPEN', checks: { state: 'failing', total: 12, failed: 3, pending: 0 } } });
   assert.equal(statusText(m).text, 'Needs you · Checks failing · PR #803');
-});
-
-test('QA 4: a member row never repeats its chip ("Done" + "Merged"); the dot leads the row; the chip opens the PR', async () => {
-  const gh = (o) => ({ url: 'https://github.com/o/r/pull/9', number: 9, state: 'OPEN', ...o });
-  await checkRows([
-    [{ status: 'done', endReached: true, pr: gh({ state: 'MERGED' }) }, 'Done', 'Merged'],
-    [{ status: 'done', endReached: true, pr: gh({ checks: { state: 'failing', total: 4, failed: 1, pending: 0 } }) }, 'Needs you', 'Checks failing'],
-    [{ status: 'done', endReached: true, pr: gh({ draft: true }) }, 'In review', 'Draft'],
-    [{ status: 'done', endReached: true, pr: gh({ state: 'CLOSED' }) }, 'Ready to ship', 'Closed'],
-  ].map(([run, line, chip]) => ({ name: chip, run: () => {
-    const m = runModel(run, { now: NOW, timeZone: 'UTC' });
-    assert.equal(memberStatusText(m), line);
-    const doc = dom();
-    const li = renderMemberRows(doc, { members: [{ position: 1, title: 'Slice', href: '#running/r1', model: m }] }).querySelector('.run-member');
-    assert.equal(li.querySelector('.run-member-line').textContent, line);
-    assert.equal(li.querySelector('.runs-pr-word').textContent, chip);
-    assert.ok(li.firstElementChild.classList.contains('status-dot'), 'the dot is the row start, not next to the number');
-    const a = li.querySelector('a.runs-pr');
-    assert.equal(a.getAttribute('href'), 'https://github.com/o/r/pull/9');
-    assert.equal(a.getAttribute('target'), '_blank');
-  } })));
 });
 
 test('a run in Needs you only through its PR has finished: no current-run bar (an empty one read as 0%)', () => {
@@ -298,17 +292,6 @@ test('a run in Needs you only through its PR has finished: no current-run bar (a
     paintRunStatus(host, { ...m, progress: m.progress || { mode: 'nodes', fraction: 0, total: 4 } });
     assert.equal(host.querySelector('.run-status-bar').hidden, true);
   }
-});
-
-test('D4: a member row draws no chip for a pending PR (open, no verdict yet), and one for a known one', () => {
-  const doc = dom();
-  const pr = { url: 'https://github.com/acme/web/pull/821', number: 821, state: 'OPEN' };
-  const rowOf = (p) => renderMemberRows(doc, { members: [{ position: 1, title: 'Slice', href: '#running/r1',
-    model: runModel({ status: 'done', pr: p }, { now: NOW }) }] }).querySelector('.run-member');
-  const pending = rowOf({ ...pr, pending: true });
-  assert.equal(pending.querySelectorAll('.runs-pr').length, 0);
-  assert.equal(pending.dataset.state, 'in-review');
-  assert.equal(rowOf({ ...pr, checks: { state: 'passing', total: 12, failed: 0, pending: 0 } }).querySelectorAll('.runs-pr').length, 1);
 });
 
 test('slice 2: syncActions skip never makes or shows a skipped action', () => {
@@ -349,62 +332,60 @@ test('slice 3: without `hold` (the chat card, the run page) a group between runs
   assert.equal(host.querySelector('.run-status-bar').hidden, true, 'no hold: the waiting group has no bar');
 });
 
-// Requirements slices: a reviewed slice row on the chat card unfolds its Requirements check.
-const REQ_CHECK = { passed: 2, total: 3, items: [
-  { id: 'R-po-1', label: 'R-po-1 · covered by the diff', pass: true, detail: 'People see it' },
-  { id: 'R-ux-1', label: 'R-ux-1 · covered by the diff', pass: true, detail: 'It reads well' },
-  { id: 'R-ops-1', label: 'R-ops-1 · not covered by the diff', pass: false, detail: 'Turning the flag off removes the export, and a long criterion text wraps inside the row' },
-] };
-const reqRow = () => ({ members: [
-  { position: 1, title: 'Slice 1', href: '#running/r1', pipelineId: 'p1', model: runModel({ status: 'done' }, { now: NOW }) },
-  { position: 2, title: 'Slice 2', href: '#running/r2', ticketId: 't2', model: runModel({ status: 'done' }, { now: NOW }) },
-] });
+// ── Slice 7 (D7, D10): the reason links to the Ship card; a feature with no chat says "on this page" ─────────────
+const S7_HOLD = 'Needs your confirmation: R-ux-2';
+const S7_HREF = '#feature/feat_1/requirements/ship';
+/** A held group's model as groupModel's hold arm gave it (that arm left in plan 08, slice 08-7a): its ready model with the
+ *  reason as its line, word "Needs you" on the amber dot, and no action. */
+const s7Held = () => {
+  const done = { status: 'done', endReached: true };
+  return { ...groupModel({ kind: 'chain', title: 'F', members: [done, done] }, { now: NOW }),
+    word: 'Needs you', dot: 'amber', line: S7_HOLD, actions: [], hold: S7_HOLD };
+};
+/** The text of `node` without its hidden parts. */
+const s7Visible = (node) => { const c = node.cloneNode(true); c.querySelectorAll('[hidden]').forEach((x) => x.remove()); return c.textContent; };
 
-test('renderMemberRows draws a Requirements fold for a keyed member, none without checks', () => {
-  const doc = dom();
-  const ol = renderMemberRows(doc, reqRow(), { checks: { p1: REQ_CHECK } });
-  const [one, two] = ol.querySelectorAll('.run-member');
-  const line = one.querySelector('.run-member-main > .plan-check-line');
-  assert.equal(line.textContent.replace('›', '').trim(), 'Requirements 2/3 · 1 to fix');
-  assert.equal(one.querySelector('.run-member-line').nextElementSibling, line, 'the fold line follows the status line');
-  assert.equal(line.nextElementSibling.className, 'plan-checks');
-  assert.equal(line.nextElementSibling.hidden, true, 'folded by default');
-  const bad = [...one.querySelectorAll('.plan-check-row')].find((r) => !r.classList.contains('ok'));
-  assert.equal(bad.querySelector('.plan-check-label').textContent, 'R-ops-1 · not covered by the diff');
-  assert.match(bad.querySelector('.plan-check-detail').textContent, /^Turning the flag off/);
-  assert.equal(two.querySelector('.plan-check-line'), null);
-  assert.equal(renderMemberRows(doc, reqRow()).querySelectorAll('.plan-check-line').length, 0);
-  assert.equal(renderMemberRows(doc, reqRow(), { checks: {} }).querySelectorAll('.plan-check-line').length, 0);
-  assert.equal(renderMemberRows(doc, reqRow(), { checks: { t2: REQ_CHECK } }).querySelectorAll('.run-member')[1].querySelectorAll('.plan-check-line').length, 1, 'a ticket key');
+test('s7: with detailHref the status detail is one link, the word is hidden and nothing carries a title', () => {
+  const host = dom().createElement('div');
+  paintRunStatus(host, s7Held(), { hold: true, detailHref: S7_HREF });
+  const detail = host.querySelector('.run-status-detail');
+  const links = host.querySelectorAll('a.run-status-link');
+  assert.equal(links.length, 1);
+  const [link] = links;
+  assert.equal(link.parentElement, detail);
+  assert.equal(link.getAttribute('href'), S7_HREF);
+  assert.equal(link.textContent, S7_HOLD);
+  assert.equal(detail.hidden, false);
+  assert.equal(host.querySelector('.run-status-word').hidden, true);
+  assert.equal(s7Visible(host.querySelector('.run-status-head')).split(S7_HOLD).length - 1, 1, 'the reason, once');
+  assert.equal(host.getAttribute('title'), null);
+  assert.equal(detail.getAttribute('title'), null);
+  paintRunStatus(host, s7Held(), { hold: true, detailHref: S7_HREF });
+  assert.equal(host.querySelector('a.run-status-link'), link, 'the link is made once: a repaint keeps it');
+  assert.equal(host.querySelectorAll('a.run-status-link').length, 1);
 });
 
-test('the fold line toggles aria-expanded; a click on the line or an unfolded row does not follow the title link', async () => {
-  const doc = dom();
-  const ol = renderMemberRows(doc, reqRow(), { checks: { p1: REQ_CHECK } });
-  doc.body.append(ol);
-  let followed = 0;
-  ol.querySelector('.run-member-title').addEventListener('click', () => { followed += 1; });
-  const line = ol.querySelector('.plan-check-line');
-  line.click();
-  assert.equal(line.getAttribute('aria-expanded'), 'true');
-  assert.equal(line.nextElementSibling.hidden, false);
-  ol.querySelector('.plan-check-row').click();
-  line.click();
-  assert.equal(line.getAttribute('aria-expanded'), 'false');
-  assert.equal(followed, 0);
-  const { readFile } = await import('node:fs/promises');
-  const css = await readFile(new URL('../ui/public/runs/group-page.css', import.meta.url), 'utf8');
-  assert.ok(css.includes('.run-members.is-table .run-member-main :is(.plan-check-line, .plan-checks){position:relative;z-index:1;}'),
-    'the fold sits above the stretched title link');
-});
-
-test('at 375px the fold and a long criterion detail wrap: scrollWidth <= clientWidth', () => {
+test('s7: a paint without detailHref removes the link and leaves the DOM as a plain paint', () => {
   const doc = dom();
   const host = doc.createElement('div');
-  host.style.width = '375px';
-  const ol = renderMemberRows(doc, reqRow(), { checks: { p1: REQ_CHECK } });
-  host.append(ol);
-  doc.body.append(host);
-  ol.querySelector('.plan-check-line').click();
-  for (const el of [ol.querySelector('.run-member-main'), ...ol.querySelectorAll('.plan-check-row')]) assert.ok(el.scrollWidth <= el.clientWidth);
+  paintRunStatus(host, s7Held(), { hold: true, detailHref: S7_HREF });
+  assert.equal(host.querySelectorAll('a.run-status-link').length, 1, 'the link was painted first');
+  paintRunStatus(host, s7Held(), { hold: true });
+  assert.equal(host.querySelector('.run-status-detail').children.length, 0);
+  const plain = doc.createElement('div');
+  paintRunStatus(plain, s7Held(), { hold: true });
+  assert.equal(host.innerHTML, plain.innerHTML);
 });
+
+// 08-7b: no head is marked any more, so a step equal to the head is never dropped.
+const s7Model = (over = {}) => ({ state: 'working', word: 'Working', dot: 'peach', pulse: true, symbol: null, actions: [],
+  line: 'Review · 2nd pass, fixing 1 issue', barLine: '2nd pass, fixing 1 issue', lineSaysState: false,
+  progress: { mode: 'stages', stage: 'review', label: 'Review', fraction: 0.6, tone: 'blue', stages: [], fill: [1, 1, 0.4, 0] }, ...over });
+
+test('statusSplit: a step equal to the head stays, whatever the model carries', () => {
+  const m = s7Model({ word: 'Review', line: 'Review · Review', barLine: 'Review' });
+  const head = statusSplit(m, { stageBar: true }).head;
+  assert.equal(statusSplit({ ...m, barLine: head }, { stageBar: true }).step, head);
+  assert.equal(statusSplit({ ...m, barLine: head, stageHead: true }, { stageBar: true }).step, head, 'the old Shaper mark drops nothing');
+});
+

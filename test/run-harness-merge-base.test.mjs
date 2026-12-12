@@ -8,7 +8,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, existsSync, readFileSync, rmSync, mkdirSync, renameSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -20,10 +19,11 @@ import { getDb } from '../src/core/db.mjs';
 import { autoMergeBase, DIFF_BASE_REF_PREFIX } from '../src/core/worktree.mjs';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { templateWorld } from './helpers/git-dir.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 
-const scratch = mkdtempSync(join(tmpdir(), 'worca-cc-rhmb-'));
+const scratch = tmpDir('worca-cc-rhmb-');
 const envKeys = ['HOME', 'USERPROFILE', 'WORCA_RUN_ROOT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_NOSYSTEM'];
 const prevEnv = Object.fromEntries(envKeys.map((k) => [k, process.env[k]]));
 writeFileSync(join(scratch, 'gitconfig'), '[user]\n\tname = t\n\temail = t@t\n[commit]\n\tgpgsign = false\n[init]\n\tdefaultBranch = dev\n');
@@ -168,7 +168,7 @@ test('validMergeIn refuses \'-x\', \'a..b\', a non-string; a fresh branch record
   assert.equal(orch.getState().branch.reusedExisting, false);
 });
 
-test('A: merging origin/dev and committing: results.json, the patch, run size and the implementer\'s code credit cover only the resolution', { timeout: 90000 }, async () => {
+test('A: merging origin/dev and committing: results.json, the patch and the implementer\'s code credit cover only the resolution', { timeout: 90000 }, async () => {
   const w = world();
   const devAt = sha(w.a, 'origin/dev');
   const { orch, seen } = orchFor(w, { implement: (ctx) => {
@@ -203,7 +203,7 @@ test('A: merging origin/dev and committing: results.json, the patch, run size an
   const patch = patchOf(res.pipelineDir);
   assert.match(patch, /FEAT\+DEV/);
   for (const f of [...MATES, 'pr.txt']) assert.doesNotMatch(patch, new RegExp(f.replace('.', '\\.')));
-  assert.ok(st.runSize, 'run size is sized from the same summary');
+  assert.equal(st.runSize, undefined, 'no run size since 08-11');
   assert.match(auditText(st.id), MOVED_RE);
   const impl = JSON.parse(stepRow(st.id, 'implementer').human_signals);
   assert.equal(impl.code, codeExpect(1, want.added + want.removed), 'the implementer is credited the resolution, not 0');

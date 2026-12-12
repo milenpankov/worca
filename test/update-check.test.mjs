@@ -4,8 +4,7 @@
 // fetcher here is a fake.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { checkRows } from './helpers/rows.mjs';
 import {
@@ -15,6 +14,7 @@ import {
   parseVersionList, fetchNpmVersions, NPM_PACKUMENT_URL, canAutoRestart, annotateVersions,
   createVersionLister, findListedVersion, canonicalVersion, versionChannel,
 } from '../src/core/update-check.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 test('parseVersion accepts SemVer 2.0 (optional v, prerelease, build) and refuses garbage', () => {
   assert.deepEqual(parseVersion('1.13.1'), { major: 1, minor: 13, patch: 1, pre: [] });
@@ -57,7 +57,7 @@ test('versionStatus: stable, rc, ahead and garbage', async () => {
 });
 
 test('releaseLinks: release notes always; What\'s new + compare only when outdated', () => {
-  const repo = 'https://github.com/SinishaDjukic/worca-cc';
+  const repo = 'https://github.com/worca-org/worca';
   assert.deepEqual(releaseLinks({ current: '1.13.1', latest: '1.14.0', status: 'outdated' }, repo), {
     releaseNotes: CHANGELOG_URL,
     whatsNew: 'https://docs.worca.dev/changelog/1.14.0/',
@@ -203,7 +203,7 @@ test('checker: a source build reports status source and never fetches; the switc
 });
 
 test('isSourceBuild: .git as a directory (clone) or a file (worktree); none = npm install; WORCA_UPDATE_CHECK_LATEST wins', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'worca-srcbuild-'));
+  const root = tmpDir('worca-srcbuild-');
   try {
     const dirClone = join(root, 'clone'); mkdirSync(join(dirClone, '.git'), { recursive: true });
     const worktree = join(root, 'wt'); mkdirSync(worktree); writeFileSync(join(worktree, '.git'), 'gitdir: /elsewhere/.git/worktrees/wt\n');

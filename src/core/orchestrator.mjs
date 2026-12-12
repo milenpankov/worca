@@ -10,12 +10,12 @@
 // an ordinary execution, `x:<nodeId>:<ordinal>:<taskId>` for a composite slice.
 // state.steps[] IS the execution ledger: one row per execution, key ===
 // executionId. There is no separate executions[] array.
-import { join, isAbsolute, extname, dirname, basename, sep } from 'node:path';
+import { join, isAbsolute, extname, basename } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { worktreeTree, treeChanges, idsAt, workLost, earlierContents } from './slice-worktree.mjs';
 import { runScratchDir } from './run-manifest.mjs';
-import { rm, readFile, readdir, access, stat, writeFile, mkdir, realpath } from 'node:fs/promises';
+import { rm, readFile, readdir, access, stat, writeFile, realpath } from 'node:fs/promises';
 import { readDirections, pendingDirections } from './directions.mjs';
 import { runsOn } from '../shared/connections.mjs';
 
@@ -23,14 +23,14 @@ import {
   RunHarness, isAbort, isPause, pauseErr, firstLine, jsonClone,
   clipMiddle, sumStepActive, normalizeClarifyAnswer, findDisabledPluginFor,
 } from './run-harness.mjs';
-import { resolveGraph, loadAgentFile, GRAPH_DEFAULT_WORKFLOW, writeGraphWorkflow, readWorkflow, isReservedWorkflowId } from './workflows.mjs';
+import { resolveGraph, loadAgentFile, GRAPH_DEFAULT_WORKFLOW, writeGraphWorkflow, readWorkflow, readRunnableWorkflow, isReservedWorkflowId } from './workflows.mjs';
 import { loadScriptRegistry } from './script-registry.mjs';
 import { loadAgentRegistry } from './agent-registry.mjs';
-import { AUTO_WORKFLOW_ID, AUTO_WORKFLOW_NAME, SHAPE_WORKFLOW_ID, SHAPE_UX_WORKFLOW_ID } from './graph/builtin-workflows.mjs';
+import { AUTO_WORKFLOW_ID, AUTO_WORKFLOW_NAME } from './graph/builtin-workflows.mjs';
 import { classifyLoops } from '../shared/graph/loops.mjs';
-import { buildGraphManifest, manifestTemplate, manifestPortsFn } from '../shared/graph/manifest.mjs';
+import { buildGraphManifest, manifestTemplate, manifestPortsFn, manifestWithoutEngines } from '../shared/graph/manifest.mjs';
 import { DEFAULT_MAX_CYCLES, KEYED_KINDS } from '../shared/graph/constants.mjs';
-import { pickDropWarnings } from '../shared/graph/role-slots.mjs';
+import { pickDropWarnings, autoPinWarnings } from '../shared/graph/role-slots.mjs';
 import { factoryFallbackLines } from './factory-models.mjs';
 import { scriptNodeCtx, pythonMissingSentence } from '../shared/graph/script-meta.mjs';
 import { probePython } from './graph/python-probe.mjs';
@@ -39,42 +39,34 @@ import { mockEnabled, runClaude } from './claude-runner.mjs';
 import { createSessionHosts } from './session-host.mjs';
 import { registryPortsFn } from './graph/registry-ports.mjs';
 import { applyAgreement, pendingAgreement, validateAgreement } from './requirements/attached-gate.mjs';
-import { checkPlan } from './shape/check.mjs';
-import { clarifyCounts, shapeScoreOf } from './shape/stats.mjs';
-import { PLAN_ASK_KIND, validatePlanAnswer, validateOutlineAnswer, renderPlanFeedback, SHAPING_FEEDBACK_PREVIEW } from './shape/run.mjs';
-import { createSliceFeature, retireFeaturesOf, earlierSliceChanges, featureClarify, featureNotes } from './shape/features.mjs';
-import { fileSha, planOutputOf } from './shape/outline-file.mjs';
-import { readRunPrAuto } from './pr-auto.mjs';
-import { checkSlices, applyOutlineEdits, normalizeOutline, settleLeftOut, sliceRequirementIds, OUTLINE_FILE, OUTLINE_CHANGE_FILE, OUTLINE_ROUNDS_MAX } from '../shared/shape/slices.mjs';
-import { onlyCriteria } from '../shared/review/requirements-coverage.mjs';
-import { DEFAULT_PERSPECTIVES } from '../shared/shape/perspectives.mjs';
-import { normalizePlanConcern, planConcernFileName, concernFeedbackSection, requirementConcernOf, requirementConcernFeedbackSection } from '../shared/review/plan-concern.mjs';
+import { PLAN_ASK_KIND } from '../shared/ask-kinds.mjs';
 import { ensureHouseBrief } from './house-brief.mjs';
-import { extractChecklist } from '../shared/shape/checklist.mjs';
-import { applyChecklist, checklistFindingsMarkdown, mergeReportedChecklists, normalizeReviewChecklist } from '../shared/shape/review-checklist.mjs';
 import { REFINER_SINK, roleReviewOf, roleChecklistOf, runningRoles, rolesForRound, roleTaskId, roleRecord, findingsMarkdown, refinerVerdict, roleTargetOf, roleRoutingVerdict } from '../shared/graph/role-review-step.mjs';
-import { DISPOSITIONS_MAX_BYTES, applyDispositions, withCounts, normalizeConflicts, dispositionsPathFor, conflictClarifications, withClarifications } from '../shared/review/findings.mjs';
-import { currentPass } from '../shared/shape/role-review.mjs';
-import { criteriaCheck, criteriaList, criterionIds, coverageOf } from '../shared/review/coverage.mjs';
-import { normalizeDecisions, conflictDecisions, validateDecisionPicks, decisionClarifications } from '../shared/review/decisions.mjs';
+import { DISPOSITIONS_MAX_BYTES, applyDispositions, withCounts, normalizeConflicts, dispositionsPathFor } from '../shared/review/findings.mjs';
+import { criterionIds } from '../shared/review/coverage.mjs';
 import { createScheduler, sliceExecutionId, QUIESCENCE_WARNING } from './graph/scheduler.mjs';
 import { sigkillGraceMs } from './engines/spawn.mjs';
-import { runExecution, allocateOutputs, allocateVerdict, readDecomposition, decompositionProblems, CHECKLIST_REVIEWER_KEY, SLICE_PLANNER_KEY, SLICE_SCOPE_AGENT_KEYS, _testing as executorTesting } from './graph/executor.mjs';
+import { runExecution, allocateOutputs, allocateVerdict, readDecomposition, decompositionProblems, _testing as executorTesting } from './graph/executor.mjs';
 import { serialQueue, measureCodeCursor, collectStepEvidence, withoutMembers } from './graph/human-evidence.mjs';
 import { estimateStepHours, resolveConstants, sumStepHours } from '../shared/human-estimate.mjs';
 import { diffNumstat } from './git-info.mjs';
 import { humanEstimateOverrides } from './settings.mjs';
 import { renderPromptArtifact } from './phases.mjs';
-import { listModels, modelHasBaseUrlRouting, resolveRunConfig, stepSlotDefaults, slotSourceLines } from './config.mjs';
-import { defragSlotPair, utilityModelFor } from './settings-cascade.mjs';
+import { listModels, modelHasBaseUrlRouting, resolveRunConfig, stepSlotDefaults, slotSourceLines, modelCostConfig, bridgedModelInfo } from './config.mjs';
+import { isPremiumModel } from './model-tiers.mjs';
+import { noModelLines } from './role-defaults.mjs';
+import { jobSlotPair } from './settings-cascade.mjs';
 import { resolveDefragModel, agentPairText } from './memory-defrag-model.mjs';
-import { withRole } from './model-roles.mjs';
-import { describeScanModels } from './workspace-scan-run.mjs';
+import { roleOf, resolveJobModel, JobModelRefusal } from './model-roles.mjs';
+import { describeScanModels, pickEngine } from './workspace-scan-run.mjs';
+import { pinsSubagentModel } from '../shared/engine-switch.mjs';
 import { assembleShape, normalizeShape, ShapeError } from '../shared/graph/assemble.mjs';
 import { blockingIssues } from '../shared/graph/verdict.mjs';
 import { RECIPE_SHAPES } from './auto/recipes.mjs';
 import { fingerprintProject, fingerprintWorkspace } from './auto/fingerprint.mjs';
-import { classifyTask, ClassifierError } from './auto/classify.mjs';
+import { classifyTask, ClassifierError, TASK_TEXT_CAP } from './auto/classify.mjs';
+import { readPlanCopy } from './run-plan.mjs';
+import { PLAN_ONLY_REQUEST, planCopyName } from '../shared/plan-input.mjs';
 import { autoCandidates, findEquivalentWorkflow } from './auto/match.mjs';
 import { buildProposal, sanitizeProposalAnswer, remapTunables, mintAutoWorkflowId } from './auto/proposal.mjs';
 import { resolveAutoModel } from './auto/model.mjs';
@@ -94,15 +86,13 @@ import { withRecoveryRetry, RETRYABLE_CLASSES, HELPER_RETRY_ATTEMPTS } from './r
 import { resolveFailure, markTerminal, isTerminal } from './failure-policy.mjs';
 import { byActor, actorLabel } from './identity.mjs';
 import { NIGHT_ACTOR } from './night/config.mjs';
+import { isExecEnvFatal } from './exec-env/index.mjs';
 
 /** Max ask-then-resume question rounds per execution (mirrors v1's constant). */
 const MAX_QUESTION_ROUNDS = 3;
 
 /** A gate answer: exactly `{decision: 'another' | 'continue'}`, else null (the question stays open). */
 export const gateAnswer = (raw) => (raw && (raw.decision === 'another' || raw.decision === 'continue') ? { decision: raw.decision } : null);
-
-/** #990 s5: the plan concern ask of one implementer execution. */
-const planConcernAskId = (ctx) => `plan-concern-${ctx.nodeId}-c${ctx.ordinal}`;
 
 function abortError(msg = 'aborted') {
   const e = new Error(msg);
@@ -134,14 +124,6 @@ export class GraphOrchestrator extends RunHarness {
     this._resumeSessions = null; // Map executionId -> sessionId (one-shot)
     this._graphError = null;     // first genuine execution error (identity preserved)
     this._planVersion = 0;       // {vsuffix} ticks, carried across a resume
-    this._planRevise = null;     // {id, path}: a revise answered just before a pause (F19), carried across a resume
-    this._planConcernAnswer = null; // {id, payload}: a plan concern answered just before a pause (#990 s5), carried across a resume
-    this._planAwayApproved = null;  // {id}: a plan ask Away mode approved just before a pause, carried across a resume
-    this._planConcernSeen = {};     // {[id]: 'raised' | 'decided'}: audited once per concern across resumes (#990 s5)
-    this._planConcernHeld = null;   // {id, concern}: the parsed concern, carried across a resume (the agent need not rewrite it)
-    this._slicingDone = false;   // L2: the Planner's slicing offer is over (no outline, or one decided); carried across a resume
-    this._outlineRevise = null;  // the feedback of an outline revise answered before a pause, carried across a resume
-    this._sliceScopeCache = null;
     this._secretEnv = {};        // typed `secret` form fields, MEMORY ONLY: never persisted, so a resume after a restart falls back to the environment
     this._humanCursor = null;          // cumulative worktree numstat at the last agent/script terminal (money-saved §3.1)
     this._humanCursorReady = false;    // baseline measured at the first agent/script start, or restored from the resume point
@@ -208,6 +190,84 @@ export class GraphOrchestrator extends RunHarness {
     // merges per key): the route's check names it, but a firing schedule ticket's re-parse drops the '' — Auto's
     // proposal uses the same form (auto/proposal.mjs).
     // Loop budgets ride the same overlay (`wires: { wireId: { maxCycles } }`, a run preset's loops).
+    const overlay = this._runOverlay();
+    const resolved = await resolveGraph(this.projectDir, this.workflowId, registry, this.agentsDir, this._graphResolveOptions({ overlay, defrag, scan }));
+    this._adoptResolvedGraph(resolved);
+    // A model a person set that needs the Claude Code sign-in while it is signed out: the engine gate refuses the start
+    // (RunHarness#_engineGate). Fresh starts only: resume never resolves, so this stays null there.
+    this._signInBlocked = resolved.signInBlocked
+      ? resolved.signInBlocked.map((b) => (b.source === 'pair' ? { ...b, pair: this.memoryScope ? 'defrag' : 'scan' } : b)) : null;
+    this._signInLabels = this._signInBlocked ? await this._modelLabels() : null;
+    // Steps no layer gave a model while Claude Code is signed out (resolveGraph roleUnset): the engine gate refuses.
+    this._roleUnset = resolved.roleUnset?.length ? resolved.roleUnset : null;
+    // Cascading settings §7: name each node model that came from a step slot, and where it was set
+    // (run log + audit), so a model the engine rejects is traceable to its setting.
+    const engineNow = this.claude.engine || 'claude';
+    for (const line of slotSourceLines(engineNow, this.resolved.nodeCtx, stepSlotDefaults(engineNow, { projectDir: this.projectDir, workspace: this.isWorkspace }))) {
+      this._log('orchestrator', 'info', line);
+      this._pendingAudits.push(`${line}.`);
+    }
+    // #1450: say which steps run on a Worca default, which ones the tool picks for ("Let Claude Code decide"), and warn
+    // where Worca cannot know the model at all (another harness, or Claude Code signed out: no default was given).
+    const agentNodes = Object.values(this.resolved.nodeCtx || {}).filter((nc) => nc.kind === 'agent');
+    // The step refusal (roleUnset) replaces the signed-out warning: the gate refuses the run instead.
+    const signedOut = !this._roleUnset && engineNow === 'claude' && resolved.claudeAuth === 'signed-out' && agentNodes.some((nc) => !nc.model && nc.modelSource === null);
+    const noModel = noModelLines(engineNow, this.resolved.nodeCtx, {
+      claudeAuth: signedOut ? 'signed-out' : 'unknown', labelOf: ((labels) => (id) => labels?.[id] || id)(await this._modelLabels()),
+      roleOf: (nc) => roleOf(`steps.${nc.authoredKey || nc.key}`, { name: nc.meta?.displayName || '' }),
+    });
+    // Only warnings reach the audit: the per-step "runs on X (Worca's default)" lines stay in the run log (the Agents
+    // tab shows the resolved model), so the audit, and the feature log keyed by its positions, keep dev's shape.
+    const noModelWarns = signedOut || !['claude', 'codex'].includes(engineNow);
+    for (const line of noModel) {
+      this._log('orchestrator', noModelWarns ? 'warn' : 'info', line);
+      if (noModelWarns) this._pendingAudits.push(line);
+    }
+    // No silent fallbacks: name each pick the engine dropped (run log + audit, once, at start).
+    for (const line of this._notePickDrops()) {
+      this._log('orchestrator', 'warn', line);
+      this._pendingAudits.push(`${line}.`);
+    }
+    await this._noteFactoryFallbacks(resolved.factoryNotes);
+    // A setting that failed the catalog check degrades — and says what the run uses INSTEAD, read
+    // off the resolved graph (a project's own pick, a team default or the template's model): a run
+    // log line, and an audit line queued until the pipeline dir exists (RunHarness._pendingAudits).
+    if (defrag && defrag.warning) {
+      const text = `${defrag.warning}; the run uses ${agentPairText(this.resolved.nodeCtx)}`;
+      this._log('orchestrator', 'warn', text);
+      this._pendingAudits.push(`${text}.`);
+    }
+    this._preflightScriptKeys(this.resolved.scriptKeys);
+    await this._preflightScriptRuntimes();
+    await this._preflightMediaTools();
+    // The manifest is built from the RESOLVED template, the resolver's registry
+    // slice and its EFFECTIVE per-node/per-wire values (P2 contract): the run
+    // monitor shows exactly what the engine will run.
+    const manifest = buildGraphManifest(this.resolved.template, this.resolved.agentsByKey, {
+      overlays: { nodes: this.resolved.nodeCtx, wires: this.resolved.wires }, scripts: this.resolved.scriptsByKey,
+      engine: this.claude.engine || 'claude',
+    });
+    // What THIS run was told to use over the project's settings, beside the cells it resolved to (the run page marks
+    // those pills "this run only"; resume reads the cells, never this).
+    if (overlay) manifest.runOverlay = structuredClone(overlay);
+    // The person's OK to run an engine that cannot enforce the guardrails: a run started from this one keeps it on the
+    // same engine and guardrail set (run-inherit.mjs), as a resume does.
+    if (this._allowUnguardedEngine) manifest.allowUnguardedEngine = true;
+    // D8: the named version this run used (plans/workflow-tests-plan.md); absent = the workflow's row.
+    if (Number.isInteger(resolved.versionNo)) manifest.workflowVersion = { no: resolved.versionNo };
+    return {
+      manifest,
+      agentKeys: new Set(this.resolved.agentKeys),
+      workflow: { id: this.workflowId, name: this.resolved.template.name || this.workflowId },
+    };
+  }
+
+  /** The options every resolveGraph of this run shares: its engine, run model, workspace, scripts and sign-in probe, plus
+   *  the run overlay and the pinned pairs `_resolveTopology` computed. */
+  /** The run's per-run overlay (`this.opts.overlay`), normalized: agent node entries only, a model always naming its
+   *  effort ('' = the model's default), loop budgets that are whole numbers from 1. Null when it names nothing.
+   *  _resolveTopology and the early start check (_earlyHarnesses) read the same one. */
+  _runOverlay() {
     const rawOver = this.opts && this.opts.overlay && typeof this.opts.overlay === 'object' ? this.opts.overlay : {};
     const rawNodes = rawOver.nodes;
     const overlayNodes = rawNodes && typeof rawNodes === 'object' && !Array.isArray(rawNodes)
@@ -220,54 +280,14 @@ export class GraphOrchestrator extends RunHarness {
     }
     const hasNodes = Object.keys(overlayNodes).length > 0;
     const hasWires = Object.keys(overlayWires).length > 0;
-    const overlay = hasNodes || hasWires ? { ...(hasNodes ? { nodes: overlayNodes } : {}), ...(hasWires ? { wires: overlayWires } : {}) } : null;
-    const resolved = await resolveGraph(this.projectDir, this.workflowId, registry, this.agentsDir, {
+    return hasNodes || hasWires ? { ...(hasNodes ? { nodes: overlayNodes } : {}), ...(hasWires ? { wires: overlayWires } : {}) } : null;
+  }
+
+  _graphResolveOptions({ overlay = null, defrag = null, scan = null } = {}) {
+    return {
+      use: this.opts && this.opts.workflowUse !== undefined ? this.opts.workflowUse : 'live',
       engine: this.claude.engine || 'claude', runModel: this.claude.model || null, isWorkspace: this.isWorkspace, scripts: this.scriptRegistry, ...(overlay ? { overlay } : {}), ...(defrag && defrag.pair ? { agentPair: defrag.pair } : {}),
       ...(scan ? { agentPair: scan.agentPair, subagentPin: scan.subagentPin } : {}), claudeAuth: this._resolveClaudeAuth(),
-    });
-    this._adoptResolvedGraph(resolved);
-    // A model a person set that needs the Claude Code sign-in while it is signed out: the engine gate refuses the start
-    // (RunHarness#_engineGate). Fresh starts only: resume never resolves, so this stays null there.
-    this._signInBlocked = resolved.signInBlocked
-      ? resolved.signInBlocked.map((b) => (b.source === 'pair' ? { ...b, pair: this.memoryScope ? 'defrag' : 'scan' } : b)) : null;
-    this._signInLabels = this._signInBlocked ? await this._modelLabels() : null;
-    // Cascading settings §7: name each node model that came from a step slot, and where it was set
-    // (run log + audit), so a model the engine rejects is traceable to its setting.
-    const engineNow = this.claude.engine || 'claude';
-    for (const line of slotSourceLines(engineNow, this.resolved.nodeCtx, stepSlotDefaults(engineNow, { projectDir: this.projectDir, workspace: this.isWorkspace }))) {
-      this._log('orchestrator', 'info', line);
-      this._pendingAudits.push(`${line}.`);
-    }
-    // No silent fallbacks: name each pick the engine dropped (run log + audit, once, at start).
-    for (const line of this._notePickDrops()) {
-      this._log('orchestrator', 'warn', line);
-      this._pendingAudits.push(`${line}.`);
-    }
-    await this._noteFactoryFallbacks(resolved.factoryNotes);
-    // A setting that failed the catalog check degrades — and says what the run uses INSTEAD, read
-    // off the resolved graph (a project's own pick, a team default or the template's model): a run
-    // log line, and an audit line queued until the pipeline dir exists (RunHarness._pendingAudits).
-    if (defrag && defrag.warning) {
-      const text = `${defrag.warning} — the run uses ${agentPairText(this.resolved.nodeCtx)}`;
-      this._log('orchestrator', 'warn', text);
-      this._pendingAudits.push(`${text}.`);
-    }
-    this._preflightScriptKeys(this.resolved.scriptKeys);
-    await this._preflightScriptRuntimes();
-    await this._preflightMediaTools();
-    // The manifest is built from the RESOLVED template, the resolver's registry
-    // slice and its EFFECTIVE per-node/per-wire values (P2 contract): the run
-    // monitor shows exactly what the engine will run.
-    const manifest = buildGraphManifest(this.resolved.template, this.resolved.agentsByKey, {
-      overlays: { nodes: this.resolved.nodeCtx, wires: this.resolved.wires }, scripts: this.resolved.scriptsByKey,
-    });
-    // What THIS run was told to use over the project's settings, beside the cells it resolved to (the run page marks
-    // those pills "this run only"; resume reads the cells, never this).
-    if (overlay) manifest.runOverlay = structuredClone(overlay);
-    return {
-      manifest,
-      agentKeys: new Set(this.resolved.agentKeys),
-      workflow: { id: this.workflowId, name: this.resolved.template.name || this.workflowId },
     };
   }
 
@@ -283,8 +303,12 @@ export class GraphOrchestrator extends RunHarness {
   async _defragAgentPair() {
     const engine = this.claude.engine || 'claude';
     const explicit = { model: this.claude.model, effort: this.claude.effort };
-    // Model roles (D3): an unset defragment slot takes the quick role.
-    const stored = withRole(defragSlotPair(engine, this._settingsScope()), engine, 'memoryDefrag');
+    // A start pair or the stored Memory defragment slot only. Neither: no pair, so resolveGraph's step cascade resolves
+    // the memoryDefragmenter node (a Quick jobs step) at the template's position — project and team node picks keep
+    // beating it, then the role, Worca's Quick default and the run's role refusal apply.
+    const dir = this._settingsScope();
+    const slot = jobSlotPair(engine, 'memoryDefrag', dir ? { projectDir: dir } : null);
+    const stored = { model: slot.model, effort: slot.effort };
     // The catalog read only when the setting is the one that decides.
     const models = !(typeof explicit.model === 'string' && explicit.model.trim()) && stored.model
       ? (await listModels(this.projectDir)).filter((m) => runsOn(m, engine)) : [];
@@ -304,21 +328,24 @@ export class GraphOrchestrator extends RunHarness {
    */
   _scanModelPins() {
     if (!this._isWorkspaceScan()) return null;
-    if ((this.claude.engine || 'claude') !== 'claude') {
-      const slot = utilityModelFor(this.claude.engine, 'workspaceScan', { workspace: true });
-      if (!slot.model) return null;
-      return { agentPair: { model: slot.model, effort: slot.effort }, subagentPin: null };
-    }
+    const engine = this.claude.engine || 'claude';
     const m = this.opts.scanModels;
-    if (!m || typeof m !== 'object' || !m.scanModel) return null;
+    const picked = m && typeof m === 'object' && (m.scanModel || m.source === 'role') && pickEngine(m) === engine;
+    if (!picked && engine !== 'claude') {
+      const pick = resolveJobModel('workspaceScan', { engine, scope: { workspace: true } });
+      if (!pick.model) return null;
+      return { agentPair: { model: pick.model, effort: pick.effort || null }, subagentPin: null };
+    }
+    if (!picked) return null;
     this._log('orchestrator', 'info', `Workspace scan models: ${describeScanModels(m)} (${m.source || 'explicit'})`);
     if (m.warning) {
       this._log('orchestrator', 'warn', m.warning);
       this._pendingAudits.push(`${m.warning}.`);
     }
     return {
-      agentPair: { model: m.scanModel, effort: m.scanEffort || null },
-      subagentPin: { model: m.agentModel, effort: m.agentEffort },
+      // No scan model ("Let Claude Code decide" as the Everyday tasks role): no pair, the nodes name no model.
+      agentPair: m.scanModel ? { model: m.scanModel, effort: m.scanEffort || null } : null,
+      subagentPin: pinsSubagentModel(engine) ? { model: m.agentModel, effort: m.agentEffort } : null,
     };
   }
 
@@ -382,13 +409,15 @@ export class GraphOrchestrator extends RunHarness {
     if (helper === 'claude') {
       // On a Claude run: the run's own sign-in. On a Cursor run: the helper's Claude (the seam probes with no bin).
       try { helperAuth = (await this._claudeAuth())?.state || 'unknown'; } catch { /* unknown narrows nothing */ }
+      // #1450: Auto's resolve reads the sign-in for the Worca-default floor; on a Claude run it reuses this probe.
+      if (engine === 'claude') this._autoAuthState = helperAuth;
     }
     const catalog = (await listModels(this.projectDir)).filter((m) => runsOn(m, engine));
     const runnable = autoModelsFor(catalog, { auth: engine === 'claude' ? helperAuth : 'unknown', routed: modelHasBaseUrlRouting });
     const models = runnable.models;
     const requireModel = runnable.requireModel;
     if (runnable.note) this._log('orchestrator', requireModel ? 'info' : 'warn', `auto: ${runnable.note}`);
-    const slot = this._utilitySlot('classifier');
+    const pick = await this._jobModel('classifier', { withRunModel: true, claudeAuth: helperAuth });
     // The classifier's own call runs on the helper engine: on a Cursor run that is Claude, picking from Claude's catalog.
     let callPool = models;
     if (helper !== engine) {
@@ -396,7 +425,14 @@ export class GraphOrchestrator extends RunHarness {
       if (pool.note) this._log('orchestrator', 'warn', `auto: ${pool.note}`);   // e.g. Claude signed out on a Cursor run
       callPool = pool.models;
     }
-    const model = resolveAutoModel(callPool, { engine: helper, ...(helper !== 'claude' || slot.source === 'project' ? { setting: slot.model || '' } : {}) });
+    let model = resolveAutoModel(callPool, { engine: helper, pick });
+    // Signed out with routed models only: the classifier needs a concrete id the CLI can run, and the job's pick (a
+    // first-party default, or a refusal) cannot — it runs on the first routed model, as its stages do (requireModel).
+    if (!model && requireModel && callPool.length) model = callPool[0].id;
+    // No model at all (the role empty, Claude Code signed out): refused like every job, never Claude Code's own default.
+    if (!model && pick.refusal && !this.claude.mock) throw new JobModelRefusal(pick.refusal);
+    // The pick's effort travels with its model only: not with WORCA_AUTO_MODEL or the first routed model above.
+    const effort = (model ? String(model).toLowerCase() === String(pick.model || '').toLowerCase() : pick.source === 'cli-decides') ? pick.effort : undefined;
     const fingerprint = this.isWorkspace
       ? await fingerprintWorkspace(this.members, {
         name: this.workspace.name,
@@ -405,7 +441,9 @@ export class GraphOrchestrator extends RunHarness {
       : await fingerprintProject(this.projectDir);
     this._log('orchestrator', 'info', `auto: fingerprint ${Buffer.byteLength(fingerprint, 'utf8')} B`);
     const extras = await this._autoExtras();
-    const taskText = this.pipeline?.promptText || this.opts.prompt || '';
+    // Plan 03 (03-1b Δ3): a plan-only run has no request; the plan, capped like any task text, is what Auto classifies.
+    const taskText = this.pipeline?.promptText || this.opts.prompt
+      || ((await readPlanCopy(this.pipeline, await this._collectExtras()))?.text || '').slice(0, TASK_TEXT_CAP);
     const classify = this._classify || ((input) => classifyTask(input));
     for (;;) {
       this._checkAbort();
@@ -431,7 +469,7 @@ export class GraphOrchestrator extends RunHarness {
       }
       let outcome;
       try {
-        outcome = await this._autoRound({ registry, models, requireModel, model, fingerprint, extras, taskText, classify: classifyFor, round });
+        outcome = await this._autoRound({ registry, models, requireModel, model, effort, fingerprint, extras, taskText, classify: classifyFor, round });
       } catch (err) {
         if (isAbort(err) || isPause(err)) throw err;
         if (pending && err instanceof ShapeError) {
@@ -480,7 +518,7 @@ export class GraphOrchestrator extends RunHarness {
         this._auto.pending = null;                       // answered: the next round classifies afresh
         this._auto.feedback.push(answer.text);
         this._auto.prior = shape;
-        this._log('orchestrator', 'info', `auto: revise — ${clipMiddle(answer.text, 200)}`);
+        this._log('orchestrator', 'info', `auto: revise; ${clipMiddle(answer.text, 200)}`);
         // PR #434 review, finding 2: until the NEXT round's own stamp the feedback lives only in
         // memory, and that round opens with a 60–120 s classifier call. A hard kill in that
         // window (ui/server.mjs shutdown() never pauses runs; the boot reconcile keeps the row's
@@ -494,7 +532,7 @@ export class GraphOrchestrator extends RunHarness {
   }
 
   /** One round: classifier call (one assembler-driven retry), match, proposal. */
-  async _autoRound({ registry, models, requireModel = false, model, fingerprint, extras, taskText, classify, round }) {
+  async _autoRound({ registry, models, requireModel = false, model, effort, fingerprint, extras, taskText, classify, round }) {
     const runEngine = this.claude.engine || 'claude';
     const helper = helperEngineFor(runEngine);
     const input = {
@@ -502,6 +540,8 @@ export class GraphOrchestrator extends RunHarness {
       engine: helper,                                  // the classifier's own spawn: Claude on a Cursor run
       domain: 'coding',                                // the domain the assembler stamps: coding + shared + general agents are offered
       humanInLoop: this.humanInLoop, feedback: [...this._auto.feedback], priorShape: this._auto.prior,
+      // Plan 03 C6: a run given a plan answers Auto's own recipe in its first round; after Revise the classifier decides.
+      givenPlan: !!this.pipeline?.planRef && this._auto.feedback.length === 0,
       // D6 amendment (2026-09-07): the classifier may Grep/Glob/Read the RUN'S OWN checkout to
       // size the change — this.runCwd is set by _setupRunRoot before the run() hook
       // and rehydrated by _reattachCheckouts before the resume() hook. It is never the
@@ -509,7 +549,7 @@ export class GraphOrchestrator extends RunHarness {
       // falls back to the scratch dir, text-only, exactly as before. (A workspace run adds
       // `workspace` (members + each checkout, ./repos/<key> under a detached run root) and,
       // under legacy mode, the non-primary worktrees as `addDirs`.)
-      model, cwd: this.runCwd || this.pipeline.dir, repoLook: !!this.runCwd, mock: this.claude.mock,
+      model, ...(effort ? { effort } : {}), cwd: this.runCwd || this.pipeline.dir, repoLook: !!this.runCwd, mock: this.claude.mock,
       ...(helper === runEngine && this.claude.bin ? { bin: this.claude.bin } : {}),   // the run's bin is the run engine's
       ...this._autoWorkspaceInput(),
       // Stop OR pause ends the call (the same composition every node spawn uses).
@@ -572,7 +612,7 @@ export class GraphOrchestrator extends RunHarness {
       // the run log is then the only place the user can learn why the run used models they
       // never picked, so say it here regardless of the switch.
       if (ignoredProjectOverrides) {
-        this._log('orchestrator', 'warn', `auto: this project's saved per-node/wire settings for "${match.candidate.name}" (${match.candidate.id}) are not applied — Auto owns the tuning`);
+        this._log('orchestrator', 'warn', `auto: this project's saved per-node/wire settings for "${match.candidate.name}" (${match.candidate.id}) are not applied; Auto owns the tuning`);
       }
     }
     const proposal = buildProposal({
@@ -584,7 +624,7 @@ export class GraphOrchestrator extends RunHarness {
       isWorkspace: this.isWorkspace, members: this.isWorkspace ? this.members.map((m) => m.projectName || m.projectKey) : [],
     });
     this._log('orchestrator', 'info',
-      `auto: round ${round} proposed "${proposal.name}" (${Object.keys(proposal.nodes).length} agents) — ${match ? `same shape as saved workflow "${match.candidate.name}" (${match.candidate.id})` : 'no saved workflow has this shape; Accept saves a new one'}`);
+      `auto: round ${round} proposed "${proposal.name}" (${Object.keys(proposal.nodes).length} agents); ${match ? `same shape as saved workflow "${match.candidate.name}" (${match.candidate.id})` : 'no saved workflow has this shape; Accept saves a new one'}`);
     return { proposal, template, match, tunables, shape: assembled.shape };
   }
 
@@ -631,7 +671,7 @@ export class GraphOrchestrator extends RunHarness {
       // (both keyed by the assembled node ids) onto the twin's node ids.
       const late = findEquivalentWorkflow(template, await autoCandidates());
       if (late) {
-        this._log('orchestrator', 'info', `auto: saved workflow "${late.candidate.name}" (${late.candidate.id}) appeared while the proposal was open — reusing it`);
+        this._log('orchestrator', 'info', `auto: saved workflow "${late.candidate.name}" (${late.candidate.id}) appeared while the proposal was open; reusing it`);
         match = late;
         tunables = remapTunables(tunables, late.nodeMap);
         answer = { ...answer, nodes: remapTunables(answer.nodes || {}, late.nodeMap) };
@@ -651,9 +691,12 @@ export class GraphOrchestrator extends RunHarness {
     const overlayNodes = {};
     for (const [nodeId, sel] of Object.entries(tunables || {})) overlayNodes[nodeId] = { ...sel };
     for (const [nodeId, sel] of Object.entries(answer.nodes || {})) overlayNodes[nodeId] = { ...(overlayNodes[nodeId] || {}), ...sel };
+    // I2: run exactly the graph the twin was matched on. autoCandidates offers a versioned row as its version in use
+    // (runnableOf); pinning that number keeps the node ids the tunables were remapped onto, even if Use moved meanwhile.
+    const use = match && Number.isInteger(match.candidate.versionNo) ? match.candidate.versionNo : 'live';
     const resolved = await resolveGraph(this.projectDir, workflowId, registry, this.agentsDir, {
-      engine: this.claude.engine || 'claude', runModel: this.claude.model || null, isWorkspace: this.isWorkspace, overlay: { nodes: overlayNodes }, ignoreProjectOverrides: true, scripts: this.scriptRegistry,
-      claudeAuth: this._resolveClaudeAuth(),
+      use, engine: this.claude.engine || 'claude', runModel: this.claude.model || null, isWorkspace: this.isWorkspace, overlay: { nodes: overlayNodes }, ignoreProjectOverrides: true, scripts: this.scriptRegistry,
+      claudeAuth: this._autoAuthState && this._resolveClaudeAuth() ? async () => ({ state: this._autoAuthState }) : this._resolveClaudeAuth(),
     });
     if (!this.humanInLoop) {
       // spec D3: no agent may stop the run to ask (generic — every agent node).
@@ -661,16 +704,21 @@ export class GraphOrchestrator extends RunHarness {
     }
     this.workflowId = workflowId;
     this._adoptResolvedGraph(resolved);
+    // An Auto run uses one harness: a pin to another one in the adopted workflow was dropped; said once, here.
+    this._noteAutoPins(resolved.nodes);
     // Auto picks runnable models itself and skips the user slots, so it has no user-set model to refuse
     // (signInBlocked is ignored); a dropped factory default is still said once.
     await this._noteFactoryFallbacks(resolved.factoryNotes);
     const manifest = buildGraphManifest(this.resolved.template, this.resolved.agentsByKey, {
       overlays: { nodes: this.resolved.nodeCtx, wires: this.resolved.wires }, scripts: this.resolved.scriptsByKey,
+      engine: this.claude.engine || 'claude',
     });
     // A fallback records what it saved (`saved`) and why (`reason`) beside via 'fallback'.
     manifest.auto = fallback
       ? { status: 'decided', via: 'fallback', saved: via, reason: fallback, rounds: round, humanInLoop: this.humanInLoop, workflowId }
       : { status: 'decided', via, rounds: round, humanInLoop: this.humanInLoop, workflowId };
+    // D8: the named version this run used, as the non-Auto path records it (_buildManifest).
+    if (Number.isInteger(resolved.versionNo)) manifest.workflowVersion = { no: resolved.versionNo };
     this._preflightAgentKeys(this.resolved.agentKeys);
     this._preflightScriptKeys(this.resolved.scriptKeys);
     await this._preflightScriptRuntimes();
@@ -689,10 +737,10 @@ export class GraphOrchestrator extends RunHarness {
     this._emit('state', this.getState());
     await this._persist();
     if (fallback) {
-      await appendAudit(this.pipeline.dir, `Auto workflow: the classifier was unreachable (${fallback}) — running the default workflow **${name}** (${via === 'reused' ? `saved workflow ${workflowId}` : `saved as ${workflowId}`}).`).catch(() => {});
+      await appendAudit(this.pipeline.dir, `Auto workflow: the classifier was unreachable (${fallback}); running the default workflow **${name}** (${via === 'reused' ? `saved workflow ${workflowId}` : `saved as ${workflowId}`}).`).catch(() => {});
     } else {
       this._log('orchestrator', 'info', `auto: accepted → "${name}" (${workflowId}, ${via})`);
-      await appendAudit(this.pipeline.dir, `Auto workflow: **${name}** — ${via === 'reused' ? `reusing saved workflow ${workflowId}` : `saved as ${workflowId}`}.`).catch(() => {});
+      await appendAudit(this.pipeline.dir, `Auto workflow: **${name}**; ${via === 'reused' ? `reusing saved workflow ${workflowId}` : `saved as ${workflowId}`}.`).catch(() => {});
     }
     return { manifest, agentKeys: new Set(this.resolved.agentKeys), workflow: { id: workflowId, name: this.resolved.template.name || name } };
   }
@@ -711,7 +759,7 @@ export class GraphOrchestrator extends RunHarness {
         onRetry: ({ attempt, cls, delayMs, err }) => {
           spent += Number(err?.costUsd) || 0;
           this._log('orchestrator', 'warn',
-            `auto: classifier ${cls} — retrying in ${Math.round(delayMs / 100) / 10}s (retry ${attempt}/${HELPER_RETRY_ATTEMPTS}): ${firstLine(err?.detail || err?.message)}`);
+            `auto: classifier ${cls}; retrying in ${Math.round(delayMs / 100) / 10}s (retry ${attempt}/${HELPER_RETRY_ATTEMPTS}): ${firstLine(err?.detail || err?.message)}`);
         },
       });
       if (spent) res.costUsd = (Number(res.costUsd) || 0) + spent;
@@ -742,7 +790,7 @@ export class GraphOrchestrator extends RunHarness {
     }
     const match = findEquivalentWorkflow(assembled.template, await autoCandidates());
     this._log('orchestrator', 'warn',
-      `auto: the workflow classifier failed (${cls}) after ${HELPER_RETRY_ATTEMPTS} retries — running the default workflow "${match ? match.candidate.name : assembled.shape.name}" instead: ${cause}`);
+      `auto: the workflow classifier failed (${cls}) after ${HELPER_RETRY_ATTEMPTS} retries; running the default workflow "${match ? match.candidate.name : assembled.shape.name}" instead: ${cause}`);
     return this._autoAdopt({
       template: match ? match.candidate : assembled.template, match,
       tunables: match ? remapTunables(assembled.tunables, match.nodeMap) : assembled.tunables,
@@ -754,7 +802,10 @@ export class GraphOrchestrator extends RunHarness {
   /** Attached files as the classifier sees them: names, plus the first 2 KB of text files. */
   async _autoExtras() {
     const out = [];
+    // Plan 03 (03-1b Δ4): the plan's copy is the task, not an attached file: Auto never sees the plan twice.
+    const planCopy = this.pipeline?.planRef ? planCopyName(this.pipeline.planRef.sha256) : null;
     for (const f of await this._collectExtras()) {
+      if (f.name === planCopy) continue;
       const ext = extname(f.name).toLowerCase();
       let text;
       if (['.md', '.txt', '.json', '.yaml', '.yml', '.csv', '.toml'].includes(ext)) {
@@ -807,6 +858,8 @@ export class GraphOrchestrator extends RunHarness {
    */
   _adoptResolvedGraph(resolved) {
     this.resolved = { ...resolved, nodeCtx: resolved.nodes };
+    // The run judges its own resolved graph from here on (RunHarness#_checkNodes), not an early or frozen copy.
+    this._gateNodes = null;
   }
 
   /** The sign-in seam resolveGraph probes with: an injected `claudeAuth` always; the real probe only off mock, so a mock
@@ -824,13 +877,28 @@ export class GraphOrchestrator extends RunHarness {
    *  the pick-drop warnings, so the resume point carries them and a resume never logs them again. */
   async _noteFactoryFallbacks(notes) {
     if (!notes?.length) return;
-    const lines = factoryFallbackLines(notes, await this._modelLabels());
+    const lines = factoryFallbackLines(notes, await this._modelLabels(), { effort: false });
     this._pickWarnings = [...(this._pickWarnings || []), ...lines];
     this.state.warnings = [...new Set([...lines, ...(this.state.warnings || [])])];
     for (const line of lines) {
       this._log('orchestrator', 'warn', line);
       this._pendingAudits.push(`${line}.`);
     }
+  }
+
+  /** The Auto warnings (role-slots autoPinWarnings): one line per pin to another harness the adopted workflow named,
+   *  logged, audited and kept with the pick warnings, as _noteFactoryFallbacks keeps its lines. Synchronous.
+   *  @returns {string[]} the lines */
+  _noteAutoPins(nodeCtx) {
+    const lines = autoPinWarnings(nodeCtx, { engine: this.claude.engine || 'claude', roleLabel: declaredRoleLabel });
+    if (!lines.length) return lines;
+    this._pickWarnings = [...(this._pickWarnings || []), ...lines];
+    this.state.warnings = [...new Set([...lines, ...(this.state.warnings || [])])];
+    for (const line of lines) {
+      this._log('orchestrator', 'warn', line);
+      this._pendingAudits.push(`${line}.`);
+    }
+    return lines;
   }
 
   /** The run warnings for the picks this run's engine dropped (role-slots pickDropWarnings), kept in `_pickWarnings`
@@ -898,7 +966,7 @@ export class GraphOrchestrator extends RunHarness {
       if (!key || Object.hasOwn(reg, key)) continue;
       const plugin = findDisabledPluginFor(key, 'scripts');
       missing.push(plugin
-        ? `script "${key}" comes from disabled plugin "${plugin}" — enable it`
+        ? `script "${key}" comes from disabled plugin "${plugin}"; enable it`
         : `script "${key}" is not installed (removed plugin?)`);
     }
     if (missing.length) {
@@ -970,14 +1038,18 @@ export class GraphOrchestrator extends RunHarness {
     // gate runs before the restore); a fresh run did it beside the engine gate. Either way, once.
     if (resuming) for (const line of await this._sessionGate()) await appendAudit(this.pipeline.dir, line);
     const { ports, loops } = this.resolved;
-    this.extrasFiles = await this._collectExtras();
+    // Plan 03 C5: a run given a plan reads its copy on every _engineRun (a resumed run renders the same bytes); the
+    // copy is the document's ## Plan, so it is left out of the attached files. A missing copy stops the run.
+    const allExtras = await this._collectExtras();
+    const plan = await readPlanCopy(this.pipeline, allExtras);
+    this.extrasFiles = plan ? allExtras.filter((e) => e.path !== plan.path) : allExtras;
     // The task document is pre-rendered ONCE: the Task card publishes it and
     // every entry agent binds that same file. Byte-identical to v1's seeded task
     // file (the same renderer), so the Task card's document matches what v1
     // handed its entry node.
     // A Memory defragment run appends the scope's health (run-harness.mjs _defragBrief — '' on
     // every other run, so their document stays byte-identical).
-    this._taskArtifact = { text: renderPromptArtifact(this.pipeline.promptText, this.extrasFiles) + await this._defragBrief() };
+    this._taskArtifact = { text: renderPromptArtifact(this.pipeline.promptText, this.extrasFiles, plan) + await this._defragBrief() };
     // Requirements features attached at start: nothing runs until the person agrees to every one that is not Ready.
     await this._attachedAgreementGate();
     // Session groups (Task 45): one SessionHost per session the gate resolved; the kill switch builds nothing (C36).
@@ -1023,13 +1095,11 @@ export class GraphOrchestrator extends RunHarness {
       // The scheduler's log is ONE-ARG (`log(QUIESCENCE_WARNING)`, scheduler.mjs:936).
       log: (line, attrs = null) => this._log('orchestrator', 'warn', String(line), attrs),
       onSliceSkip: ({ nodeId, taskId, title, executionId }) => {
-        const line = `${nodeId}: task "${title || taskId}" already finished in the earlier attempt — not run again.`;
+        const line = `${nodeId}: task "${title || taskId}" already finished in the earlier attempt; not run again.`;
         this._log('orchestrator', 'info', line, { nodeId, executionId });
         void appendAudit(this.pipeline.dir, line).catch(() => {});
       },
       sliceWorkKept: (row) => this._sliceWorkKept(row),
-      // Shape it first (spec D2/D12): node approval stops are armed only for a run that carries `shape`.
-      approvalStops: Boolean(this.runShape),
       // 4.1: a failure or stop waits for siblings to take their SIGTERM→SIGKILL before teardown.
       settleGraceMs: sigkillGraceMs() + 2000,
     });
@@ -1200,14 +1270,7 @@ export class GraphOrchestrator extends RunHarness {
         completed: s.status === 'done',
       })),
       planVersion: this._planVersion,
-      ...(this._planRevise ? { planRevise: { ...this._planRevise } } : {}),
-      ...(this._planConcernAnswer ? { planConcernAnswer: { ...this._planConcernAnswer } } : {}),
-      ...(this._planAwayApproved ? { planAwayApproved: { ...this._planAwayApproved } } : {}),
-      ...(Object.keys(this._planConcernSeen).length ? { planConcernSeen: { ...this._planConcernSeen } } : {}),
-      ...(this._planConcernHeld ? { planConcernHeld: jsonClone(this._planConcernHeld) } : {}),
       ...(this.state.roleReviews ? { roleReviews: jsonClone(this.state.roleReviews) } : {}),
-      ...(this._slicingDone ? { slicingDone: true } : {}),
-      ...(this._outlineRevise ? { outlineRevise: this._outlineRevise } : {}),
       ...(this._pickWarnings?.length ? { pickWarnings: [...this._pickWarnings] } : {}),
       // money-saved §3.1: the cursor at the last completed terminal (paused executions never
       // advance it), so a resume credits the paused execution's pre-pause work at its terminal.
@@ -1220,6 +1283,12 @@ export class GraphOrchestrator extends RunHarness {
       ...this._resumePointClaude(),
       // A run started as mock (a per-request `mock: true`) resumes as mock (the harness constructor).
       ...(this.claude.mock ? { mock: true } : {}),
+      // Where the run executes (e2b only; a local point gains no key). Before the sandbox exists (a pause in
+      // setup or in the capacity queue) the kind alone, so the run never resumes as local. A resumed run that
+      // pauses again before it reconnected keeps the saved record (its parked sandbox).
+      ...(this.execEnv ? { execEnv: this.execEnv.resumeRecord() }
+        : this._savedExecEnv ? { execEnv: this._savedExecEnv }
+        : this.execEnvKind && this.execEnvKind !== 'local' ? { execEnv: { kind: this.execEnvKind } } : {}),
       workflowId: this.workflowId,
       // Auto workflow: the decision state while UNDECIDED (spec §5.6); null once
       // the graph is adopted (workflowId is then the real id) and on saved workflows.
@@ -1238,9 +1307,7 @@ export class GraphOrchestrator extends RunHarness {
       ...(this.mcpOptOut?.length ? { mcpOptOut: [...this.mcpOptOut] } : {}),   // MCP registry §6.2: resume re-resolves minus it
       memoryScope: this.memoryScope || null,   // agent memory §7.3: a paused defrag resumes with ONE scope (B10)
       ...(this.memoryOff ? { noMemory: true } : {}),   // #943: a run started without memory resumes without it
-      ...(this.runShape ? { shape: this.runShape } : {}),
       ...(this.attachedRequirements.length ? { attachedRequirements: this.attachedRequirements.map((f) => ({ ...f })) } : {}),
-      ...(this.state.shaping ? { shaping: jsonClone(this.state.shaping) } : {}),
       checkpointRef: this.checkpointRef || null,
       checkpointRefs: { ...this.checkpointRefs },
       workspace: this.isWorkspace ? { projects: this._workspaceProjects() } : null,
@@ -1252,6 +1319,11 @@ export class GraphOrchestrator extends RunHarness {
       ...(this._net ? { network: { ...this._net } } : {}),
       ...(this.auto ? { runAuto: true } : {}),
       ...(this.limitEngine ? { limitEngine: this.limitEngine } : {}),
+      // #1450: the model a 'model_confirm' pause waits on, a usage limit's model and scope, and the run's confirmations.
+      ...(this.modelConfirm ? { modelConfirm: { ...this.modelConfirm } } : {}),
+      ...(this.limitModel ? { limitModel: this.limitModel } : {}),
+      ...(this.limitScope ? { limitScope: this.limitScope } : {}),
+      ...(this._confirmedModels?.length ? { confirmedModels: [...this._confirmedModels] } : {}),
       // The EFFECTIVE instruction at dispatch time (post in-worktree graph
       // build), not the detect-time tools.instruction.
       toolInstruction: this.toolInstruction ?? '',
@@ -1270,7 +1342,8 @@ export class GraphOrchestrator extends RunHarness {
       ...(this.claude.model ? { model: this.claude.model } : {}),
       ...(this.claude.effort ? { effort: this.claude.effort } : {}),
       ...(engine ? { engine } : {}),
-      ...(engine && this._allowUnguardedEngine ? { allowUnguardedEngine: true } : {}),
+      // The consent rides while some step runs on a harness that needs it, a Claude-default run included.
+      ...((engine || this._harnessPlan().engines.some((e) => e !== 'claude')) && this._allowUnguardedEngine ? { allowUnguardedEngine: true } : {}),
       ...(this._modelForAll && this.claude.model ? { modelForAll: true } : {}),
     };
     return Object.keys(c).length ? { claude: c } : {};
@@ -1342,7 +1415,7 @@ export class GraphOrchestrator extends RunHarness {
         const n = (payload.issues || []).length;
         appendAudit(
           this.pipeline.dir,
-          `Loop on wire ${payload.wireId} (${payload.nodeId}) spent after its last round: sent to approval with ${n} open issue(s).`,
+          `Loop on wire ${payload.wireId} (${payload.nodeId}) spent after its last round: passed on with ${n} open issue(s).`,
         ).catch(() => {});
       } else if (payload.status !== 'held' && this.pipeline) {
         appendAudit(
@@ -1401,7 +1474,6 @@ export class GraphOrchestrator extends RunHarness {
    * and reattach() re-asks it on resume. On stop the scheduler is aborted.
    */
   _schedulerAsk(q) {
-    if (q.kind === PLAN_ASK_KIND) return this._planAsk(q);
     // A gate takes exactly "another" or "continue" (2.1): anything else leaves the question open
     // (answer() refuses it), so a typo or a wrapper object can never continue past open issues.
     const ask = q.kind === 'gate' ? { ...q, validate: gateAnswer } : q;
@@ -1412,261 +1484,15 @@ export class GraphOrchestrator extends RunHarness {
       },
       (err) => {
         if (isPause(err) || this.pauseRequested) this._scheduler?.pause();
-        else this._scheduler?.abort();
+        else {
+          // Keep the real cause (an Away mode refusal, a lost sandbox): without it the run rethrows the generic
+          // 'a graph execution failed'. A stop keeps its own path (the abort signal names it).
+          if (!isAbort(err)) this._graphError ||= markTerminal(err);
+          this._scheduler?.abort();
+        }
         return new Promise(() => {});   // never settles: the hold survives (see above)
       },
     );
-  }
-
-  _planAsk(q) {
-    // A revise answered just before a pause (F19): its snapshot was frozen out, so the resume re-raises the same ask.
-    // Replay the saved answer before any shape check or ask. Any other id means the stash is stale.
-    if (this._planRevise && this._planRevise.id === q.id) {
-      const { path } = this._planRevise;
-      this._planRevise = null;
-      // The point can be persisted before the feedback write lands (a parallel sibling lets run() finish 'paused'
-      // first, F19). If that write then failed, the file is missing: ask again instead of binding a dead path.
-      return access(path).then(
-        () => {
-          this._log('orchestrator', 'info', `plan approval ${q.id}: revise replayed after a pause (${path})`);
-          return { decision: 'revise', path };
-        },
-        () => this._planAsk(q),
-      );
-    }
-    this._planRevise = null;
-    // Away's approve, answered just before a pause, the same way: deciding again would store a second record, spend a
-    // second answer, and could hit the limit and lose it. Kept until another id: a replay can be paused too.
-    if (this._planAwayApproved?.id === q.id) {
-      this._answeredBy.set(q.id, NIGHT_ACTOR);
-      this._log('orchestrator', 'info', `plan approval ${q.id}: Away mode's approve replayed after a pause`);
-      return Promise.resolve({ decision: 'approve' });
-    }
-    this._planAwayApproved = null;
-    const spec = this._approveSpec(q.nodeId);
-    if (spec?.check === 'criteria') return this._criteriaAsk(q, spec);
-    let check = null;
-    // #990 slice 3: the last round's conflicts; the person's picks for them ride any decision, and are never required.
-    const conflicts = currentPass(this.state.roleReviews)?.rounds.at(-1)?.conflicts || [];
-    // Shaper requirements s3 (D4): findings naming an agreed requirement ride this ask as one concern, never a loop.
-    // Derived from the saved role reviews, so a resume re-raises the same concern.
-    const concern = requirementConcernOf(currentPass(this.state.roleReviews)?.rounds);
-    const asked = (async () => {
-      check = await this._planCheck(q.plan?.file);
-      const coverage = spec?.coverage ? await this._planCoverage(q, spec.coverage) : null;
-      this._shapingRound(q, check, coverage);
-      const sl = this.runShape?.slice;
-      const outlineChange = await this._outlineChangeText();
-      // Shaper s5 (D12): notes from the chat force the stop, like outlineChange.
-      const notes = (await this._shapeSliceScope())?.notes || [];
-      if (sl && sl.index > 1) {
-        // D19: plan once, confirm later: the plan stops only when its check fails or the planner says the slice
-        // cannot be built as outlined. A missing check (null: it errored) stops too.
-        if (check?.ok === true && !outlineChange && !notes.length && !concern) {
-          this._log('orchestrator', 'info', `plan approval ${q.id}: approved (the plan passed its checks)`);
-          await appendAudit(this.pipeline.dir, 'Plan approval **approve** (the plan passed its checks).').catch(() => {});
-          return { decision: 'approve' };
-        }
-        const why = outlineChange ? 'the planner says this slice cannot be built as outlined'
-          : notes.length ? 'the chat added notes to this run'
-          : concern ? 'a reviewer raised a requirement concern' : 'the shape check did not pass';
-        await appendAudit(this.pipeline.dir, `Plan approval held: ${why}.`).catch(() => {});
-      }
-      const perspectives = this._shapePerspectives();
-      return this._enqueueAsk(() => this._ask({
-        id: q.id, kind: PLAN_ASK_KIND, nodeId: q.nodeId, executionId: q.executionId, ...(concern ? { concern } : {}),
-        // coverage: null = it could not be read, which is not "no coverage configured"; Away sends it back (planRule).
-        plan: { ...q.plan, nodeId: q.nodeId, check, perspectives, ...(spec?.coverage ? { coverage } : {}), ...(outlineChange ? { outlineChange } : {}), ...(notes.length ? { notes } : {}),
-          ...(conflicts.length ? { openConflicts: conflicts.length } : {}) },
-        validate: (raw) => validatePlanAnswer(raw, { revisable: q.plan?.revisable === true, perspectives, conflicts }),
-      }));
-    })();
-    return asked.then(
-      async (payload) => {
-        if (payload?.decision === 'approve' && this.answeredBy(q.id) === NIGHT_ACTOR) this._planAwayApproved = { id: q.id };   // before any await: the pause window
-        this._shapingDecision(q, payload);
-        if (payload?.decision === 'stop') {
-          this._log('orchestrator', 'info', `plan approval ${q.id}: stop`);
-          this.stop(this.answeredBy(q.id));
-          this._scheduler?.abort();
-          return new Promise(() => {});
-        }
-        if (payload?.decision === 'revise') {
-          if (Array.isArray(payload.perspectives)) this._setShapePerspectives(payload.perspectives);
-          const path = join(this.pipeline.dir, `plan-feedback-${q.plan.round}.md`);
-          // Stash BEFORE the write (F19): a pause-time resume point built while the write is pending must carry it.
-          // Persisted with the resume point; replayed only if a pause re-raises this same ask.
-          this._planRevise = { id: q.id, path };
-          // Keep the real cause: the run rethrows _graphError, else a generic 'a graph execution failed'.
-          const picked = conflictClarifications(conflicts, payload.conflicts);
-          const answered = picked.length ? `${payload.feedback}\n\nDecisions made so far:\n\n${picked.join('\n')}` : payload.feedback;
-          const feedback = concern ? answered + requirementConcernFeedbackSection(concern) : answered;
-          try { await writeFile(path, renderPlanFeedback(feedback, q.plan.file), 'utf8'); }
-          catch (err) { this._planRevise = null; this._graphError ||= err; throw err; }
-          this._shapeRec?.revises.push({ round: q.plan.round, by: payload.source === 'check' ? 'check' : 'person' });
-          this._log('orchestrator', 'info', `plan approval ${q.id}: revise (${path})`);
-          return { decision: 'revise', path };
-        }
-        // D28: the approved round's shape score
-        if (payload?.decision === 'approve' && this._shapeRec) this._shapeRec.shapeScore = shapeScoreOf(check);
-        if (payload?.decision === 'approve') await this._recordConflictPicks(q, conflicts, payload.conflicts);
-        if (payload?.decision === 'approve' && concern) {
-          await appendAudit(this.pipeline.dir, `Requirement concern overridden: ${concern.requirements.join(', ')} kept as agreed.`).catch(() => {});
-        }
-        return payload;                              // { decision:'approve' } | { decision:'withdrawn' }
-      },
-      (err) => {
-        if (isPause(err) || this.pauseRequested) this._scheduler?.pause();
-        else this._scheduler?.abort();
-        return new Promise(() => {});
-      },
-    );
-  }
-
-  /** The node's `config.approve`, or null. */
-  _approveSpec(nodeId) {
-    return (this.resolved?.template?.nodes || []).find((n) => n.id === nodeId)?.config?.approve || null;
-  }
-
-  /** The file bound to an input of a held node: its execution's binding, else the token latched on the input. */
-  _heldInputPath(q, port) {
-    const snap = this._graphSnapshot;
-    const exec = (snap?.execs || []).find((e) => e.executionId === q.executionId);
-    return exec?.bindings?.[port]?.path || snap?.tokens?.[`${q.nodeId}.${port}`]?.path || null;
-  }
-
-  /** Which criteria of the held node's `port` input the held plan covers (coverage.mjs); null when either is unreadable. */
-  async _planCoverage(q, port) {
-    const path = this._heldInputPath(q, port);
-    if (!path || !q.plan?.file) return null;
-    try {
-      const list = criteriaList(this._sliceCriteria(await readFile(path, 'utf8')));
-      return coverageOf(list.map((c) => c.id), await readFile(q.plan.file, 'utf8'), { texts: Object.fromEntries(list.map((c) => [c.id, c.text])) });
-    } catch { return null; }
-  }
-
-  /** Shaper: a sliced feature's run checks only its own slice's agreed criteria. The planning run (slice 1) is bound
-   *  to the file of every agreed id, so the text is narrowed to the slice's ids; identity without agreed requirements. */
-  _sliceCriteria(text) {
-    const sl = this.runShape?.slice;
-    // s3 (D13): a requirements-first Changes run reworks every agreed requirement, so its text is not narrowed.
-    return sl?.outline?.agreed?.length && this.runShape.requirementsFirst !== true ? onlyCriteria(text, sliceRequirementIds(sl)) : text;
-  }
-
-  /** The held criteria document and its decisions: the criteria check (agreed ids must survive), the sink's decisions
-   *  plus the feeding role pass's conflicts (the lead's side recommended). `{ error }` when a file cannot be read. */
-  async _criteriaLoad(q, spec, conflicts, lead) {
-    try {
-      const held = await readFile(q.plan.file, 'utf8');
-      const agreedPath = spec.agreed ? this._heldInputPath(q, spec.agreed) : null;
-      const agreed = agreedPath ? criterionIds(await readFile(agreedPath, 'utf8')) : [];
-      let decisions = [];
-      if (spec.decisions) {
-        const path = this._graphSnapshot?.outputs?.[`${q.nodeId}.${spec.decisions}`]?.path;
-        if (!path) throw new Error('the decisions file was not written');
-        const text = await readFile(path, 'utf8');
-        let raw;
-        try { raw = text.trim() ? JSON.parse(text) : { decisions: [] }; } catch { throw new Error('the decisions file is not valid JSON'); }
-        const norm = normalizeDecisions(raw);
-        if (!norm.decisions.length && norm.errors.length) throw new Error(norm.errors[0]);   // every entry rejected
-        decisions = norm.decisions;
-      }
-      decisions = [...decisions, ...conflictDecisions(conflicts, { lead, after: decisions.length })];
-      return { criteria: criteriaCheck(held, { agreed }), decisions, agreed };
-    } catch (err) {
-      return { error: { message: String(err?.code === 'ENOENT' ? 'a file is missing' : err?.message || err) } };
-    }
-  }
-
-  /** An approval hold with `approve.check: 'criteria'`: the held document's criteria and decisions instead of the
-   *  plan's shape check. Approve writes the picks into its Clarifications first; revise carries them in the feedback;
-   *  `retry` (on an error ask only) reads the files again under a new ask id. Approve checks the document again (it
-   *  may have been edited during the hold) and asks again if that fails; a failed write asks again with an error, so
-   *  the picks are never lost silently. No shaping round is recorded. */
-  _criteriaAsk(q, spec) {
-    const roleNode = this._roleFindingsWire(q.nodeId)?.node;
-    const conflicts = (roleNode ? currentPass(this.state.roleReviews, { node: roleNode }) : null)?.rounds.at(-1)?.conflicts || [];
-    const lead = this.runShape?.lead || null;
-    const perspectives = this._shapePerspectives();
-    const ask = async (attempt, failed = null) => {
-      const got = failed ? { error: failed } : await this._criteriaLoad(q, spec, conflicts, lead);
-      const id = attempt ? `${q.id}-retry${attempt}` : q.id;
-      const plan = { ...q.plan, nodeId: q.nodeId, ...(got.error ? { error: got.error } : { criteria: got.criteria, decisions: got.decisions }),
-        ...(lead ? { lead } : {}) };
-      const payload = await this._enqueueAsk(() => this._ask({
-        id, kind: PLAN_ASK_KIND, nodeId: q.nodeId, executionId: q.executionId, plan,
-        validate: (raw) => validatePlanAnswer(raw, { revisable: q.plan?.revisable === true, perspectives,
-          ...(got.error ? { error: true } : { decisions: got.decisions, criteria: got.criteria }) }),
-      }));
-      if (payload?.decision === 'retry') return ask(attempt + 1);
-      const decisions = got.decisions || [];
-      const picks = payload?.decisions || validateDecisionPicks(undefined, decisions).picks;
-      if (payload?.decision === 'approve') {
-        // Before the approval resolves: the next node never reads the document without the picks.
-        let stale = false;
-        try {
-          const text = await readFile(q.plan.file, 'utf8');
-          stale = !criteriaCheck(text, { agreed: got.agreed }).ok;
-          if (!stale && decisions.length) await writeFile(q.plan.file, withClarifications(text, decisionClarifications(decisions, picks)), 'utf8');
-        } catch (err) {
-          await appendAudit(this.pipeline.dir, `Approval ${id}: the decisions could not be written (${err.message}); nothing approved.`).catch(() => {});
-          return ask(attempt + 1, { message: 'Could not save your picks. Nothing changed.' });
-        }
-        if (stale) {
-          await appendAudit(this.pipeline.dir, `Approval ${id}: the requirements changed during the hold and their check fails; asking again.`).catch(() => {});
-          return ask(attempt + 1);
-        }
-        if (decisions.length) await appendAudit(this.pipeline.dir, `Approval ${id}: ${decisions.length} decision(s) recorded.`).catch(() => {});
-      }
-      return { payload, decisions, picks, id };
-    };
-    return ask(0).then(
-      async ({ payload, decisions, picks, id }) => {
-        if (payload?.decision === 'stop') {
-          this._log('orchestrator', 'info', `approval ${q.id}: stop`);
-          this.stop(this.answeredBy(id));
-          this._scheduler?.abort();
-          return new Promise(() => {});
-        }
-        if (payload?.decision === 'revise') {
-          if (Array.isArray(payload.perspectives)) this._setShapePerspectives(payload.perspectives);
-          const path = join(this.pipeline.dir, `${q.nodeId}-feedback-${q.plan.round}.md`);
-          this._planRevise = { id: q.id, path };
-          const made = decisionClarifications(decisions, picks);
-          const feedback = made.length ? `${payload.feedback}\n\nDecisions made so far:\n\n${made.join('\n')}` : payload.feedback;
-          try { await writeFile(path, renderPlanFeedback(feedback, q.plan.file), 'utf8'); }
-          catch (err) { this._planRevise = null; this._graphError ||= err; throw err; }
-          this._log('orchestrator', 'info', `approval ${q.id}: revise (${path})`);
-          return { decision: 'revise', path };
-        }
-        return payload?.decision === 'approve' ? { decision: 'approve' } : payload;
-      },
-      (err) => {
-        if (isPause(err) || this.pauseRequested) this._scheduler?.pause();
-        else this._scheduler?.abort();
-        return new Promise(() => {});
-      },
-    );
-  }
-
-  /** #990 slice 3 (D9): the approved plan keeps the person's conflict picks in its Clarifications (idempotent across a
-   *  re-asked approval), one audit line per conflict. A failed write is audited and never blocks the approval. */
-  async _recordConflictPicks(q, conflicts, picks = []) {
-    if (!conflicts.length) return;
-    const lines = conflictClarifications(conflicts, picks);
-    if (lines.length && q.plan?.file) {
-      try { await writeFile(q.plan.file, withClarifications(await readFile(q.plan.file, 'utf8'), lines), 'utf8'); } catch (err) {
-        await appendAudit(this.pipeline.dir, `Plan approval: the decisions could not be written to the plan (${err.message}).`).catch(() => {});
-      }
-    }
-    for (const c of conflicts) {
-      const p = (picks || []).find((x) => x.id === c.id);
-      await appendAudit(this.pipeline.dir, p ? `Plan approval: ${c.id} decided: ${p.choice}.` : `${c.id} left undecided at approval`).catch(() => {});
-    }
-  }
-
-  _shapePerspectives() {
-    return Array.isArray(this.runShape?.perspectives) ? [...this.runShape.perspectives] : [...DEFAULT_PERSPECTIVES];
   }
 
   /** Slice 3: the primary project's house brief for the Project fit reviewer, rebuilt only when a source hash changed.
@@ -1677,494 +1503,13 @@ export class GraphOrchestrator extends RunHarness {
     try { return (await ensureHouseBrief({ projectKey: m.projectKey, projectDir: m.projectDir })).brief || ''; } catch { return ''; }
   }
 
-  /** Update plan (S5): the next Planner/Refine prompt and shape check use the new list; the resume point keeps it. */
-  _setShapePerspectives(perspectives) {
-    this.runShape = { ...(this.runShape || {}), perspectives: [...perspectives] };
-    if (this.state.shaping) this.state.shaping.perspectives = [...perspectives];
-  }
-
-  /** One version row per plan ask; a resume re-raises the same round, which replaces its row. */
-  _shapingRound(q, check, coverage = null) {
-    const s = this.state.shaping;
-    if (!s) return;
-    const row = { round: q.plan?.round ?? 0, file: q.plan?.file ?? null,
-      passed: Number.isFinite(check?.passed) ? check.passed : null, total: Number.isFinite(check?.total) ? check.total : null,
-      decision: null, ...(coverage ? { coverage: { ok: coverage.ok, passed: coverage.passed, total: coverage.total } } : {}) };
-    const i = s.rounds.findIndex((r) => r.round === row.round);
-    if (i >= 0) s.rounds[i] = row; else s.rounds.push(row);
-    // A person's approve answered just before a pause is not replayed: the resume re-asks the same round. Drop the stale
-    // `approved`, or the run card would show "while shaping" over an open plan ask.
-    if (s.approved && s.approved.round === row.round) s.approved = null;
-    this._emit('state', this.getState());
-  }
-
-  _shapingDecision(q, payload) {
-    const s = this.state.shaping;
-    const d = payload?.decision;
-    if (!s || (d !== 'approve' && d !== 'revise' && d !== 'stop')) return;   // 'withdrawn' (End) records nothing
-    const row = s.rounds.find((r) => r.round === q.plan?.round);
-    if (row) {
-      row.decision = d;
-      if (d === 'revise') row.feedback = String(payload.feedback || '').slice(0, SHAPING_FEEDBACK_PREVIEW);
-    }
-    if (d === 'approve') s.approved = { round: q.plan?.round ?? null, file: q.plan?.file ?? null };
-    this._emit('state', this.getState());
-  }
-
-  /** L2: the Planner may write an outline only on its first execution in a shaped, single-project, unsliced run. */
-  _slicingOffered() {
-    const s = this.runShape;
-    return Boolean(s) && s.slices !== 'off' && !s.slice && !this.isWorkspace && !this._slicingDone
-      && !this.state.shaping?.outline?.decided;
-  }
-
-  async _shapeSliceCtx(nc, ctx) {
-    const out = {};
-    const scope = await this._shapeSliceScope();
-    if (scope) out.shapeSliceScope = scope;
-    // D19: a stale outline-change.md from an earlier spawn is not this Planner's. state.shaping.rounds are the PLAN
-    // rounds: once a person was shown a plan in this run, the file is kept, so a revised plan still stops and says why.
-    if (nc.key === SLICE_PLANNER_KEY && this.runShape?.slice?.index > 1 && !ctx.resumeSessionId
-      && !(this.state.shaping?.rounds?.length)) {
-      await rm(join(this.pipeline.dir, OUTLINE_CHANGE_FILE), { force: true });
-    }
-    if (nc.key !== SLICE_PLANNER_KEY) return out;
-    // F25: ctx is rebuilt after a pause, so the Don't slice note comes from the saved shaping state, not from ctx.
-    if (this.state.shaping?.outline?.decided === 'flat') out.shapeOutlineNote = { decision: 'flat' };
-    if (this._slicingOffered()) {
-      const file = join(this.pipeline.dir, OUTLINE_FILE);
-      const rounds = this.state.shaping?.outline?.rounds || [];
-      // _execCtx already took this execution's paused session (ctx.resumeSessionId, orchestrator.mjs:1600): the
-      // outline it wrote before the pause, if any, is this Planner's own and must be kept.
-      const resuming = Boolean(ctx.resumeSessionId);
-      // A file left from an earlier spawn must not be read as this Planner's outline. Keep it once a round was
-      // asked (the loop re-asks that outline after a pause, F25) or when the paused session resumes.
-      if (!rounds.length && !resuming) await rm(file, { force: true });
-      out.shapeSlicing = { file, size: this.runShape?.size || null, ...(ctx.bindings?.requirements?.path ? { requirements: true } : {}) };
-      // A pause during a revise spawn: put the person's feedback back, and the asked round's baseline (D11).
-      const last = rounds[rounds.length - 1];
-      if (last?.decision === 'revise') out.shapeSlicing.baseline = this._outlineBaseline();
-      if (last?.decision === 'revise' && this._outlineRevise) out.shapeOutlineNote = { decision: 'revise', feedback: this._outlineRevise };
-    }
-    return out;
-  }
-
-  /** D19: the feature's Clarify answers for a later slice; empty when they cannot be read (Clarify is skipped anyway). */
-  _featureClarify() {
-    try { return featureClarify(this.runShape.slice.feature) || { questions: null, answers: null }; }
-    catch (err) { this._log('orchestrator', 'warn', `slice clarify: cannot read the feature's answers: ${err?.message || err}`); return { questions: null, answers: null }; }
-  }
-
-  /** L6: slice k's scope: the outline and what the earlier slices changed, read once per run (D14). */
-  async _shapeSliceScope() {
-    const sl = this.runShape?.slice;
-    if (!sl?.outline) return null;
-    if (this._sliceScopeCache) return this._sliceScopeCache;
-    let earlier = [];
-    if (sl.index > 1) {
-      try { earlier = await earlierSliceChanges(sl.feature, sl.index); }
-      catch (err) { this._log('orchestrator', 'warn', `slice scope: cannot read the earlier slices: ${err?.message || err}`); }
-    }
-    let notes = [];
-    if (sl.index > 1) {
-      try { notes = featureNotes(sl.feature, sl.index); }
-      catch (err) { this._log('orchestrator', 'warn', `slice scope: cannot read the feature's notes: ${err?.message || err}`); }
-    }
-    this._sliceScopeCache = { index: sl.index, total: sl.total, outline: sl.outline, earlier, notes,
-      ...(sl.index > 1 ? { outlineChangeFile: join(this.pipeline.dir, OUTLINE_CHANGE_FILE) } : {}) };
-    return this._sliceScopeCache;
-  }
-
-  /** D19: the Planner's note that this slice cannot be built as outlined, or null. */
-  async _outlineChangeText() {
-    if (!(this.runShape?.slice?.index > 1)) return null;
-    try { const t = (await readFile(join(this.pipeline.dir, OUTLINE_CHANGE_FILE), 'utf8')).trim(); return t ? t.slice(0, 4000) : null; }
-    catch { return null; }
-  }
-
-  /**
-   * Spec §3.8, L1: in slicing mode the Planner either writes its plan (no outline: it chose not to slice) or writes
-   * slices.json and stops. Ask a person, then resume the SAME session (as _questionsLoop does): slice 1's plan, the
-   * whole task (flat), or a rewritten outline (revise, at most OUTLINE_ROUNDS_MAX rounds). --yes never answers it (F3);
-   * Away mode answers it (planRule).
-   */
-  async _outlineLoop(nc, ctx, firstResult) {
-    let result = firstResult;
-    if (!ctx.shapeSlicing) return result;
-    const file = ctx.shapeSlicing.file;
-    const label = nc.meta?.displayName || nc.key || ctx.nodeId;
-    let error = null;
-    let carried = null;                                     // the edits of an approval whose feature creation failed
-    let carriedEach = null;                                 // and its Ask me before each run choice
-    let retry = 0;
-    const agreed = await this._outlineAgreed(ctx);
-    let classified = null;                                  // the spawn result whose outlineState was acted on
-    for (;;) {
-      this._checkAbort();
-      // D10: the executor classified the outline file after the spawn (outline-file.mjs); a feature-creation retry
-      // re-asks without a spawn, so a result is acted on once.
-      const state = result !== classified ? result?.outlineState : null;
-      classified = result;
-      if (state === 'flat') {                               // the Planner wrote its plan instead (also after a revise)
-        this._slicingDone = true;
-        this._retireOrphanFeature();
-        if (this.state.shaping?.outline?.rounds?.length) this._shapingOutlineDecision(null, { decision: 'flat' });
-        return result;
-      }
-      if (state === 'unchanged') await appendAudit(this.pipeline.dir, `${label}: The planner left the outline unchanged.`).catch(() => {});
-      let raw = null;
-      try { raw = JSON.parse(await readFile(file, 'utf8')); } catch (err) {
-        if (err?.code === 'ENOENT') {                       // defensive: the executor's outlineState says flat first
-          this._slicingDone = true;
-          this._retireOrphanFeature();
-          if (this.state.shaping?.outline?.rounds?.length) this._shapingOutlineDecision(null, { decision: 'flat' });
-          return result;
-        }
-        raw = { error: err?.message || String(err) };
-      }
-      const read = normalizeOutline(raw, { agreed });
-      if (!read.ok || read.outline.slices.length < 2) {
-        await appendAudit(this.pipeline.dir, `${label}: ${read.ok ? 'a one-slice outline' : `an unreadable outline (${read.error})`} — planning the whole task.`).catch(() => {});
-        this._retireOrphanFeature();
-        this._shapingOutlineDecision(null, { decision: 'flat' });
-        return this._resumeOutline(nc, ctx, { decision: 'flat' });
-      }
-      const outline = read.outline;
-      // An undecided last round is re-asked under its own number: after a pause (F25), or after a failed
-      // feature creation (then with the -e<retry> suffix). Only a decided round moves the count on.
-      const rounds = this.state.shaping?.outline?.rounds || [];
-      const last = rounds[rounds.length - 1];
-      const reasked = Boolean(last && last.decision == null);
-      const round = reasked ? last.round : rounds.length + 1;
-      const revisable = round < OUTLINE_ROUNDS_MAX;
-      const check = checkSlices(outline);
-      const id = `plan-outline-${ctx.nodeId}-${round}${retry ? `-e${retry}` : ''}`;
-      // D9: what was asked, so a revise spawn can tell an edited outline from an untouched one and a fresh plan from a stale one.
-      this._shapingOutlineRound({ round, outline, check, sha: await fileSha(file), planSha: await fileSha(planOutputOf(ctx.outputs)) });
-      if (!reasked) await appendAudit(this.pipeline.dir, `${label} proposed ${outline.slices.length} slices (outline round ${round}).`).catch(() => {});
-      const payload = await this._enqueueAsk(() => this._ask({
-        id, kind: PLAN_ASK_KIND, nodeId: ctx.nodeId, executionId: ctx.executionId,
-        plan: { nodeId: ctx.nodeId, port: 'outline', file, round, revisable, check,
-          perspectives: this._shapePerspectives(), outline, ...(error ? { error } : {}), ...(carried ? { edits: carried } : {}),
-          ...(carriedEach === true ? { approveEach: true } : {}) },          // the card's switch as it was (D19: off by default)
-        validate: (r) => validateOutlineAnswer(r, { outline, revisable }),
-      }));
-      this._checkAbort();
-      const by = this.answeredBy(id);
-      const d = payload?.decision;
-      if (d === 'withdrawn' || !d) return result;          // End arrived (_dismissPendingAsk): never respawn the Planner
-      // The decision's audit line is _auditDecision's (answer(), F32): no second line here.
-      if (d === 'stop') { this._retireOrphanFeature(); this._shapingOutlineDecision(round, payload); this.stop(by); this._checkAbort(); return result; }
-      if (d === 'revise') {
-        this._shapingOutlineDecision(round, payload);
-        this._outlineRevise = payload.feedback;             // rides the resume point: a pause mid-revise keeps it
-        error = null; carried = null; carriedEach = null; retry = 0;
-        result = await this._resumeOutline(nc, ctx, payload);
-        continue;
-      }
-      if (d !== 'approve') {
-        this._retireOrphanFeature();
-        this._shapingOutlineDecision(round, { decision: 'flat' });
-        return this._resumeOutline(nc, ctx, { decision: 'flat' });
-      }
-      const applied = applyOutlineEdits(outline, payload.edits || []);      // validated already: ok
-      applied.outline = settleLeftOut(applied.outline);                     // an id no slice placed is left out
-      if (applied.outline.slices.length < 2) {
-        this._retireOrphanFeature();
-        this._shapingOutlineDecision(round, { decision: 'flat' });
-        return this._resumeOutline(nc, ctx, { decision: 'flat' });
-      }
-      let feature;
-      try {
-        feature = createSliceFeature({
-          pipelineId: this.pipeline.id, projectDir: this.projectDir, title: this.state.title || 'Feature',
-          outline: applied.outline, proposed: outline.slices.length, merges: applied.merges, removals: applied.removals,
-          approveEach: payload.approveEach === true, perspectives: this._shapePerspectives(),
-          workflowId: this._shapePerspectives().includes('ux') ? SHAPE_UX_WORKFLOW_ID : SHAPE_WORKFLOW_ID,
-          base: this._sliceRequestBase(), replaces: this.runShape?.replaces || null, startedBy: this._runStarter(), pr: this._featurePr(),
-        });
-      } catch (err) {
-        this._log('orchestrator', 'warn', `slices: cannot create the feature: ${err?.message || err}`);
-        error = `Could not set up the later slices: ${err?.message || err}. Try again, or choose Don't slice.`;
-        carried = payload.edits?.length ? payload.edits : null;   // the card starts from them again (plan.edits)
-        carriedEach = payload.approveEach === true;               // and from the switch as it was (plan.approveEach)
-        retry += 1;
-        continue;
-      }
-      this._outlineRevise = null;
-      // The file becomes the approved outline only once the feature exists: a failed creation re-asks the outline
-      // the person saw, and plan.edits puts their merges and removals back on the card.
-      await writeFile(file, JSON.stringify(applied.outline, null, 2) + '\n', 'utf8')
-        .catch((err) => this._log('orchestrator', 'warn', `slices: cannot write the approved outline: ${err?.message || err}`));
-      this._shapingOutlineDecision(round, payload);
-      this.runShape = { ...this.runShape, slice: { feature: feature.id, index: 1, total: feature.total, outline: applied.outline } };
-      if (this.state.shaping) this.state.shaping.feature = { id: feature.id, index: 1, total: feature.total };
-      this._sliceScopeCache = null;
-      this._emit('state', this.getState());
-      this._emit('shape-feature', { id: feature.id });
-      // F47: hosts still pointed at the re-planned feature now follow replaced_by to this one: repaint them too.
-      if (this.runShape?.replaces) this._emit('shape-feature', { id: this.runShape.replaces });
-      return this._resumeOutline(nc, ctx, payload);
-    }
-  }
-
-  /** D14: every agreed requirement id of the feature, for the planner's and refiner's numbering and `Covers:` lines: a slice
-   *  run's outline (all slices', not only its own), else the bound requirements file. [] when there are none. */
-  async _shapeAgreedIds(ctx) {
-    const agreed = this.runShape?.slice?.outline?.agreed;
-    if (Array.isArray(agreed) && agreed.length) return agreed.map((a) => a.id).filter(Boolean);
-    return (await this._outlineAgreed(ctx)).map((c) => c.id);
-  }
-
-  /** The agreed criteria the Planner's `requirements` input holds, for the outline; [] without one or when unreadable. */
-  async _outlineAgreed(ctx) {
-    const path = ctx.bindings?.requirements?.path;
-    if (!path) return [];
-    try { return criteriaList(await readFile(path, 'utf8')); } catch (err) {
-      this._log('orchestrator', 'warn', `slices: cannot read the agreed requirements: ${err?.message || err}`);
-      return [];
-    }
-  }
-
-  /** #990 s5 (D1): an implementer below a plan approval stop — a code side-effect node whose `plan` input is wired from a
-   *  node with an `approve` plan config, in a run whose approval stops are armed. Slices, role slices and fix-mode
-   *  executions never raise one. */
-  _planConcernCtx(nc, ctx) {
-    if (!this.runShape || nc.meta?.sideEffect !== 'code' || ctx.slice || ctx.role || ctx.bindings?.fix) return null;
-    const tpl = this.resolved?.template || {};
-    const wire = (tpl.wires || []).find((w) => w.to?.node === ctx.nodeId && w.to?.port === 'plan');
-    const src = wire && (tpl.nodes || []).find((n) => n.id === wire.from.node);
-    if (src?.config?.approve?.kind !== PLAN_ASK_KIND) return null;
-    return { file: join(this.pipeline.dir, planConcernFileName(ctx.nodeId, ctx.ordinal)), approvalNodeId: src.id };
-  }
-
-  /** True when concern `id` was already decided as Approve (by a person, Away mode or --yes): its execution is the override re-run. */
-  _planConcernOverridden(id) {
-    return this._planConcernSeen[id] === 'decided' && this._planConcernHeld?.id === id
-      && (this.auto || (this._planConcernAnswer?.id === id && this._planConcernAnswer.payload?.decision === 'approve'));
-  }
-
-  /** D8: { none, stale? } | { concern } | { error }. Containment first (a symlink is resolved before anything is
-   *  trusted), then freshness of the REAL file, then the contract. */
-  async _readPlanConcern(file, sinceMs) {
-    const real = await realpath(file).catch(() => null);
-    if (!real) return { none: true };                           // not written (or a dangling link)
-    const root = await realpath(this.pipeline.dir).catch(() => null);
-    if (!root || !real.startsWith(root + sep)) return { error: 'outside the pipeline dir' };
-    const st = await stat(real).catch(() => null);
-    if (!st || (Number.isFinite(sinceMs) && st.mtimeMs < sinceMs)) return { none: true, stale: Boolean(st) };
-    let raw;
-    try { raw = JSON.parse(await readFile(real, 'utf8')); } catch (err) { return { error: `unreadable: ${err?.message || err}` }; }
-    const n = normalizePlanConcern(raw);
-    return n.ok ? { concern: n.concern } : { error: n.error };
-  }
-
-  /** #990 s5: the implementer said the plan's design is wrong. Re-raise the plan approval (kind 'plan', a `concern`
-   *  field): Ask for changes (revise) rewinds to the Planner (D4); Approve builds as written (D5). A concern always
-   *  stops (D7); --yes overrides it without an ask (D6), and Away mode approves the ask and flags it (planRule). */
-  async _planConcernLoop(nc, ctx, result) {
-    const pc = ctx.planConcern;
-    if (!pc || result?.paused || result?.error) return result;
-    const label = nc.meta?.displayName || nc.key || ctx.nodeId;
-    const id = planConcernAskId(ctx);
-    const read = await this._readPlanConcern(pc.file, ctx.startedMs);
-    // A resumed execution gets a new startedMs and its resumed session need not write the file again: the concern
-    // read before the pause is carried in the resume point (D9).
-    const held = read.none && this._planConcernHeld?.id === id ? this._planConcernHeld.concern : null;
-    if (read.none && !held) {
-      if (read.stale) this._log('orchestrator', 'info', `${label}: ${pc.file} predates this execution — not read`);
-      return result;
-    }
-    if (!held && !read.concern) {
-      await appendAudit(this.pipeline.dir, `${label}: plan-concern.json ignored (${read.error}).`).catch(() => {});
-      return result;
-    }
-    const concern = held || read.concern;
-    this._planConcernHeld = { id, concern };         // before any await: the pause window (graph-ask-kind-traps)
-    const planFile = ctx.bindings?.plan?.path ?? null;
-    const round = this._graphSnapshot?.approvalRounds?.[pc.approvalNodeId] || 1;
-    if (!this._planConcernSeen[id]) {                // a resumed execution raises the same id again: audit it once
-      this._planConcernSeen[id] = 'raised';
-      await appendAudit(this.pipeline.dir, `${label} raised a plan concern: "${concern.title}".`).catch(() => {});
-    }
-    const decided = this._planConcernSeen[id] === 'decided';
-    let payload;
-    if (this.auto) {
-      payload = { decision: 'approve' };
-      if (!decided) await appendAudit(this.pipeline.dir,
-        `Plan concern overridden automatically (--yes): "${concern.title}". ${label} builds the plan as written.`).catch(() => {});
-    } else if (this._planConcernAnswer?.id === id) {
-      payload = this._planConcernAnswer.payload;     // answered just before a pause (D9): replay, never re-ask
-      this._log('orchestrator', 'info', `plan concern ${id}: ${payload?.decision} replayed after a pause`);
-    } else {
-      this._planConcernAnswer = null;               // a different id: the stash is stale
-      const perspectives = this._shapePerspectives();
-      payload = await this._enqueueAsk(() => this._ask({
-        id, kind: PLAN_ASK_KIND, nodeId: ctx.nodeId, executionId: ctx.executionId, concern,
-        plan: { nodeId: pc.approvalNodeId, port: 'plan', file: planFile, round, revisable: true, perspectives },
-        validate: (raw) => validatePlanAnswer(raw, { revisable: true, perspectives }),
-      }));
-      this._planConcernAnswer = { id, payload };     // before any await: the pause window (graph-ask-kind-traps)
-    }
-    this._checkAbort();
-    const d = payload?.decision;
-    if (d === 'withdrawn' || !d) return result;
-    if (d === 'stop') { this.stop(this.answeredBy(id)); this._checkAbort(); return result; }
-    this._planConcernSeen[id] = 'decided';
-    if (d === 'revise') {
-      const path = join(this.pipeline.dir, `plan-concern-feedback-c${ctx.ordinal}.md`);
-      await writeFile(path, renderPlanFeedback(payload.feedback, planFile) + concernFeedbackSection(concern), 'utf8');
-      return { ...result, reviseApproval: { path } };
-    }
-    ctx.planConcern = null;                          // the re-run cannot raise a second concern (D5)
-    ctx.planConcernOverride = concern;
-    const step = this.state.steps.find((s) => s.key === ctx.executionId);
-    if (step?.sessionId) ctx.resumeSessionId = step.sessionId;
-    return this._runNodeAttempts(nc, ctx);
-  }
-
-  /** L5: a feature created before a crash, for an outline that was then offered again and not approved. */
-  _retireOrphanFeature() {
-    try {
-      if (retireFeaturesOf(this.pipeline.id, { by: this._runStarter() }) > 0) this._emit('state', this.getState());
-    } catch (err) { this._log('orchestrator', 'warn', `slices: cannot retire an earlier feature: ${err?.message || err}`); }
-  }
-
-  /** The run's saved PR-when-done decision as the feature keeps it. Read from the row, so a resume and the carried-edits retry see it too. */
-  _featurePr() {
-    const pa = readRunPrAuto(this.pipeline.id);
-    return pa ? { open: pa.open, slices: pa.slices ?? 'each', source: pa.source } : null;
-  }
-
-  /** F37: who started this run. A resumed orchestrator has no opts.startedBy (ui/server.mjs:4333-4340); the harness
-   *  reads the pipelines row first, the same way it does at run-harness.mjs:1711, 2169. */
-  _runStarter() {
-    return this.resumeOpts?.row?.started_by ?? this.opts.startedBy ?? null;
-  }
-
-  /** Resume the Planner's session with the decision (F2: the prompt is rebuilt from ctx on every spawn). */
-  async _resumeOutline(nc, ctx, payload) {
-    const d = payload?.decision;
-    // D9: the outline file stays for the Planner to edit; the asked round's shas tell an edit from an untouched file.
-    if (d === 'revise') ctx.shapeSlicing.baseline = this._outlineBaseline();
-    else { ctx.shapeSlicing = null; this._slicingDone = true; this._outlineRevise = null; }
-    ctx.shapeOutlineNote = d === 'flat' ? { decision: 'flat' } : d === 'revise' ? { decision: 'revise', feedback: payload.feedback } : null;
-    if (d === 'approve') ctx.shapeSliceScope = await this._shapeSliceScope();
-    const step = this.state.steps.find((s) => s.key === ctx.executionId);
-    if (step?.sessionId) ctx.resumeSessionId = step.sessionId;
-    return this._runNodeAttempts(nc, ctx);
-  }
-
-  /** L6: what a slice ticket's request copies from this run (F11). `sliceRequest` moves `model` into
-   *  `request.internal`, where a fired ticket's model is read (F24). Effort has no /api/run field. */
-  _sliceRequestBase() {
-    const engine = this.claude.engine;
-    return {
-      ...(this.guardrailsId ? { guardrailsId: this.guardrailsId } : {}),
-      ...(this.claude.model ? { model: this.claude.model } : {}),
-      ...(engine && engine !== 'claude' ? { engine } : {}),
-      ...(this.claude.mock ? { mock: true } : {}),
-      ...(this._night.optIn ? { nightMode: true } : {}),      // the run's mark; "Never on this run" stays on its one run
-    };
-  }
-
-  _shapingOutlineRound({ round, outline, check, sha = null, planSha = null }) {
-    const s = this.state.shaping;
-    if (!s) return;
-    const o = s.outline || (s.outline = { rounds: [], decided: null });
-    const row = { round, count: outline.slices.length, passed: check.passed, total: check.total, decision: null, sha, planSha };
-    const i = o.rounds.findIndex((r) => r.round === round);
-    if (i >= 0) o.rounds[i] = row; else o.rounds.push(row);
-    this._emit('state', this.getState());
-  }
-
-  /** D9: the last asked round's outline and plan shas (the revise baseline), or null before any round. */
-  _outlineBaseline() {
-    const last = this.state.shaping?.outline?.rounds?.at(-1);
-    return last ? { sha: last.sha ?? null, planSha: last.planSha ?? null } : null;
-  }
-
-  _shapingOutlineDecision(round, payload) {
-    const s = this.state.shaping;
-    if (!s) return;
-    const o = s.outline || (s.outline = { rounds: [], decided: null });
-    const row = round == null ? null : o.rounds.find((r) => r.round === round);
-    const d = payload?.decision;
-    if (row) {
-      row.decision = d;
-      if (d === 'revise') row.feedback = String(payload.feedback || '').slice(0, SHAPING_FEEDBACK_PREVIEW);
-    }
-    if (d === 'approve' || d === 'flat') o.decided = d;
-    this._emit('state', this.getState());
-  }
-
-  /** Spec D7: the approved plan's checklist items for a shaped run's reviewer. Cached per plan file; a resume
-   *  reads it again. A read failure is logged and gives [] (nothing to check), and is not cached. */
-  async _reviewChecklistItems(ctx) {
-    const file = this.state.shaping?.approved?.file || ctx.bindings?.plan?.path || null;
-    if (!file) return [];
-    if (this._checklistCache?.file === file) return this._checklistCache.items;
-    try {
-      const items = extractChecklist(await readFile(file, 'utf8'));
-      this._checklistCache = { file, items };
-      return items;
-    } catch (err) {
-      this._log('orchestrator', 'warn', `checklist: cannot read the approved plan ${file}: ${err?.message || err}`);
-      return [];
-    }
-  }
-
-  /** Spec D7: merge the plan's items into the verdict before it is routed, gated and stored. Without items, a
-   *  reviewer-sent `checklist` is dropped, so runs without one store exactly what they did. */
-  async _applyReviewChecklist(ctx, result) {
+  /** A reviewer-sent `checklist` is dropped from the verdict before it is routed, gated and stored, so a run stores
+   *  exactly what it did (the mock reviewer always sends one). */
+  _applyReviewChecklist(result) {
     const v = result?.verdict;
-    if (!v) return result;
-    const items = Array.isArray(ctx.checklistItems) ? ctx.checklistItems : [];
-    if (!items.length) {
-      if (!Object.hasOwn(v, 'checklist')) return result;
-      const { checklist, ...rest } = v;   // eslint-disable-line no-unused-vars
-      return { ...result, verdict: rest };
-    }
-    // A verifier that wrote no verdict omitted the checklist too: one major, and the row is stored.
-    const base = v.missing ? { issues: [], summary: v.summary || '' } : v;
-    const verdict = applyChecklist(base, items);
-    const added = verdict.issues.slice(base.issues.length);
-    if (added.length) await this._writeChecklistFindings(ctx, added);
-    return { ...result, verdict };
-  }
-
-  /** The Implementer reads the review Markdown, not the JSON: append the checklist findings, or write a fresh
-   *  file when the reviewer wrote none this execution (it judged the diff clean). */
-  async _writeChecklistFindings(ctx, issues) {
-    const path = ctx.outputs?.review?.path;
-    if (!path) return;
-    let prev = '';
-    try {
-      const st = await stat(path);
-      if (st.mtimeMs >= (ctx.startedMs || 0)) prev = await readFile(path, 'utf8');
-    } catch { /* not written: start a fresh file */ }
-    const head = prev ? prev.trimEnd() + '\n\n'
-      : `# Implementation Review (cycle ${ctx.ordinal})\n\nThe review found no blocking issue in the diff itself.\n\n`;
-    try {
-      await mkdir(dirname(path), { recursive: true });
-      await writeFile(path, head + checklistFindingsMarkdown(issues), 'utf8');
-    } catch (err) {
-      this._log('orchestrator', 'warn', `checklist: cannot write the findings to ${path}: ${err?.message || err}`);
-    }
-  }
-
-  /** checkPlan for this run: grounded in the run's checkout; a workspace run skips grounding (paths are per member). */
-  async _planCheck(file) {
-    try {
-      return await checkPlan(file, {
-        projectDir: this.isWorkspace ? null : (this.runCwd || this.projectDir),
-        // checkShape alone defaults to ['product'], which fails every R-arch/R-qa item.
-        perspectives: this.runShape?.perspectives || [...DEFAULT_PERSPECTIVES],
-      });
-    } catch (err) {
-      this._log('orchestrator', 'warn', `shape check failed for ${file}: ${err?.message || err}`);
-      return null;
-    }
+    if (!v || !Object.hasOwn(v, 'checklist')) return result;
+    const { checklist, ...rest } = v;   // eslint-disable-line no-unused-vars
+    return { ...result, verdict: rest };
   }
 
   /** Resolve the queued question, if any, without an answer. Used on End arrival:
@@ -2175,7 +1520,7 @@ export class GraphOrchestrator extends RunHarness {
     const pq = this.pendingQuestion;
     if (!pq) return false;
     this.pendingQuestion = null;
-    this._log('orchestrator', 'info', `End reached — withdrawing pending ${pq.kind} "${pq.id}"`);
+    this._log('orchestrator', 'info', `End reached; withdrawing pending ${pq.kind} "${pq.id}"`);
     pq.resolve(pq.kind === 'gate' ? { decision: 'continue' } : pq.kind === PLAN_ASK_KIND ? { decision: 'withdrawn' } : { answers: [] });
     return true;
   }
@@ -2225,8 +1570,6 @@ export class GraphOrchestrator extends RunHarness {
       ctx.rolePlanText = plan?.path ? await readFile(plan.path, 'utf8').catch(() => '') : '';
       const req = args.bindings?.requirements;
       ctx.roleRequirementsText = req?.path ? await readFile(req.path, 'utf8').catch(() => '') : '';
-      if (this.runShape) ctx.roleRequirementsText = this._sliceCriteria(ctx.roleRequirementsText);
-      ctx.roleShape = this.runShape || null;
       if (roleChecklistOf(ctx.roleSpec)?.wantsHouseBrief(ctx.role)) ctx.houseBrief = await this._fitHouseBrief();
     }
     await this._humanCursorInit(ctx);
@@ -2250,36 +1593,23 @@ export class GraphOrchestrator extends RunHarness {
       // P5: a mixed workspace (a git run) checks its Folder members' copies too — fan-out agents work in them.
       if ((this.workMode === 'folder' || this.isWorkspace) && !(await this._folderCopyIntact())) throw new Error(`the run's copy is not the run's own folder: ${(this.isWorkspace && this._badFolderCopy) || this.runCwd}`);
       this._checkCostLimits();                  // budget gate at EVERY spawn (throws pauseErr)
+      this._premiumGate(nc, ctx);               // #1450: a premium model nobody chose pauses before the spawn
       if (node.kind === 'script') {
         // A child process through the NODE site: every runner error carries
         // errorClass:null (D9), so _recover lands on the '*' row — pause as
         // REASON.ERROR, resumable, never a "network" retry. No questions, no session.
         let result = await this._runNodeAttempts(nc, ctx);
-        result = await this._applyReviewChecklist(ctx, result);   // spec D7: drops a script verdict's `checklist`
+        result = this._applyReviewChecklist(result);   // drops a script verdict's `checklist`
         await this._afterExecution(nc, ctx, result);
         return result;
       }
       this._primeQuestions(nc, ctx);
       await this._primeDirections(ctx);
-      if (this.runShape && nc.key === CHECKLIST_REVIEWER_KEY) ctx.checklistItems = await this._reviewChecklistItems(ctx);
-      if (this.runShape && SLICE_SCOPE_AGENT_KEYS.has(nc.key)) Object.assign(ctx, await this._shapeSliceCtx(nc, ctx));
-      if (this.runShape && SLICE_SCOPE_AGENT_KEYS.has(nc.key)) ctx.shapeAgreedIds = await this._shapeAgreedIds(ctx);
-      ctx.planConcern = this._planConcernCtx(nc, ctx);
-      if (ctx.planConcern && this._planConcernOverridden(planConcernAskId(ctx))) {
-        ctx.planConcernOverride = this._planConcernHeld.concern;   // paused during the override re-run (D9): resume as it
-        ctx.planConcern = null;
-      }
-      if (this.runShape?.slice?.index > 1 && nc.runnerType === 'clarifier') {
-        // D19: slices 2…N plan once: Clarify publishes the feature's answers instead of asking again.
-        ctx.carriedClarify = this._featureClarify();
-      }
       let result = await this._runNodeAttempts(nc, ctx);
       result = await this._questionsLoop(nc, ctx, result);
-      result = await this._outlineLoop(nc, ctx, result);
-      // A role slice reports the plan's items too, but they are judged once, on the merged verdict (_finishRoleReview).
-      if (!ctx.role) result = await this._applyReviewChecklist(ctx, result);
+      // A role slice's verdict is merged and stored once, by _finishRoleReview.
+      if (!ctx.role) result = this._applyReviewChecklist(result);
       result = await this._applyRoleReviewVerdict(ctx, result);
-      result = await this._planConcernLoop(nc, ctx, result);
       // C5: the verdict the routing reads, as counts, on the execution's latest host dispatch (none when it ran plain).
       this._sessions?.noteVerdict(ctx.executionId, verdictSummary(result?.verdict));
       await this._afterExecution(nc, ctx, result);
@@ -2404,6 +1734,7 @@ export class GraphOrchestrator extends RunHarness {
     const modelPair = slice?.role ? this._rolePair(nc, slice.role) : null;
     const outputs = allocateOutputs({ node, ports, executionId, ordinal, runCtx });
     const verdict = allocateVerdict({ node, ports, ordinal, runCtx });
+    const stepEngine = this._stepEngine(nc, slice?.role ?? null);
     // attr.stepKey IS the executionId: that single substitution is what re-keys
     // the whole inherited telemetry block (sub_agents.step_key, step skills,
     // graphify counts, cost) onto executions. stepIndex is null — a graph has
@@ -2419,8 +1750,10 @@ export class GraphOrchestrator extends RunHarness {
       // The model the spawn gets (_engineModel drops a Claude model on another engine), so
       // a Claude model's cost override never prices another engine's tokens.
       model: nc.kind === 'script' ? null : (modelPair || this._nodeModelPair(nc)).model,
+      // The step's harness (its role's or node's pin, else the run's): the cost warning reads it.
+      engine: stepEngine,
     };
-    const engineOpts = this._engineNodeOpts(nc);
+    const engineOpts = this._engineNodeOpts(nc, slice?.role ?? null);
     // P1 (v3, defence in depth): a Folder run's nodes never start on the REAL folder, whatever reattach path left runCwd unset.
     if (this.workMode === 'folder' && !this.runCwd) throw new Error('a Folder run has no copy to work on');
     const { resumeSessionId, coldRedispatch } = this._reattachFor(executionId, node.id);
@@ -2442,6 +1775,8 @@ export class GraphOrchestrator extends RunHarness {
       mcpjsonProjectDir: this.isWorkspace ? undefined : this.projectDir,
       runRoot: this.runRoot,
       mcpConfigPath: this.mcpConfigPath,
+      // The run's E2B execution environment (script nodes read it here); undefined on local runs.
+      execEnv: this.execEnv || undefined,
       mcpServerGrants: this.mcpServerGrants,
       mcpConfigServers: this.mcpConfigServers,
       // MCP registry (design §6.1): the copies' secret env, the values to redact and the tools
@@ -2449,6 +1784,14 @@ export class GraphOrchestrator extends RunHarness {
       mcpEnv: this.mcpLayer?.env,
       mcpRedact: this.mcpLayer?.redact,
       mcpDisallowed: this.mcpLayer?.disallowed,
+      // Workflow tests (D35): a pretend try loads only its mcp.json; a script step learns it runs in a test. 3b (D70): a pretend
+      // try's spawns load no user settings either (runOpts: the run's sources minus user, D70a; the sign-in is carried over).
+      ...(this._testConnectors() ? { testConnectors: this._testConnectors(), mcpStrict: this._testConnectors() === 'pretend',
+        ...(this._testConnectors() === 'pretend' ? { pluginsOff: true } : {}) } : {}),
+      // Workflow tests 3a (D56): nothing leaves a try: its spawns carry the hook and the guard env, its script steps the env.
+      ...(this._tryGuard() ? { tryGuard: this._tryGuard() } : {}),
+      // The run log's Thinking rows (_recordCapabilities): set only on a Claude Code that takes --thinking-display.
+      ...(this._thinkingDisplay ? { thinkingDisplay: this._thinkingDisplay } : {}),
       // Skills registry (design §4.3): one --plugin-dir per set plugin of the run; undefined without
       // set skills, [] once the layer is blocked — runOpts emits nothing for either.
       skillPluginDirs: this.skillLayer?.pluginDirs,
@@ -2456,15 +1799,15 @@ export class GraphOrchestrator extends RunHarness {
       repos: this._reposCtx(),
       pipelineDir: this.pipeline.dir,
       pipelineId: this.pipeline.id,
-      taskPrompt: this.pipeline.promptText,
+      // Plan 03 C5: with a plan and no request, an agent's own request reads PLAN_ONLY_REQUEST.
+      taskPrompt: this.pipeline.promptText || (this.pipeline.planRef ? PLAN_ONLY_REQUEST : ''),
       toolInstruction: this.toolInstruction,
-      shape: this.runShape,
       claudeSettingSources: this._claudeSettingSources(),   // #943 C3: ['project'], or null = every source (opt-in / sign-in)
       // #943: the memory this step loads, for the per-execution manifest: 'frozen' | 'off' | null (a defragment run, a
       // failed mount), and the frozen set ({ set, files }: memory-sync.mjs frozenManifest; role notes carry `roles`).
       memoryMode: this.memoryOff ? 'off' : (this.memory?.manifest ? 'frozen' : null),
       memoryManifest: this.memory?.manifest || null,
-      memoryBlock: this._memoryBlockFor(nc.key),        // §4.3: the pointer block, rendered once per mount (names the WRITABLE dirs), + this role's notes (#943)
+      memoryBlock: this._memoryBlockFor(nc.key, stepEngine),        // §4.3: the pointer block, rendered once per mount (names the WRITABLE dirs), + this role's notes (#943)
       memoryMount: this.memory?.mount || null,          // the WRITABLE copy: <pipeline.dir>/memory (agents, the defrag mock and tests write here; runOpts passes it as --add-dir)
       memoryRules: this.memory?.rules || null,          // the read-only rules copy inside the cwd (tests read it; agents never write it)
       memoryLoadLog: this._memoryLoadLogFor(executionId),   // memory usage: this execution's InstructionsLoaded hook file, or null
@@ -2528,15 +1871,7 @@ export class GraphOrchestrator extends RunHarness {
       resumeSessionId,
       ...(coldRedispatch ? { coldRedispatch: true } : {}),
       ...this._sessionCtx(node.id, slice),
-      ask: (q) => this._enqueueAsk(() => this._ask(q)).then((payload) => {
-        // D28: the legacy Clarify questions ask (the one maxQuestions caps); a form ask has no question list
-        if (this._shapeRec && q?.kind === 'clarify') {
-          const c = clarifyCounts(q.questions, payload);
-          this._shapeRec.questions.asked += c.asked;
-          this._shapeRec.questions.skipped += c.skipped;
-        }
-        return payload;
-      }),
+      ask: (q) => this._enqueueAsk(() => this._ask(q)),
       // Who answered question `id` (identity.mjs actor; answer() records it) — the clarifier
       // stores it with the answer and audits it.
       answeredBy: (id) => this.answeredBy(id),
@@ -2544,19 +1879,38 @@ export class GraphOrchestrator extends RunHarness {
       nightDecision: (id) => this.nightDecision(id),
       onEvent: (e) => this._onAgentEvent(nc.key || node.kind, e, attr),
       claudeOpts: {
-        bin: this.claude.bin,
-        engine: this.claude.engine,
+        // The run's bin belongs to the run's engine (as _helperSpawn rules): a step on another harness gets none.
+        bin: stepEngine === (this.claude.engine || 'claude') ? this.claude.bin : undefined,
+        engine: stepEngine,
         permissionMode: this.claude.permissionMode,
         ...(modelPair || this._nodeModelPair(nc)),
-        permissionRules: this._spawnPermissionRules(),
+        ...this._modelGuardOpts(nc, node, executionId, modelPair, slice),
+        permissionRules: this._spawnPermissionRules(stepEngine),
         envScrub: this.guardrails?.envScrub || undefined,
         // §5.5.1: a scrubbed spawn with a registry stdio copy keeps the launcher's keep-list.
         envAllowlist: this.guardrails?.envScrub
           ? (this.mcpLayer?.allowlist?.length ? [...this.guardrails.envAllowlist, ...this.mcpLayer.allowlist] : this.guardrails.envAllowlist)
           : undefined,
         mock: this.claude.mock,
+        execEnv: this.execEnv || undefined,
       },
     };
+  }
+
+  /** #1450 D-m: the [init] model guard (graph/executor.mjs) for a Claude agent node that does not run on a session host
+   *  (a member's synthetic init carries its definition's model and would false-pause). `confirmed` is the run's live list. */
+  _modelGuardOpts(nc, node, executionId, modelPair, slice = null) {
+    if (nc.kind !== 'agent' || this._stepEngine(nc, slice?.role ?? null) !== 'claude') return {};
+    if (this._sessions?.hostFor(node.id, { slice, role: slice?.role ?? null })) return {};
+    const pair = modelPair || this._nodeModelPair(nc);
+    return { modelGuard: {
+      requested: pair.model || undefined,
+      source: pair.source || nc.modelSource,
+      step: nc.meta?.displayName || nc.key || node.id, nodeId: node.id, stepKey: executionId,
+      confirmed: this._confirmedModels,
+      premium: (id) => isPremiumModel(id, { costOf: (m) => modelCostConfig(m) }),
+      routed: (id) => modelHasBaseUrlRouting(id) || !!bridgedModelInfo(id),
+    } };
   }
 
   /** Session groups (Task 45): a member's host and its mode for `_execCtx`, on a run that has sessions only (an ungrouped
@@ -2767,6 +2121,9 @@ export class GraphOrchestrator extends RunHarness {
       }
       // Its stream has ended: drop the normalizer its legacy envelopes went through.
       this._legacyNormalizers.delete(key);
+      // ...and the `→` texts of its calls that never got a result (a stop mid-call), so the map does not grow for the run.
+      const prefix = `${key ?? ''}\u0000`;
+      for (const k of this._toolCallText.keys()) if (k.startsWith(prefix)) this._toolCallText.delete(k);
     }
     this._emit('state', this.getState());
     this._persist().catch(() => {});
@@ -2781,7 +2138,9 @@ export class GraphOrchestrator extends RunHarness {
       await this._refreshMergeBases();
       return await measureCodeCursor({
         workDirs: this.workDirs, checkpointRefs: this.checkpointRefs,
-        excludeFor: (k) => this._excludePathspecs(k), numstat: diffNumstat,
+        excludeFor: (k) => this._excludePathspecs(k),
+        // Workflow tests 3a (final review I2): a try's measure runs no fsmonitor of the copy, under the guard.
+        numstat: (d, b, h, p) => diffNumstat(d, b, h, p, this._tryGitEnv() ? { env: this._tryGitEnv() } : {}),
         stage: () => this._stageWorkingTree({ ignoreAbort: true, refreshFolders: false }),
       });
     } catch { return null; }
@@ -2869,6 +2228,9 @@ export class GraphOrchestrator extends RunHarness {
         if (this.pauseRequested && (isAbort(err) || isPause(err) || this.pauseAbort.signal.aborted)) throw pauseErr();
         if (isAbort(err) || isPause(err)) throw err;
         if (this.abort.signal.aborted || this.state.status === 'stopped') throw err;  // a stop is in flight: _execute marks it 'stopped'
+        // A lost E2B sandbox or a sandbox change that cannot reach the host: no retry, recovery prompt or pause
+        // can fix it, and the Q&A wants a clean failure (plans/e2b-execution-design.md §10). Never on a local run.
+        if (isExecEnvFatal(err)) throw markTerminal(err);
         const cls = classifyError(err);
         const verdict = await this._recover({ node: { key: nc.key || ctx.nodeId }, cls, err, attempt,
           model: nc.kind === 'agent' ? (ctx.claudeOpts?.model ?? null) : null });
@@ -2882,10 +2244,26 @@ export class GraphOrchestrator extends RunHarness {
     }
   }
 
+  /** One invocation of this execution's executor. In e2b mode the sync itself runs inside each spawn
+   *  (RemoteChild / runInProcess); here the node's bound inputs are registered with the sandbox, and a
+   *  fatal exec-env failure replaces whatever the executor threw (spawnFailure rebuilds the error). */
+  async _runOnce(nc, ctx) {
+    const ee = this.execEnv;
+    if (!ee) return this._runOnceLocal(nc, ctx);
+    ee.addInputs(Object.values(ctx.bindings || {}).map((t) => t?.path));   // scheduler tokens (scheduler.mjs)
+    let result;
+    try { result = await this._runOnceLocal(nc, ctx); }
+    catch (err) { const fatal = ee.fatalError(); throw fatal ? markTerminal(fatal) : err; }
+    const fatal = ee.fatalError();
+    if (fatal) throw markTerminal(fatal);
+    return result;
+  }
+
   /** One invocation of this execution's executor (P3's runExecution, with the
    *  injected runners as the seam), plus the vanished-session fresh re-run
-   *  fallback (a dead `--resume` session must not fail the run). */
-  async _runOnce(nc, ctx) {
+   *  fallback (a dead `--resume` session must not fail the run) — never after a
+   *  fatal exec-env failure, which no fresh run can fix. */
+  async _runOnceLocal(nc, ctx) {
     // C29: the fallback re-runs fresh an attempt that --resumed a session that is gone, decided BEFORE it runs: never a hosted
     // one (a host that degrades during the attempt still owned it), and a degraded session's plain run only when it resumes the
     // member's own plain session (C30): a host id it was handed is dropped by the plain run, so nothing was resumed.
@@ -2896,7 +2274,7 @@ export class GraphOrchestrator extends RunHarness {
     } catch (err) {
       // C29 (critique C-1): never for a hosted execution. The SessionHost owns a vanished host (C20); any other failure of
       // a re-dispatch goes to _recover like any failure, keeping resumeSessionId (and so the cold header) for its retry.
-      if (ctx.resumeSessionId && resumes && !isAbort(err) && !isPause(err) && !this.pauseRequested) {
+      if (ctx.resumeSessionId && resumes && !this.execEnv?.fatalError() && !isAbort(err) && !isPause(err) && !this.pauseRequested) {
         this._log(nc.key || ctx.nodeId, 'warn',
           `session resume failed (${err?.message || err}); re-running the execution fresh`,
           { nodeId: ctx.nodeId, executionId: ctx.executionId, cycle: ctx.ordinal, ...(err?.stream ? { stream: err.stream } : {}) });
@@ -2974,7 +2352,11 @@ export class GraphOrchestrator extends RunHarness {
     }
     // Agent memory (§5): sync the mount back after EVERY execution, slices included.
     await this._syncMemory(nc, ctx);
-    if (nc.meta?.sideEffect === 'code' && !ctx.slice) await this._stageWorkingTree();
+    if (nc.meta?.sideEffect === 'code' && !ctx.slice) {
+      await this._stageWorkingTree();
+      // The sandbox's own index in step (same pathspecs): the next node's `git diff` there sees new files.
+      if (this.execEnv) await this.execEnv.stageAll(this._excludePathspecs(this.members[0].projectKey));
+    }
   }
 
   /** Deterministic delivery: read the inbox at step start and hang the pending
@@ -3212,7 +2594,7 @@ export class GraphOrchestrator extends RunHarness {
       const why = prepared.errors.map((e) => `${e.path ? `${e.path}: ` : ''}${e.message}`).join('; ');
       this._log(agentLabel, 'warn', `form "${payload.form}" was refused: ${why}`, attr);
       await appendAudit(this.pipeline.dir,
-        `${agentLabel}: form "${payload.form}" was refused — ${why}`).catch(() => {});
+        `${agentLabel}: form "${payload.form}" was refused; ${why}`).catch(() => {});
       if (attempt === 2) break;
 
       // ONE repair round: the errors + the schema, and the SAME file to rewrite.
@@ -3268,7 +2650,7 @@ export class GraphOrchestrator extends RunHarness {
       const read = await readAskFile(qPath);
       if (read.kind === 'none') {
         if (read.malformed) {
-          await appendAudit(this.pipeline.dir, `${agentLabel}: questions file was malformed — proceeding without asking (round ${round}).`).catch(() => {});
+          await appendAudit(this.pipeline.dir, `${agentLabel}: questions file was malformed; proceeding without asking (round ${round}).`).catch(() => {});
         }
         break;
       }
@@ -3398,15 +2780,15 @@ export class GraphOrchestrator extends RunHarness {
     // Ids collide, escape the pipeline dir or fan out without bound: refuse, never run it half-right.
     const problems = decompositionProblems(doc.raw, this.pipeline.dir);
     if (problems.length) {
-      throw Object.assign(new Error(`${node.id}: the decomposition on "${args.expandsPort}" cannot be fanned out — ${problems.join('; ')}`),
-        { code: 'BAD_DECOMPOSITION', errorClass: null });
+      throw markTerminal(Object.assign(new Error(`${node.id}: the decomposition on "${args.expandsPort}" cannot be fanned out; ${problems.join('; ')}`),
+        { code: 'BAD_DECOMPOSITION', errorClass: null }));
     }
     if (!phases.length) {
       this._log(node.id, 'warn',
         `no runnable phases in the decomposition bound to "${args.expandsPort}"`
-        + `${token?.path ? ` (${token.path})` : ''} — running one normal execution instead`, attr);
+        + `${token?.path ? ` (${token.path})` : ''}; running one normal execution instead`, attr);
       await appendAudit(this.pipeline.dir,
-        `${node.id}: the decomposition on \`${args.expandsPort}\` carried no runnable phases — `
+        `${node.id}: the decomposition on \`${args.expandsPort}\` carried no runnable phases; `
         + 'running one normal execution with that input unbound.').catch(() => {});
       return { phases: [] };
     }
@@ -3461,9 +2843,10 @@ export class GraphOrchestrator extends RunHarness {
     return (viaRevise && args.bindings?.revise) || args.bindings?.[roleTargetOf(spec).reviewedPort] || null;
   }
 
-  /** The run's picked role list (a `picked` role review's source): Shaper's perspectives are today's only producer. */
+  /** The run's picked role list (a `picked` role review's source): no run picks its roles, so a picked review runs its
+   *  default roles (normalizePicked(null)). */
   _runPickedRoles() {
-    return Array.isArray(this.runShape?.perspectives) ? [...this.runShape.perspectives] : null;
+    return null;
   }
 
   /** The roles a role-review node runs this run, from its spec. A picked list that names none of a provider-less
@@ -3506,41 +2889,23 @@ export class GraphOrchestrator extends RunHarness {
     const planPath = this._rolePlanBinding(args, spec)?.path || '';
     const planText = planPath ? await readFile(planPath, 'utf8').catch(() => '') : '';
     const reqPath = args.bindings?.requirements?.path;
-    const boundText = reqPath ? await readFile(reqPath, 'utf8').catch(() => '') : '';
-    const requirementsText = this.runShape ? this._sliceCriteria(boundText) : boundText;
+    const requirementsText = reqPath ? await readFile(reqPath, 'utf8').catch(() => '') : '';
     const { findingsPort, reviewedPort, requirementConcerns } = roleTargetOf(spec);
     // Shaper requirements s3 (D1): only a plan review raises requirement concerns; a diff or requirements review blocks.
     const requirementIds = requirementConcerns ? criterionIds(requirementsText) : [];
     const provider = roleChecklistOf(spec);
     const outs = ports.outputs || [];
     const routes = outs.some((p) => p.when === 'blocking' || p.when === 'clean');
-    // Spec D7: the plan's items belong to the Review step as a whole, as they did for one reviewer.
-    const items = routes && this.runShape && nc.key === CHECKLIST_REVIEWER_KEY ? await this._reviewChecklistItems({ bindings: args.bindings }) : [];
-    const reported = [];
     const running = runningRoles(spec, this._runPickedRoles());
-    // Only a step with a role kept out of the merge records each role's own plan report: a round that re-runs only
-    // that role then still has the others' reports. Other steps skip and merge as before.
-    const ownReports = items.length > 0 && running.some((r) => provider?.feedsPlanChecklist?.(r.key) === false);
     const roles = await Promise.all(rolesForRound(running, round, last).map(async (r) => {
-      if (r.skip) {
-        // A role skipped as clean still reported the plan's items last round; its report stands in the merge.
-        const prev = last.roles.find((x) => x.key === r.key);
-        if (prev?.planChecklist) reported.push(prev.planChecklist);
-        return { ...prev, skipped: true };
-      }
+      if (r.skip) return { ...last.roles.find((x) => x.key === r.key), skipped: true };
       const v = allocateVerdict({ node, ports, ordinal, runCtx: this._runCtx(nc, roleTaskId(r.key)) });
       let raw = null;
       try { raw = v?.path ? JSON.parse(await readFile(v.path, 'utf8')) : null; } catch (err) {
         await appendAudit(this.pipeline.dir, `${node.id}: ${r.key} review unreadable (${err.message}); counted as empty.`).catch(() => {});
       }
-      // A provider's role whose ids are not the plan's (D12) keeps its verdicts out of the plan-checklist merge.
-      const feeds = provider?.feedsPlanChecklist?.(r.key) !== false;
-      if (feeds) reported.push(raw?.checklist);
-      // The role's own report on the plan's items, each one it left out unmet, so only a full clean report earns a skip.
-      const own = feeds && ownReports ? normalizeReviewChecklist(raw?.checklist) || [] : null;
-      const planChecklist = own && items.map((it) => own.find((c) => c.id === it.id) || { id: it.id, status: 'unmet', evidence: 'no verdict given' });
       return { ...roleRecord(r, round, raw, provider ? provider.items(r.key, planText, requirementsText) : [], { requirementIds }),
-        ...(planChecklist ? { planChecklist } : {}), ...this._roleRecordPair(nc, r.key) };
+        ...this._roleRecordPair(nc, r.key) };
     }));
     const out = allocateOutputs({ node, ports, executionId: args.executionId, ordinal, runCtx: this._runCtx(nc) });
     const findings = out[findingsPort];
@@ -3548,15 +2913,8 @@ export class GraphOrchestrator extends RunHarness {
     const dispositions = dispositionsPathFor(findings.path);
     this.state.roleReviews ||= { rounds: [] };
     this.state.roleReviews.rounds.push(withCounts({ pass, round, node: node.id, target: spec.target, plan: planPath, roles, dispositions }));
-    let verdict = routes ? roleRoutingVerdict(roles) : null;
-    let checklistMd = '';
-    if (verdict && items.length) {
-      const merged = applyChecklist({ ...verdict, checklist: mergeReportedChecklists(reported) }, items);
-      const added = merged.issues.slice(verdict.issues.length);
-      if (added.length) checklistMd = '\n' + checklistFindingsMarkdown(added);
-      verdict = merged;
-    }
-    await writeFile(findings.path, findingsMarkdown(round, planPath, roles, { dispositionsPath: dispositions, target: spec.target }) + checklistMd);
+    const verdict = routes ? roleRoutingVerdict(roles) : null;
+    await writeFile(findings.path, findingsMarkdown(round, planPath, roles, { dispositionsPath: dispositions, target: spec.target }));
     const reviewed = roles.filter((r) => !r.skipped).length;
     if (verdict && this.pipeline) await this._recordReview(nc, node, ordinal, verdict);
     return {
@@ -3647,7 +3005,7 @@ export class GraphOrchestrator extends RunHarness {
     if (args.phaseStatus === 'running') {
       appendAudit(this.pipeline.dir, `Phase ${args.phase}: task(s) starting.`).catch(() => {});
     } else if (args.phaseStatus === 'error') {
-      appendAudit(this.pipeline.dir, `Phase ${args.phase}: a task failed — aborting the run.`).catch(() => {});
+      appendAudit(this.pipeline.dir, `Phase ${args.phase}: a task failed; aborting the run.`).catch(() => {});
     }
     return {};
   }
@@ -3665,7 +3023,10 @@ export class GraphOrchestrator extends RunHarness {
    * live case, `implementer.done` — that is byte-identical to an ordinary execution.
    */
   async _finishComposite(nc, args) {
-    if (nc.meta?.sideEffect === 'code') await this._stageWorkingTree();
+    if (nc.meta?.sideEffect === 'code') {
+      await this._stageWorkingTree();
+      if (this.execEnv) await this.execEnv.stageAll(this._excludePathspecs(this.members[0].projectKey));
+    }
     const label = nc.meta?.displayName || nc.key || args.node.id;
     const n = Array.isArray(args.phases) ? args.phases.length : 0;
     return { summary: `${label}: composite execution complete (${n} phase(s)).`, outputs: {}, verdict: null };
@@ -3695,6 +3056,30 @@ export class GraphOrchestrator extends RunHarness {
     };
   }
 
+  /** U before the run exists (run-harness.mjs#engineStartRefusal): resolveGraph with this run's options and its overlay
+   *  (no defragment pair or scan pins), the Claude sign-in probe only off a Claude default harness. Auto,
+   *  a memory defragment and a workspace scan answer the default harness alone, and so does a resolve that throws.
+   *  Sets `this._gateNodes` to the resolved agent nodes. Calls only resolveGraph: it logs nothing and pushes no audit. */
+  async _earlyHarnesses() {
+    const dflt = this.claude.engine || 'claude';
+    const alone = { engines: [dflt], steps: {}, signInBlocked: null };
+    if (this.workflowId === AUTO_WORKFLOW_ID || this.memoryScope || this._isWorkspaceScan()) return alone;
+    try {
+      const registry = loadAgentRegistry(this.agentsDir);
+      const scripts = loadScriptRegistry({ scriptsDir: this.opts.scriptsDir, agentKeys: Object.keys(registry || {}) });
+      const overlay = this._runOverlay();
+      const resolved = await resolveGraph(this.projectDir, this.workflowId, registry, this.agentsDir, {
+        ...this._graphResolveOptions({ overlay }), scripts, claudeAuth: dflt === 'claude' ? undefined : this._resolveClaudeAuth(),
+      });
+      const nodes = Object.values(resolved.nodes || {}).filter((nc) => nc && nc.kind === 'agent');
+      this._gateNodes = nodes;
+      const signInBlocked = resolved.signInBlocked?.length ? resolved.signInBlocked : null;
+      return { ...this._harnessPlan(nodes), signInBlocked, ...(signInBlocked ? { signInLabels: await this._modelLabels() } : {}) };
+    } catch {
+      return alone;
+    }
+  }
+
   /** Engine hook (run-harness.mjs#_engineResumeGate): the agent nodes of the frozen
    *  manifest, with the model the manifest froze and the tools their agent file grants
    *  (the manifest never carries tools), for the engine gate before the graph is restored. */
@@ -3705,15 +3090,43 @@ export class GraphOrchestrator extends RunHarness {
       if (mn.kind !== 'agent') continue;
       const meta = registry[mn.key] || {};
       const { tools } = await loadAgentFile(this.agentsDir, meta.agentFile ?? null, meta.agentPath ?? null);
-      nodes.push({ nodeId: mn.id, key: mn.key, model: mn.model || undefined, tools });
+      nodes.push({
+        nodeId: mn.id, key: mn.key, model: mn.model || undefined, tools, meta: { displayName: mn.label }, config: mn.config,
+        ...(mn.engine ? { engine: mn.engine } : {}), ...(mn.roles ? { roles: mn.roles } : {}),
+      });
     }
     return nodes;
+  }
+
+  /** E4 node limits (#1646): a limit pause says the limit is "set on this node in the workflow editor, where it can be
+   *  raised or cleared", so a resume takes each agent cell's `timeLimitMinutes` / `idleLimitMinutes` from the saved
+   *  workflow, matched by node id (a key the saved node lacks is cleared). Only those two keys. A run that started from
+   *  a named version reads the version in use now (readRunnableWorkflow 'live': an unpublished draft edit does not
+   *  apply), a run of the row reads the row. A workflow that is gone, archived (it counts as gone) or unreadable, or a
+   *  node it no longer has as an agent, keeps the frozen values. */
+  async _adoptSavedNodeLimits(manifest) {
+    const cells = manifest?.graph?.nodes;
+    if (!this.workflowId || !Array.isArray(cells)) return;
+    const use = Number.isInteger(manifest.workflowVersion?.no) ? 'live' : 'draft';
+    let saved = null;
+    try { saved = await readRunnableWorkflow(this.workflowId, { use }); } catch { saved = null; }
+    const byId = new Map((Array.isArray(saved?.nodes) ? saved.nodes : []).map((n) => [n.id, n]));
+    for (const cell of cells) {
+      const node = byId.get(cell.id);
+      if (cell.kind !== 'agent' || node?.kind !== 'agent') continue;
+      const config = { ...(cell.config || {}) };
+      for (const key of ['timeLimitMinutes', 'idleLimitMinutes']) {
+        if (node.config?.[key] === undefined) delete config[key]; else config[key] = node.config[key];
+      }
+      cell.config = config;
+    }
   }
 
   /**
    * Restore the v2 run position — called by _engineRun({resume}) INSIDE the
    * shell's try, after state.*, pipeline, registry and agentPrompts are back.
-   * The snapshot is authoritative and the workflow ROW is never read: the frozen
+   * The snapshot is authoritative and the workflow ROW is read only for the agent
+   * nodes' time limits (_adoptSavedNodeLimits): the frozen
    * manifest supplies the topology, ports and effective budgets, the live
    * registry only the executor-side meta. Overlays are NOT refreshed — re-reading
    * them would let a config edit made while the run sat paused change the model
@@ -3726,28 +3139,19 @@ export class GraphOrchestrator extends RunHarness {
     // Before any preflight: a re-preflight that pauses again builds its point from these fields (_engineLastPoint).
     this._sessionRestore = rp.sessionHosts && typeof rp.sessionHosts === 'object' ? rp.sessionHosts : null;
     this._planVersion = Number.isFinite(rp.planVersion) ? rp.planVersion : 0;
-    const pr = rp.planRevise;
-    this._planRevise = pr && typeof pr.id === 'string' && typeof pr.path === 'string' ? { id: pr.id, path: pr.path } : null;
-    const pca = rp.planConcernAnswer;
-    this._planConcernAnswer = pca && typeof pca.id === 'string' && pca.payload && typeof pca.payload === 'object'
-      ? { id: pca.id, payload: { ...pca.payload } } : null;
-    this._planAwayApproved = typeof rp.planAwayApproved?.id === 'string' ? { id: rp.planAwayApproved.id } : null;
-    const seen = rp.planConcernSeen;
-    this._planConcernSeen = Object.fromEntries(Object.entries(seen && typeof seen === 'object' ? seen : {})
-      .filter(([, v]) => v === 'raised' || v === 'decided'));
-    const held = rp.planConcernHeld;
-    const heldConcern = held && typeof held.id === 'string' ? normalizePlanConcern(held.concern) : null;
-    this._planConcernHeld = heldConcern?.ok ? { id: held.id, concern: heldConcern.concern } : null;
     this.state.roleReviews = rp.roleReviews && Array.isArray(rp.roleReviews.rounds) ? rp.roleReviews : undefined;
-    this._slicingDone = rp.slicingDone === true;
-    this._outlineRevise = typeof rp.outlineRevise === 'string' ? rp.outlineRevise : null;
     if (rp.humanCursor && typeof rp.humanCursor === 'object') { this._humanCursor = rp.humanCursor; this._humanCursorReady = true; }
     // The saved point's reason is spent; a pause THIS resume already took (a SIGTERM or a drain while it set up) keeps its own.
     if (!this.pauseRequested) this._clearPauseReason();
-    const manifest = rp.manifest || this.state.stepper;
+    // A resume that switched harness drops every step's pin from the manifest it adopts and keeps: a later plain resume
+    // keeps the switch.
+    const frozen = rp.manifest || this.state.stepper;
+    const manifest = this._resumeEngineSwitch ? manifestWithoutEngines(frozen) : frozen;
     this.state.stepper = manifest;
+    await this._adoptSavedNodeLimits(manifest);
     this.scriptRegistry = loadScriptRegistry({ scriptsDir: this.opts.scriptsDir, agentKeys: Object.keys(this.registry || {}) });
     this._adoptResolvedGraph(resolvedFromManifest(manifest, this.registry, this.scriptRegistry));
+    this._noteRunEngines();
     // Silently: the start already logged and audited them. A point without lines had no drop.
     this._notePickDrops(Array.isArray(rp.pickWarnings) ? rp.pickWarnings.filter((w) => typeof w === 'string') : []);
     // §9.4, unchanged messages: the providing plugin may have been disabled or
@@ -3871,6 +3275,10 @@ export function resolvedFromManifest(manifest, registry, scripts = {}) {
       awaitAll: !!mn.awaitAll,
       ...(mn.roles && typeof mn.roles === 'object' && Object.keys(mn.roles).length ? { roles: mn.roles } : {}),
       ...(mn.wanted && typeof mn.wanted === 'object' ? { wanted: mn.wanted } : {}),
+      // The step's harness when the cell names one; none restores the default harness (a pre-change manifest included).
+      ...(typeof mn.engine === 'string' && mn.engine ? { engine: mn.engine } : {}),
+      // #1450 D-i: only when the cell has it — a pre-change manifest leaves nc.modelSource undefined (the spawn backstop).
+      ...('modelSource' in mn ? { modelSource: mn.modelSource } : {}),
       duplicateKey: false,
     };
   }

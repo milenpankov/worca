@@ -4,15 +4,15 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { useTempHome } from './helpers/temp-home.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
-const home = mkdtempSync(join(tmpdir(), 'worca-cli-setup-'));
+const home = tmpDir('worca-cli-setup-');
 const prev = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE, ALLOW: process.env.WORCA_TEST_ALLOW_HOME_FALLBACK };
 process.env.HOME = home; process.env.USERPROFILE = home; process.env.WORCA_TEST_ALLOW_HOME_FALLBACK = '1';
 after(() => {
@@ -69,7 +69,7 @@ test('a role the file names but no source serves is not asked again', async () =
   const left = CLI_QUESTIONS.filter((q) => q.key !== 'models.modelRoles.claude.quick');
   const r = await run(['--from', p, '--yes']);
   assert.equal(r.code, 0, r.errs.join('\n'));
-  assert.ok(r.lines.some((l) => /^Quick jobs: gpt-9 — None of your sources offer it\. Your pick is kept\.$/.test(l)), r.lines.join('\n'));
+  assert.ok(r.lines.some((l) => /^Quick jobs: gpt-9; None of your sources offer it\. Your pick is kept\.$/.test(l)), r.lines.join('\n'));
   const asked = await run(['--from', p], `${'\n'.repeat(left.length)}y\n`);
   assert.equal(asked.asked.some((q) => q.startsWith('Quick jobs model')), false);
 });
@@ -82,6 +82,20 @@ test('a typed answer for a left-out question is applied; --yes asks nothing', as
   assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).totalCostLimitUsd, 40);
   const y = await run(['--from', p, '--yes']);
   assert.equal(y.code, 0); assert.equal(y.asked.length, 0);
+});
+
+test('Where agents run: the last question sets the default execution environment; "local" clears it', async () => {
+  fresh();
+  const p = file({ schema: 1, fields: { 'setup.uiLevel': { kind: 'default', value: 'advanced' } } });
+  const ask = (v) => CLI_QUESTIONS.filter((q) => q.key !== 'work.uiLevel').map((q) => (q.key === 'work.execEnv' ? v : '')).join('\n');
+  const r = await run(['--from', p], `${ask('docker')}\ny\n`);
+  assert.equal(r.code, 0, r.errs.join('\n'));
+  assert.ok(r.lines.includes('  Where agents run (local, docker or e2b): not set → docker'), r.lines.join('\n'));
+  assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).execEnv, 'docker');
+  assert.equal((await run(['--from', p], `${ask('Local')}\ny\n`)).code, 0);
+  assert.equal(JSON.parse(readFileSync(settingsPath, 'utf8')).execEnv, undefined);
+  const bad = await run(['--from', p], `${ask('acme-cloud')}\ny\n`);
+  assert.equal(bad.code, 2); assert.match(bad.errs.join('\n'), /work\.execEnv/);
 });
 
 test('a record field prints each changed sub-key before the confirm', async () => {

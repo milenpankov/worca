@@ -123,7 +123,7 @@ export async function writeBenchInputs(inDir, ports, inputs) {
  * given: ONE cycle, ordinal 1, the run's own allocator against the bench's
  * `pipeline/`, and `bench: true` so the envelope and the shell env carry W12.
  */
-export function buildBenchCtx({ id, meta, resolved, ports, bindings, dirs, cwd, checkpointRef = null, signal = null, onEvent = () => {} }) {
+export function buildBenchCtx({ id, meta, resolved, ports, bindings, dirs, cwd, checkpointRef = null, signal = null, onEvent = () => {}, tryGuard = null }) {
   const node = { id: 'bench', kind: 'script', key: meta.key };
   const runCtx = { pipelineDir: dirs.pipeline, projectDir: cwd, baseName: 'bench' };
   // W1: outputs, verdict and envelope live in the BENCH's folder, never in a
@@ -171,6 +171,8 @@ export function buildBenchCtx({ id, meta, resolved, ports, bindings, dirs, cwd, 
     },
     claudeOpts: { mock: false },                                   // W13: always run the program
     bench: true,                                                   // W12
+    // Workflow tests 3a (final review I1, D56): a try's Library check runs under the try's outward guard. Absent otherwise.
+    ...(tryGuard ? { tryGuard } : {}),
     signal,
     onEvent,
   };
@@ -207,7 +209,7 @@ export async function resolveBenchCwd(cwd, { dirs, projects = listProjects, allo
     return { cwd: found.path, checkpointRef: headRef(found.path) };
   }
   if (kind === 'dir') {
-    if (!allowDirCwd) throw benchError('cwd.kind "dir" is not accepted here — pick a registered project', 'BAD_REQUEST');
+    if (!allowDirCwd) throw benchError('cwd.kind "dir" is not accepted here; pick a registered project', 'BAD_REQUEST');
     if (typeof cwd.dir !== 'string' || !cwd.dir.trim()) throw benchError('cwd: a dir folder needs a dir', 'BAD_REQUEST');
     const dir = resolve(cwd.dir);
     let ok = false;
@@ -228,7 +230,7 @@ function paramErrors(meta, values) {
   for (const [id, value] of Object.entries(values)) {
     const d = byId.get(id);
     if (!d) {
-      errors.push(`script node 'bench' sets unknown param '${id}' — script "${meta.key}" declares `
+      errors.push(`script node 'bench' sets unknown param '${id}'; script "${meta.key}" declares `
         + `${declared.length ? declared.map((x) => x.id).join(', ') : 'no params'}`);
       continue;
     }
@@ -334,7 +336,7 @@ class Bench extends EventEmitter {
       // the one the OTHER tab hits.
       if (activeByKey.has(this.key)) throw benchError(`script "${this.key}" is already running in the bench`, 'BUSY');
       if (activeIds.size >= BENCH_MAX_PARALLEL) {
-        throw benchError(`at most ${BENCH_MAX_PARALLEL} bench runs at once — wait for one to finish`, 'BUSY');
+        throw benchError(`at most ${BENCH_MAX_PARALLEL} bench runs at once; wait for one to finish`, 'BUSY');
       }
       activeIds.add(this.id);
       activeByKey.set(this.key, this.id);
@@ -379,7 +381,7 @@ class Bench extends EventEmitter {
       const origin = String(entry?.origin || 'user');
       if (entry && origin !== 'user') {
         const why = origin.startsWith('plugin:') ? `it belongs to plugin "${origin.slice('plugin:'.length)}"` : 'it is a built-in script';
-        throw benchError(`cannot bench a draft of "${this.key}" — ${why}; duplicate it first`, 'BAD_REQUEST');
+        throw benchError(`cannot bench a draft of "${this.key}": ${why}; duplicate it first`, 'BAD_REQUEST');
       }
       // A key the store would refuse on Save must not bench green either: the
       // reserved route segments in any case AND the Windows device stems (C29),
@@ -389,18 +391,18 @@ class Bench extends EventEmitter {
       // refuses a key that differs from an existing one only in case (assertKeyFree).
       const twin = entry ? null : Object.keys(registry).find((k) => k.toLowerCase() === this.key.toLowerCase());
       if (twin) {
-        throw benchError(`a script "${twin}" already exists — script keys differ only in case, and one file holds both `
+        throw benchError(`a script "${twin}" already exists; script keys differ only in case, and one file holds both `
           + 'on macOS and Windows', 'BAD_REQUEST');
       }
       if (!entry && (this.deps.agentKeys ?? Object.keys(loadAgentRegistry())).includes(this.key)) {
-        throw benchError(`"${this.key}" is an agent key — scripts and agents share one namespace, so pick another key`, 'BAD_REQUEST');
+        throw benchError(`"${this.key}" is an agent key; scripts and agents share one namespace, so pick another key`, 'BAD_REQUEST');
       }
       // applyFileRules: a win32 program needs its POSIX twin. Without this the draft
       // wrote an EMPTY `.sh` on POSIX, ran it, ignored the sidecar's `command` and
       // reported `clean` — a green bench for a script the Save refuses.
       if (typeof draftReq.sourceWin32 === 'string' && draftReq.sourceWin32.trim()
         && !(typeof draftReq.source === 'string' && draftReq.source.trim())) {
-        throw benchError('sourceWin32 needs a shell file — add the default source too', 'BAD_REQUEST');
+        throw benchError('sourceWin32 needs a shell file; add the default source too', 'BAD_REQUEST');
       }
       // The draft comes off the Overview form, which sends `null` for a cleared key.
       const raw = stripNullKeys({ ...(isObject(draftReq.meta) ? draftReq.meta : {}), key: this.key });
@@ -470,6 +472,7 @@ class Bench extends EventEmitter {
       id: this.id, meta, resolved: { file, command, params, timeoutMs }, ports, bindings, dirs, cwd, checkpointRef,
       signal: this.abort.signal,
       onEvent: (e) => { if (e && e.type === 'text') this._line(caseId, e.text); },
+      ...(this.deps.tryGuard ? { tryGuard: this.deps.tryGuard } : {}),   // a try's check only (runScriptCheck); never from the server
     });
     return { meta, ports, ctx, dirs, draftPath, draft: plan.draft, expect: kase ? kase.expect : null };
   }

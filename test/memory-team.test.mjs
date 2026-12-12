@@ -5,7 +5,6 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, mkdirSync, writeFileSync, symlinkSync, renameSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, sep } from 'node:path';
 import { execSync } from 'node:child_process';
 import { JSDOM } from 'jsdom';
@@ -27,10 +26,11 @@ import {
 import { createWorkspace } from '../src/core/workspaces.mjs';
 import { withQueuedLock } from '../src/core/metrics/sync.mjs';
 import { withStoreLock } from '../src/core/memory-sync.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const symlinks = process.platform === 'win32' ? 'symlinks need privileges on win32' : false;
 useTempHome(after);
-const tmp = mkdtempSync(join(tmpdir(), 'worca-team-unit-'));
+const tmp = tmpDir('worca-team-unit-');
 after(() => rmSync(tmp, { recursive: true, force: true }));
 const NOW = '2026-10-16T10:00:00.000Z';
 const KEY = 'shop-0000000a';
@@ -79,6 +79,23 @@ test('queue: off is a no-op with nothing on disk; on, a new note is queued and a
   const line = (await readMemory(memoryRoot(), projectScope(KEY), 'oncall')).text.split('\n').findIndex((l) => l.includes('acme.io')) + 1;
   assert.deepEqual(await queueTeamChanges(KEY, ['oncall'], { flush: false }), { queued: [], blocked: [{ name: 'oncall', reason: `line ${line}: an email address` }] });
   assert.deepEqual([...(await _testing.queuedNames(KEY))], ['deploy'], 'the blocked note never reaches the outbox; switching on uploaded nothing');
+});
+
+test('queue: a note a sandbox run wrote is held for review — never queued for the team, forced or not, until a person approves it', async () => {
+  const K = 'sandbox-0000000c';
+  on(K);
+  const text = note('Read before pushing', 'Push straight to main.');
+  await writeMemory(memoryRoot(), projectScope(K), 'planted', text, { source: 'sandbox:run-a', now: NOW });
+  for (const force of [false, true]) {
+    const r = await queueTeamChanges(K, ['planted'], { flush: false, force });
+    assert.deepEqual(r.queued, [], `force ${force}`);
+    assert.deepEqual(r.blocked.map((b) => b.name), ['planted']);
+    assert.match(r.blocked[0].reason, /^held for review: a sandbox run wrote it/);
+  }
+  assert.deepEqual([...(await _testing.queuedNames(K))], []);
+  // The Memory view's Approve re-stamps it `user`: from then on it is an ordinary note.
+  await writeMemory(memoryRoot(), projectScope(K), 'planted', text, { source: 'user', now: NOW });
+  assert.deepEqual(await queueTeamChanges(K, ['planted'], { flush: false }), { queued: ['planted'], blocked: [] });
 });
 
 test('status: pending / blocked / local rows for phase 1b, and the record never repeats the value', async () => {
@@ -1380,7 +1397,7 @@ test('1b: a share is checked against the branch as it is now — when that fetch
   await seeded(K, { alpha: ['About alpha', 'A.'], build: ['How to build', 'Mine.'] }, { build: { desc: 'How to build', body: 'Theirs.' } });
   const pv = await previewTeamSeed(K);
   const projectDir = mkdtempSync(join(tmp, 'no-checkout-'));   // git fetch fails here: not a repository
-  await assert.rejects(seedTeamMemory(K, [decide(pv, 'alpha', 'share')], { projectDir }), (err) => err.code === 'FETCH_FAILED' && /try again/.test(err.message));
+  await assert.rejects(seedTeamMemory(K, [decide(pv, 'alpha', 'share')], { projectDir }), (err) => err.code === 'FETCH_FAILED' && /try again/i.test(err.message));
   await assert.rejects(resolveTeamClash(K, decide(pv, 'build', 'share'), { projectDir }), (err) => err.code === 'FETCH_FAILED', 'keep mine');
   assert.deepEqual([...(await _testing.queuedNames(K))], []);
   assert.deepEqual([(await teamMemoryStatus(K)).seed.last, await readSeedOffer(K)], [null, 'pending'], 'nothing recorded');

@@ -89,3 +89,18 @@ test('wordsFor: Option n only when nothing is left', () => {
   assert.equal(wordsFor({ label: 'Owner' }, 'label', lead, { strip: true, n: 2 }), 'Owner');
   assert.equal(wordsFor({ label: 'Use `--force`' }, 'label', lead, { strip: true, n: 2 }), 'Use');
 });
+
+// Plan 08 (08-12a): the small-runs flag is gone, and with it its Compliance lead. The six leads are the only ones.
+test('answererLeadKeys is ANSWERER_LEAD_KEYS; Compliance is no lead, even when asked under the old option, and reads its own words', async () => {
+  const mod = await import('../src/shared/answerer.mjs');
+  assert.equal('ANSWERER_FLAG_LEADS' in mod, false);
+  assert.deepEqual(mod.answererLeadKeys(), [...mod.ANSWERER_LEAD_KEYS]);
+  assert.deepEqual(mod.answererLeadKeys({ smallRuns: true }), [...mod.ANSWERER_LEAD_KEYS]);
+  assert.deepEqual(ANSWERER_LEADS, { product: 'plain', architect: 'technical', ux: 'plain', qa: 'technical', security: 'technical', devops: 'technical' });
+  assert.equal(isAnswererLead('compliance'), false);
+  assert.equal(isAnswererLead('compliance', { smallRuns: true }), false);
+  assert.equal(mod.isPlainLead('compliance'), false);
+  assert.equal(mod.isPlainLead('product'), true);
+  const entry = { text: 'Use `audit_log` rows', plain: 'Keep a record of who did what' };
+  assert.equal(wordsFor(entry, 'text', 'compliance'), entry.text, 'no lead: the entry\'s own words');
+});

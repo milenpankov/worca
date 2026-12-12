@@ -80,3 +80,8 @@ test('neverDecide clarify/questions also covers a form the clarifier or an agent
   assert.equal(await decideAsk(f('questions'), { config: { ...cfg, neverDecide: ['questions'] } }), null);
   assert.notEqual(await decideAsk(f('questions'), { config: { ...cfg, neverDecide: ['clarify'] } }), null, 'only the matching origin');
 });
+
+test('08-9: Away decides no care or prototype ask any more (no run raises one): they wait like any unknown kind', async () => {
+  assert.equal(await decideAsk({ kind: 'care', id: 'care-1', care: { pick: { position: 'thorough', reason: 'r' } } }, { config: cfg }), null);
+  assert.equal(await decideAsk({ kind: 'prototype', id: 'p-1', prototype: { moment: 'built' } }, { config: cfg }), null);
+});

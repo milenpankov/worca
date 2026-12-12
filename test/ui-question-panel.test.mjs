@@ -1,9 +1,13 @@
 // test/ui-question-panel.test.mjs — the clarify/gate/recovery panel on the run page
 // (#running/<id>): its in-flight busy guards (no double POST) and the "N of M answered"
 // counter in the clarify footer.
-import { test } from 'node:test';
+import { test, before, beforeEach, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { bootApp as boot, runPanel, openRunPanel } from './helpers/run-page-boot.mjs';
+import { runPageOn, runPanel, openRunPanel } from './helpers/run-page-boot.mjs';
+import { useSharedApp } from './helpers/shared-app-boot.mjs';
+
+const app = useSharedApp({ before, beforeEach, after });
+const boot = runPageOn(app);
 
 // ---------------------------------------------------------------------------
 // Behaviour: the panel on the run page
@@ -65,8 +69,8 @@ test('a panel built while an answer is in flight comes up busy, not dead', async
   assert.equal(answers(ctx).length, 1, 'still exactly one POST');
 });
 
-// setPanelBusy relabels only the answer button it marks (data-qpanel-submit): the plan
-// panel's approve and the recovery panel's Retry are btn-primary too, and keep their text.
+// setPanelBusy relabels only the answer button it marks (data-qpanel-submit): the recovery panel's Retry is
+// btn-primary too, and keeps its text. (M5: the plain plan approval left with the old Shaper's step card.)
 test('a busy recovery panel keeps its Retry label', async () => {
   const ctx = await boot();
   const panel = await openRunPanel(ctx, { runId: RUN_ID, question: { id: 'rec-1', kind: 'recovery', recovery: { cls: 'transient', message: 'boom' } } });
@@ -76,17 +80,4 @@ test('a busy recovery panel keeps its Retry label', async () => {
   const retry = panel.querySelector('.recovery-retry');
   assert.equal(retry.disabled, true, 'busy');
   assert.equal(retry.textContent, 'Retry', 'Retry is not relabelled');
-});
-
-test('a busy plan panel keeps its approve label and posts once', async () => {
-  const ctx = await boot();
-  const panel = await openRunPanel(ctx, { runId: RUN_ID, question: { id: 'plan-1', kind: 'plan', nodeId: 'plan', plan: { port: 'plan', file: '/x/plans/p.md', round: 1, nodeId: 'plan' } } });
-  const approve = panel.querySelector('.plan-approve');
-  const label = approve.textContent;
-  click(ctx, approve);
-  await new Promise((r) => setTimeout(r, 0));
-  // The plan card is a Shaper step card: it posts to the run's own answer route.
-  assert.equal(ctx.calls.filter((c) => c.url === `/api/runs/${RUN_ID}/answer`).length, 1, 'exactly one POST');
-  assert.equal(approve.disabled, true, 'busy');
-  assert.equal(approve.textContent, label, 'approve is not relabelled');
 });

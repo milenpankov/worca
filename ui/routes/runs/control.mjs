@@ -3,15 +3,14 @@
 import { DIRECTION_MAX_CHARS } from '../../../src/core/directions.mjs';
 import { engineLocks } from '../../../src/core/engines/readiness.mjs';
 import { actorOf } from '../../../src/core/identity.mjs';
+import { readPipelineForResume } from '../../../src/core/artifacts.mjs';
+import { checkConfirmModel } from '../../../src/core/model-guard.mjs';
 import { readNightDecisions } from '../../../src/core/night/store.mjs';
-import { PLAN_ASK_KIND, planFileOf } from '../../../src/core/shape/run.mjs';
-import { savePlanToCheckout } from '../../../src/core/shape/save.mjs';
+import { PLAN_ASK_KIND } from '../../../src/shared/ask-kinds.mjs';
 import { StopPausedError } from '../../../src/core/stop-paused.mjs';
 import { engineRefusalFor } from '../../../src/shared/engine-switch.mjs';
-import fsp from 'node:fs/promises';
-import path from 'node:path';
 import { rerunOfGuard } from './rerun.mjs';
-import { PLAN_TEXT_MAX, ResumeError, SETTLED_RUN, answerRun, badRequest, liveRunEntry, pauseRun, postDirection, resumeRun, runs, startRunHandler, stopPausedPipeline, stopRun } from '../../server.mjs';
+import { ResumeError, SETTLED_RUN, answerRun, badRequest, liveRunEntry, pauseRun, postDirection, resumeRun, runs, startRunHandler, stopPausedPipeline, stopRun } from '../../server.mjs';
 
 export function register(app) {
 app.post('/api/run', rerunOfGuard, startRunHandler);
@@ -20,7 +19,7 @@ app.post('/api/run', rerunOfGuard, startRunHandler);
 // POST /api/answer  -> resolve a pending question for a run
 // body: { runId, id, payload }
 // ---------------------------------------------------------------------------
-app.post('/api/answer', (req, res) => {
+app.post('/api/answer', async (req, res) => {
   const { runId, id, payload } = req.body || {};
   if (!runId || !runs.has(runId)) return badRequest(res, 'unknown runId');
   if (!id) return badRequest(res, 'question id is required');
@@ -32,19 +31,20 @@ app.post('/api/answer', (req, res) => {
     // question stays OPEN and the client gets the field errors to mark up. Every
     // other failure keeps its 500.
     if (err && err.code === 'INVALID_ANSWER') {
-      return res.status(422).json({ error: 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
+      // A Verifier gap stop's refusal (status 422) names its gap: say it; other forms keep the generic word.
+      return res.status(422).json({ error: err.status === 422 && err.message ? err.message : 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
     }
     res.status(500).json({ error: err && err.message ? err.message : String(err) });
   }
 });
 
 // POST /api/runs/:id/answer  -> answer the run's plan approval stop (shape-it-first D2/D10)
-// body: { id, decision: 'approve'|'revise'|'stop', feedback?, source? }.
-app.post('/api/runs/:id/answer', (req, res) => {
+// body: { id, decision: 'approve'|'revise'|'stop', feedback?, source?, edits?, approveEach?, openObjections? }.
+app.post('/api/runs/:id/answer', async (req, res) => {
   const runId = req.params.id;
   const entry = runs.get(runId);
   if (!entry) return res.status(404).json({ error: 'unknown run' });
-  const { id, decision, feedback, perspectives, edits, approveEach, agreedSeqs, decisions, conflicts, source } = req.body || {};
+  const { id, decision, feedback, perspectives, edits, approveEach, agreedSeqs, decisions, conflicts, source, openObjections } = req.body || {};
   const pq = entry.pendingQuestion;
   if (!pq || pq.kind !== PLAN_ASK_KIND || !id || pq.id !== id) {
     return res.status(409).json({ error: 'no plan approval with that id is waiting on this run' });
@@ -54,6 +54,7 @@ app.post('/api/runs/:id/answer', (req, res) => {
       ...(perspectives !== undefined ? { perspectives } : {}),
       ...(edits !== undefined ? { edits } : {}),
       ...(approveEach !== undefined ? { approveEach } : {}),
+      ...(openObjections !== undefined ? { openObjections } : {}),     // small runs B4: the Split kept its open objections
       ...(agreedSeqs !== undefined ? { agreedSeqs } : {}),
       ...(decisions !== undefined ? { decisions } : {}),
       ...(conflicts !== undefined ? { conflicts } : {}),
@@ -63,38 +64,6 @@ app.post('/api/runs/:id/answer', (req, res) => {
     if (err && err.code === 'INVALID_ANSWER') {
       return res.status(422).json({ error: 'invalid answer', errors: Array.isArray(err.errors) ? err.errors : [] });
     }
-    res.status(500).json({ error: err && err.message ? err.message : String(err) });
-  }
-});
-
-// The plan card's text (S4/S6): the open plan ask's file, the approved one, or ?round=N's. The path is the server's own.
-app.get('/api/runs/:id/plan', async (req, res) => {
-  const entry = runs.get(req.params.id);
-  if (!entry) return res.status(404).json({ error: 'unknown run' });
-  const file = planFileOf({ pendingQuestion: entry.pendingQuestion, shaping: entry.orch?.state?.shaping }, req.query.round);
-  if (!file) return res.status(404).json({ error: 'no plan on this run' });
-  try {
-    const text = await fsp.readFile(file, 'utf8');
-    const truncated = text.length > PLAN_TEXT_MAX;
-    res.json({ file, name: path.basename(file), text: truncated ? text.slice(0, PLAN_TEXT_MAX) : text, truncated });
-  } catch {
-    res.status(404).json({ error: 'plan file not found' });
-  }
-});
-
-// Save to plans/ (D10, S7): into the registered checkout, never over a file without {overwrite:true}, never a commit.
-app.post('/api/runs/:id/plan/save', async (req, res) => {
-  const entry = runs.get(req.params.id);
-  if (!entry) return res.status(404).json({ error: 'unknown run' });
-  if (entry.workspaceId || !entry.projectDir) return res.status(409).json({ error: 'Save to plans/ needs a single-project run' });
-  const file = planFileOf({ pendingQuestion: entry.pendingQuestion, shaping: entry.orch?.state?.shaping });
-  if (!file) return res.status(404).json({ error: 'no plan on this run' });
-  try {
-    const r = await savePlanToCheckout({ file, projectDir: entry.projectDir, title: entry.title, overwrite: req.body?.overwrite === true });
-    if (!r.ok) return res.status(r.status).json({ error: r.error, ...(r.path ? { path: r.path } : {}) });
-    entry.orch?.recordPlanSaved?.(r.path);
-    res.json({ ok: true, path: r.path });
-  } catch (err) {
     res.status(500).json({ error: err && err.message ? err.message : String(err) });
   }
 });
@@ -176,6 +145,7 @@ app.post('/api/pause', (req, res) => {
   } catch (err) {
     // `status`: what the run is instead, so a tab whose click lost to another pause keeps its Pausing… quietly.
     if (err?.code === 'CANNOT_PAUSE') return res.status(400).json({ error: err.message, code: 'CANNOT_PAUSE', status: runs.get(runId)?.status || null });
+    if (err?.code === 'TEST_TRY') return res.status(409).json({ error: err.message });
     res.status(500).json({ error: err && err.message ? err.message : String(err) });
   }
 });
@@ -187,6 +157,11 @@ app.post('/api/pause', (req, res) => {
 // ---------------------------------------------------------------------------
 app.post('/api/resume', async (req, res) => {
   try {
+    // #1450 "Continue on <model>": refused before anything is written when the run is not waiting on that model.
+    if (req.body?.confirmModel != null) {
+      const refusal = checkConfirmModel(readPipelineForResume(String(req.body?.pipelineId || ''))?.resumePoint ?? null, req.body);
+      if (refusal) return res.status(refusal.status).json(refusal.body);
+    }
     const out = await resumeRun(req.body?.pipelineId, {
       ignoreCostCap: req.body?.ignoreCostCap === true,
       mock: !!(req.body && req.body.mock),
@@ -199,6 +174,7 @@ app.post('/api/resume', async (req, res) => {
       allowUnguardedEngine: req.body?.allowUnguardedEngine,
       model: req.body?.model,
       effort: req.body?.effort,
+      confirmModel: typeof req.body?.confirmModel === 'string' ? req.body.confirmModel : null,   // #1450 "Continue on <model>"
     });
     res.json(out);
   } catch (err) {

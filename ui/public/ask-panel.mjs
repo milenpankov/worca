@@ -4,41 +4,36 @@
 // holds no state. All markup is built with DOM APIs and textContent — no
 // innerHTML for content anywhere in this file (the markdown renderer owns the
 // only sanitized-HTML path).
-import { openScheduleSheet, browserTimeZone } from './schedule-sheet.mjs';
-import { chooseSyncRefusal, sourceRefNote } from './branch-sync.mjs';
-import { formatInstant, describeRule } from '../../src/shared/schedule/recurrence.mjs';
+import { browserTimeZone } from './schedule-sheet.mjs';
+import { chooseSyncRefusal } from './branch-sync.mjs';
+import { formatInstant } from '../../src/shared/schedule/recurrence.mjs';
 import { createThreadModel } from './ask-model.mjs';
 import { credentialBadge } from './credential-badges.mjs';
 import { createMarkdownRenderer } from './ask-markdown.mjs';
 import { createRefChips } from './ask-ref-chips.mjs';
 import { createFileLinks } from './ask-file-links.mjs';
 import { createDotOrbs, turnPhase } from './dot-orb.mjs';
-import { workflowPickerLabel } from './results-view.mjs';
 import { renderAutoProposal, AUTO_PROPOSAL_ORDER_CARD } from './auto-proposal.mjs';
-import { createRunProgressCard, snapshotFromState, PROGRESS_CARD_TYPE } from './ask-run-card.mjs';
+import { PROGRESS_CARD_TYPE } from './ask-run-card.mjs';
+import { buildRunLineCard } from './chat/run-line-row.mjs';
 import { createCommandCard, createCommandGroup, COMMAND_CARD_TYPE } from './ask-command-card.mjs';
 import { commandRuns } from './ask-command-group.mjs';
 import { buildTrace, scheduleTrace, playAssembly } from './auto-build.mjs';
-import { buildNodeConfigRows, buildRoleRows, pruneNodeSelection, modifiedFieldsOf, healForEngine } from './node-tunables.mjs';
-import { ENGINE_EFFORTS } from './engine-settings-view.mjs';
-import { ENGINE_NAMES, engineLabel, isBetaEngine } from '../../src/shared/engine-switch.mjs';
-import { PR_OPEN, PR_OPEN_LABELS, prSourceText } from '../../src/shared/pr-auto.mjs';
-import { lockEngineOptions } from './engine-locks.mjs';
+import { engineLabel } from '../../src/shared/engine-switch.mjs';
 import { runsOn, modelGroups, connectionOf, connectionLabel } from '../../src/shared/connections.mjs';
-import { appendModelGroups, modelOptionText } from './model-options.mjs';
-import { classifyLoops } from '../../src/shared/graph/loops.mjs';
-import { portsFnFor } from '../../src/shared/graph/ports.mjs';
 import { parseMcpToolName } from '../../src/shared/mcp-tool-name.mjs';
 import { mcpSkipView, mcpCopyNote, skillSkipView } from './mcp-run-picker.mjs';
-import { engineOfEntry, chatEngineOf, chatSpawnsAgents, pickerGroups, moreHarnesses, ASK_CHAT_ENGINES, isEngineSetupNotice, engineSwitchConfirm, readEnginePicks, rememberEnginePick, engineLead, switchEffort, pickerEngineName, pickerEngineLabel } from './ask-engine.mjs';
+import { engineOfEntry, chatEngineOf, chatSpawnsAgents, pickerGroups, engineNotReady, SET_UP_HARNESS, needsHarness, moreHarnesses, notInstalledHarnesses, ASK_CHAT_ENGINES, isEngineSetupNotice, engineSwitchConfirm, readEnginePicks, rememberEnginePick, engineLead, switchEffort, pickerEngineName, pickerEngineLabel, engineRefusalText, unavailableModels } from './ask-engine.mjs';
 import { formatQuotedMessage, parseQuotedMessage } from './pinpoint-model.mjs';
 import { ATTACH_MAX_MESSAGE_BYTES, bytesToBase64 as attachBase64, carriesFiles, checkAttachment, createPasteNamer, pastedFiles } from './attach-files.mjs';
-import { notify } from './feedback.mjs';
+import { notify, dismissSubject, chatSubject } from './feedback.mjs';
+import { DESIGN_GONE } from './tool-design.mjs';
 import { currentLevel, levelShows } from './ui-level.mjs';
 import { chatCardBuilder, composerAddons } from './chat/extensions.mjs';
 import { keepFocus } from './chat/keep-focus.mjs';
 import { flagOn, onFlagChange } from './flags.mjs';
 import { createAttachStore } from './requirements-attach/store.mjs';
+import { createComposerDrafts, NEW_CHAT } from './chat/composer-drafts.mjs';
 import { mountChatAttach, jsonFetcher } from './requirements-attach/entries.mjs';
 import { renderAttachedCards, pullLabel } from './requirements-attach/cards.mjs';
 import { attachHashSearch } from './requirements-attach/hash-search.mjs';
@@ -52,20 +47,18 @@ import { chatPageKeyAction, keyHint, isMac, LIST_FIELD } from './list-keys.mjs';
 import { openKeysSheet } from './keys-sheet.mjs';
 import { gitOn } from './git-gate.mjs';
 import { chatMark, platformName } from './chat-origin.mjs';
-import { NO_PROJECT_KEY, NO_PROJECT_NAME, NEEDS_REPO_NOTE } from '../../src/shared/no-project.mjs';
-import { createTagInput, fetchTagVocabulary, createTagRulesLine } from './tag-input.mjs';
-import { INTENTS, splitIntentLead } from './chat/intent.mjs';
-import { homeIcon } from './chat/home-icons.mjs';
+import { RUN_QUESTION_TYPE } from '../../src/shared/run-question.mjs';
+import { isSilentRunReply } from '../../src/shared/run-replies.mjs';
+import { postRunStart } from './chat/run-start.mjs';
+import { RUN_PROPOSAL_BUILDER, createCardHolds, buildRunProposalCard } from './chat/run-proposal-card.mjs';
+import { mountMomentTrack, momentKeyAction } from './chat/moments.mjs';
+import { closedProposal } from '../../src/shared/old-shaper-card.mjs';
 import { NO_PROJECT_LABEL, scopeFromContext, scopeKind, scopeIcon, kindChip, projectKind } from './chat/scope-ui.mjs';
-import { icon, ICONS as ICON_NAMES } from './icons.mjs';
+import { icon, ICONS as ICON_NAMES, setRunButton } from './icons.mjs';
 import { withoutChips } from './ask-page-chips.mjs';
 import { sideSuggestions } from './ask-side-suggest.mjs';
-import { makeSwitch } from './switch.mjs';
-import { shapeCardExtras, shapeWhatHappens, shapeAdvancedSummary } from './shape/proposal.mjs';
 import { createAskComposerCards, ASK_COMPOSER_CARD_TYPES } from './ask-composer-cards.mjs';
 import { cardKit, scriptApprovalCardView } from './workflows/card-views.mjs';
-import { applyPresetStart } from '../../src/shared/run-presets.mjs';
-import { subagentAliasLabel, subagentAliasTitle } from '../../src/shared/model-roles.mjs';
 import {
   fmtTokens, CTX_COMPACT_BUFFER, CTX_WARN, CTX_HIGH, CTX_COST_HINT, kTok,
   fmtWindow, ctxTrigger, ctxLevel, ctxPercent, fmtCtx, ctxTitle, fmtShare, ctxBreakdown, fmtUsd,
@@ -191,19 +184,26 @@ export function chipPickerTop({ top, bottom, panelH, sheetH, gap = 6 }) {
 // worca Chat: a followed run's question notice (ask-message) can turn a dot amber; a new title renames a row.
 const THREADS_REFRESH_FRAMES = new Set(['ask-run-status', 'ask-start', 'ask-done', 'ask-error', 'ask-message', 'ask-title']);
 const THREADS_REFRESH_MS = 250;
+/** How long revealCard waits for a card whose frame has not been painted yet (plan 02 C7, 02-4). */
+const REVEAL_WAIT_MS = 5000;
 /** The History column (worca Chat P1): the user's open/closed choice (open by default), and the width
  *  below which it is an overlay with a scrim (style.css @media (max-width:1099px)). */
 const HISTORY_KEY = 'worca-cc.chat.history';
 const HISTORY_OVERLAY_BELOW = 1100;
 
-export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContext, openNewPipeline, openComposer = null, showTerminal = () => {}, openClaudeSetup = null, openAddModel = null, loadMarkdown, hljsLoader, storage, raf, now, runStore = null, createVoice = null, voiceLongPressMs = 500, chatDeps = null, onRoute = null, onUnread = null, composerActions = null, summariseCommands = () => true, getPageChips = () => [], getPageScope = () => null, sideActions = null, onToolScope = () => {}, onChatsClosed = () => {}, designChat = null }) {
+export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContext, openNewPipeline, openComposer = null, showTerminal = () => {}, openEngineSetup = null, openAddModel = null, loadMarkdown, hljsLoader, storage, raf, now, runStore = null, createVoice = null, voiceLongPressMs = 500, chatDeps = null, onRoute = null, onUnread = null, composerActions = null, summariseCommands = () => true, getPageChips = () => [], getPageScope = () => null, sideActions = null, onToolScope = () => {}, onChatsClosed = () => {}, designChat = null, chatWidgets = null }) {
   const homePick = browserPick();         // hoisted declaration (defined below)
   const st = {
     open: false,
     threadId: null,
     designThread: null,       // the design chat whose dock the design slot shows (syncDesign), else null
-    designStart: false,       // the design slot shows a new design's start (startDesign)
-    ext: null,                // the composer's extension (setComposerExt): a design chat's or a new design's own controls
+    designId: null,           // the design the slot shows (the chat's active design; a chat can hold several)
+    designs: [],              // the chat's designs {id, title, kind}, oldest first: the head's switch lists them
+    designGen: 0,             // a design refresh's ticket: only the newest answer paints (refreshDesign, loadThread)
+    designMount: 0,           // a ticket per mount: a replaced studio's late setComposer is ignored
+    focusChains: new Map(),   // chat id → its focus PATCH chain in flight (focusDesign): { want, refresh, promise }
+    listDesigns: false,       // View › Show › Designs is on: the chats list holds only chats with a design (onDesignsView)
+    ext: null,                // the composer's extension (setComposerExt): a view's own controls (a design chat's)
     lentTips: [],             // [{btn, title}]: the ext's buttons whose title became a tip while lent (setComposerExt gives it back)
     model: null,              // createThreadModel for the active thread (Task 4+)
     picker: homePick.picker,
@@ -252,10 +252,16 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     commandsRowOpen: new Map(),  // blockId → the person's open choice on a summary row (#911); absent = none
     commandsGroupOpen: new Map(),  // a group's first blockId → the person's recorded fold (#911)
     commandGroupOf: new Map(),   // blockId → its group { ids, box, live } (#911), for the head's live total
+    moments: null,         // the moment track beside the conversation (chat/moments.mjs)
+    widgets: null,         // the chat's widgets beside the conversation (chatWidgets.mount, chat/widgets-column.mjs)
+    revealCard: null,      // { id, at } a card revealCard waits for until a flush paints it (02-4); a newer call replaces it
+    momentHit: null,       // { el, timer } while a jump's target wears its ring
     pinned: true,
     leftAt: null,          // #958: { threadId, top, pinned } recorded when the page hides; read on the next show
     restoreTop: null,      // #958: a scrollTop the next applyPin() writes back (a same-chat return, unpinned)
     scrollIntentAt: null,  // #958: now() of the last wheel / touch / press / key on the transcript
+    scrollSeen: null,      // #958: the transcript's last known scrollTop (its last scroll event or our last write), so
+                           // a reader's scroll reads as up or down; null = unknown (the page hid), today's rule applies
     scrollHeld: false,     // #958: a press on the transcript (its scrollbar) is held until pointerup
     cardMemo: null,        // #958: card id → element built in the current renderTranscript pass (one build per card)
     wantThread: undefined,    // the chat the page shows or is loading: an id, null = home (a new chat), undefined = none yet
@@ -294,16 +300,17 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     mdKicked: false,
     answerPending: null,
     rowPending: null,
-    progress: null,           // Map<cardId, {ident, handle, rest, hydrating, nextHydrateAt}> — the live run cards
-    runTick: null,
-    runUnsub: null,
+    runTick: null,            // the run lines' one-second tick (chat flow C18)
     runPoked: false,
     addons: [],               // worca Chat CONTRACT §2: the mounted composer add-ons, [{ id, handle }] in registration order
     queues: new Map(),        // threadId → {items:[{key,text,quote,files}], paused, draining}: messages sent while a reply ran
     queueEdit: null,          // {id, item, li, ta}: the queued card whose text is being edited in place (one at a time)
     stopBy: null,             // who asked the live turn to stop: 'button' pauses the queue, 'voice' (barge-in) lets it send
     stopAfterSend: false,     // voice asked to stop while the send POST was out: stop that turn as soon as the 202 lands
+    echo: null,               // the composer's send while its POST is out: {sendId, quoted, requirements, cleared}; its echo clears the composer
     hist: { idx: -1, draft: '' },   // ArrowUp history walk: idx into historyEntries(), -1 = not walking; the draft it replaced
+    draftFor: undefined,      // whose draft the composer holds: a chat id or NEW_CHAT; null = nobody's (its chat's drafts were forgotten); undefined = no chat shown yet
+    draftSwapping: false,     // swapDraft() is loading another draft: nothing is saved meanwhile
     basePlaceholder: INPUT_PLACEHOLDER,   // the add-ons' placeholder (addonCtx.setPlaceholder); a suggestion shows only over the default
     suggestion: null,         // the suggestion on screen ({messageId, text}) — what Tab accepts
     suggestDismissed: null,   // the reply id whose suggestion the user typed over (or accepted): never shown again
@@ -316,10 +323,14 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     for (const fn of [...watchers]) { try { fn(kind); } catch { /* a listener's own trouble */ } }
   }
   const renderer = createMarkdownRenderer({ doc, load: loadMarkdown, hljsLoader });
-  // Requirements attach: ONE store for the whole composer (it mirrors the single `el.input` draft, so text and features
-  // travel together, across newThread too). sessionStorage: a reload keeps it, a new tab does not.
-  const attachStore = createAttachStore({ storage: (() => { try { return win.sessionStorage; } catch { return null; } })(), key: 'worca-cc.attach.chat' });
+  // Requirements attach: ONE store for the composer on screen (it mirrors the `el.input` draft). It keeps nothing
+  // itself: the features are part of each chat's draft (drafts below), loaded here as the chat changes.
+  const attachStore = createAttachStore({ storage: null, key: 'worca-cc.attach.chat' });
   const attachFetch = jsonFetcher((...a) => fetch(...a));
+  // One composer, one draft per chat and one for New chat: swapDraft() moves it, saveDraft() keeps it (storage).
+  const drafts = createComposerDrafts({ storage, now });
+  const goneChats = new Set();   // chats whose drafts were forgotten (an id is never used again)
+  let allGone = 0;               // …and how often every chat's were
   /** revalidate() and the sent card hand their body over as a JSON string; the fetcher takes the object. */
   const resolveFetch = (url, opts = {}) => attachFetch(url, { method: opts.method, body: typeof opts.body === 'string' ? JSON.parse(opts.body) : opts.body });
   // Answer chips (ask-ref-chips.mjs): the PRs, issues, work items, runs and chats an answer names. The run chips follow
@@ -392,6 +403,54 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   function fitInput() {
     el.input.style.height = 'auto';
     el.input.style.height = `${Math.min(el.input.scrollHeight || 0, 120)}px`;
+    saveDraft();
+  }
+
+  // ---- drafts (text, features, files and quote, per chat) ---------------------
+  /** The key of the chat on screen, or loading (NEW_CHAT on the home). */
+  function draftKeyNow() {
+    return typeof st.wantThread === 'string' ? st.wantThread : st.threadId || NEW_CHAT;
+  }
+  /** What the composer holds becomes its owner's draft (an empty composer removes it). During a history walk the
+   *  draft is the one the walk replaced, never the old message on screen. */
+  function saveDraft() {
+    if (st.draftSwapping || st.draftFor == null) return;
+    drafts.put(st.draftFor, { text: st.hist.idx >= 0 ? st.hist.draft : el.input.value, features: attachStore.get(), files: st.pendingFiles, quote: st.quote });
+  }
+  /** Home without newThread (the first chat shown, a home never left): New chat's draft, in its features' scope. */
+  function showHomeDraft() {
+    if (st.draftFor === NEW_CHAT) return;
+    swapDraft(NEW_CHAT);
+    carryAttachedScope();
+  }
+  /** Chats that are gone (`ids`; null = every chat, New chat is none) lose their drafts. The composer of one of them
+   *  belongs to nobody from here, so the switch away never writes it back. */
+  function forgetDrafts(ids) {
+    if (ids) for (const id of ids) goneChats.add(id); else allGone += 1;
+    if (ids ? ids.includes(st.draftFor) : st.draftFor !== NEW_CHAT && !!st.draftFor) st.draftFor = null;
+    drafts.dropMany(ids);
+  }
+  /** The composer moves to `nextKey`'s draft (a chat id, NEW_CHAT, or null): the outgoing one is saved, the incoming
+   *  one shown. Called where the chat changes, never by a resync of the chat on screen. It fires no input event. */
+  function swapDraft(nextKey) {
+    if (nextKey === st.draftFor) return;
+    // The first chat shown adds what was written to the composer before it (an append to the hidden page) to its draft.
+    const early = st.draftFor === undefined ? { text: el.input.value, files: st.pendingFiles, quote: st.quote } : null;
+    saveDraft();
+    st.draftSwapping = true;
+    const next = drafts.get(nextKey);
+    el.input.value = early?.text ? [next.text.replace(/\s*$/, ''), early.text].filter(Boolean).join('\n') : next.text;
+    st.pendingFiles = early?.files.length ? early.files : next.files;
+    st.quote = early?.quote || next.quote;
+    attachStore.replace(next.features);
+    st.hist = { idx: -1, draft: '' };
+    st.draftFor = nextKey;
+    st.draftSwapping = false;
+    if (el.hash) el.hash.close();
+    fitInput();
+    renderChips();
+    paintAttached();
+    updateSendStop();
   }
 
   // ---- tiny DOM helpers -----------------------------------------------------
@@ -448,15 +507,15 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
 
   // ---- shell: the Chat page (worca Chat P1, CONTRACT §1) ---------------------
   // div.chat-page = the history column · its overlay scrim · the conversation column (head · home with the hero
-  // slot · transcript · dock) · the run panel slot P4 fills. The composer is ONE element that syncView() moves
+  // slot · transcript · dock) · the widgets column and its scrim. The composer is ONE element that syncView() moves
   // between the hero slot (home) and the dock (thread).
   function buildRoot() {
     const page = make('div', 'chat-page');
     page.setAttribute('data-chat-page', '');
     page.dataset.view = 'home';
     page.dataset.fresh = 'yes';   // a new chat until syncView says otherwise (the head's New chat hides on it)
-    page.dataset.panel = 'closed';
     page.dataset.host = 'page';
+    page.dataset.widgets = 'none';   // column | chip | none: the chat's widgets (chat/widgets-column.mjs, plan 02 C10)
     st.historyAsPush = initialHistoryOpen();          // never below 1100px: there a load starts closed
     page.dataset.history = st.historyAsPush ? 'open' : 'closed';
 
@@ -472,6 +531,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     page.appendChild(el.scrim);
 
     const convo = make('div', 'chat-convo');
+    el.convo = convo;
     const head = make('header', 'chat-head');
     el.head = head;                                   // mountChats adds the head's New chat + and meter
     const threadsBtn = iconButton('btn btn-quiet btn-icon chat-head-btn chat-history-toggle', 'History', historyIcon(), () => toggleHistory());
@@ -540,8 +600,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     convo.appendChild(el.transcript);
     // Design (docs/design.md, "In the chat"): app.js mounts a chat's design here (designChat.mount). In a chat with a
     // design the slot moves to the end of the transcript (placeDesignSlot): the plan, the build's questions and feed
-    // follow the chat's last message and scroll with it. A new design's start (startDesign) fills the column in place
-    // of the home and the transcript (design/design.css .chat-page[data-view="design"]).
+    // follow the chat's last message and scroll with it. Any other chat leaves it hidden beside the transcript.
     el.designSlot = make('div', 'chat-design');
     el.designSlot.setAttribute('data-chat-design', '');
     el.designSlot.hidden = true;
@@ -567,10 +626,18 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     convo.appendChild(buildDropTarget(convo));
     page.appendChild(convo);
 
-    el.panelSlot = make('aside', 'chat-panel');
-    el.panelSlot.setAttribute('data-chat-panel', '');
-    el.panelSlot.hidden = true;
-    page.appendChild(el.panelSlot);
+    // The chat's widgets (plan 02 C7): a column beside the conversation, last on the page. Empty, and hidden
+    // by its part (chat/chat-widgets.css), until the column module paints it.
+    el.widgets = make('aside', 'chat-widgets');
+    el.widgets.id = 'chat-widgets';
+    el.widgets.setAttribute('data-chat-widgets', '');
+    el.widgets.setAttribute('aria-label', 'Widgets');
+    page.appendChild(el.widgets);
+    // 02-3: the sheet's scrim. Where the column has no room the same aside opens over the page as a sheet; a press here
+    // closes it (chat/widgets-column.mjs shows and hides it).
+    el.widgetsScrim = make('div', 'chat-widgets-scrim');
+    el.widgetsScrim.hidden = true;
+    page.appendChild(el.widgetsScrim);
 
     el.sheet = convo;         // the popover host outside the composer — the floating sheet's role, its name kept
     el.page = page;
@@ -615,6 +682,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       chip.appendChild(x);
       el.chips.appendChild(chip);
     }
+    saveDraft();
   }
 
   /** Pinpoint (#669): the quote the next message carries — a card above the attachments, removable. */
@@ -656,20 +724,31 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // Ask worca beside the page: the side column's first show is still loading the stored chat — send once it is there
     // (sendMessage refuses while a chat loads, and the old route to Chat never waited on one).
     const loading = typeof st.wantThread === 'string' && st.wantThread !== st.threadId ? st.threadLoad : null;
-    (loading ? loading.catch(() => null) : Promise.resolve()).then(() => sendMessage()).catch(() => false).then((ok) => { if (!ok) focusComposer(); });
+    const owner = st.draftFor;
+    // The person moved on while it loaded: the text waits in its chat's draft, and the chat now shown sends nothing.
+    (loading ? loading.catch(() => null) : Promise.resolve()).then(() => st.draftFor === owner && sendMessage()).catch(() => false).then((ok) => { if (!ok) focusComposer(); });
     return true;
   }
 
   async function addFiles(fileList) {
+    // A file belongs to the draft it was added to, even when the chat changes while it is read.
+    const owner = st.draftFor;
+    const here = () => !owner || st.draftFor === owner;
+    const held = () => (here() ? st.pendingFiles : drafts.get(owner).files);
+    const wipes = allGone;
+    const gone = () => goneChats.has(owner) || (wipes !== allGone && !!owner && owner !== NEW_CHAT);
     for (const f of [...(fileList || [])]) {
       // Type, D16 (a Codex chat refuses PDFs), size, count, message total — in that order, with those messages.
-      const v = checkAttachment(f, { pending: st.pendingFiles, engine: pickerEngine() });
+      const v = checkAttachment(f, { pending: held(), engine: pickerEngine() });
       if (!v.ok) { setComposerMsg(v.error); continue; }
       let dataBase64 = '';
       try {
         dataBase64 = bytesToBase64(new Uint8Array(await f.arrayBuffer()));
       } catch { setComposerMsg(`could not read ${v.name}`); continue; }
-      st.pendingFiles = [...v.others, { name: v.name, bytes: f.size, dataBase64, attKind: v.attKind, mime: v.mime }];
+      if (gone()) return;                        // its chat was deleted during the read: no draft takes the file
+      const files = [...held().filter((p) => p.name !== v.name), { name: v.name, bytes: f.size, dataBase64, attKind: v.attKind, mime: v.mime }];
+      if (here()) st.pendingFiles = files;
+      else drafts.put(owner, { ...drafts.get(owner), files });
     }
     renderChips();
   }
@@ -982,6 +1061,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     const cur = el.input.value;
     const wasEmpty = !cur.trim();
     el.input.value = cur && !/\s$/.test(cur) ? `${cur} ${text}` : `${cur}${text}`;
+    st.hist = { idx: -1, draft: '' };             // an edit ends a history walk, as typing does
     fitInput();                                   // a programmatic write fires no input event
     if (!autoSend) { focusComposer(); return; }
     const sent = st.voiceSent;
@@ -1039,12 +1119,18 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // (the server refused it). Not taken: the add-ons may reword it (transformSend, e.g. P6's intent prefix) — that
     // text is what is sent and shown. The reword runs only for a send that goes ahead (never under a streaming reply).
     // A queued item already passed this when it was sent to the queue.
+    const owner = st.draftFor;   // an await below lets the person move: the composer is then another chat's
     if (!queued && st.addons.length) {
       st.sending = true;
       let taken = false;
       try { taken = await addonsTakeSend(text); } finally { st.sending = false; }
       if (st.destroyed) return false;
       if (taken === 'keep') { updateSendStop(); return true; }
+      if (st.draftFor !== owner) {
+        if (taken) settleSentElsewhere(owner, draft.text);
+        updateSendStop();
+        return !!taken;
+      }
       if (taken) {
         if (st.quote === quoted) setQuote(null);
         el.input.value = '';
@@ -1059,7 +1145,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       st.sending = true;
       let blocked = null;
       try { await recheckAttached(); blocked = attachedBlock(); } finally { st.sending = false; }
-      if (st.destroyed) return false;
+      if (st.destroyed || st.draftFor !== owner) return false;
       if (blocked) { setComposerMsg(blocked); updateSendStop(); return false; }
     }
     if (!queued) { draft.requirements = attachedSeqs(); draft.features = requirementsOn() ? attachStore.get().items : []; }
@@ -1095,6 +1181,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         id = body.thread.id;
         loadGen += 1;                     // a pending loadThread() must not replace this fresh model
         st.threadId = id;
+        drafts.move(NEW_CHAT, id);        // New chat's draft follows the chat it creates
+        st.draftFor = id;
         onToolScope({ created: id });     // the tool panel: the same chat, now with an id (it keeps its open state)
         st.model = createThreadModel({ threadId: id });
         st.model.load({ thread: body.thread, messages: [], attachments: [], runLinks: [], inFlight: null });
@@ -1105,8 +1193,13 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         route(id, { replace: true });          // #chat → #chat/<id>, swapped: Back never lands on an empty new chat
       }
       const sentOff = st.mcp.off;
+      // The composer's own send is tagged: the server's echo of the user row carries the tag, and the composer clears
+      // as the bubble appears (pushServerFrame). The 202 comes only after the prompt is assembled, seconds later on
+      // Windows. A drained queue item is not tagged: it never touches the composer.
+      const sendId = queued ? null : `s${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
       const payload = {
         text,
+        ...(sendId ? { sendId } : {}),
         model: st.picker.model,
         effort: st.picker.effort,
         // The browser's zone rides along: "tomorrow 02:00" is read in it (docs/scheduled-runs.md "Chat").
@@ -1124,6 +1217,14 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         ...(requirementsOn() && draft.requirements && draft.requirements.length ? { requirements: draft.requirements } : {}),
       };
       const model = st.model;
+      if (sendId) st.echo = { sendId, quoted, requirements: payload.requirements, cleared: false, owner: id, text: draft.text };
+      // Taken, but this chat was left (and perhaps reopened) or reloaded before the answer: the composer clears only
+      // if it is this chat's and still holds the message.
+      const settleLate = () => {
+        if (queued || (st.echo && st.echo.cleared)) return;
+        if (st.draftFor === id && drafts.get(id).text.trim() === draft.text) clearSentDraft(quoted, payload.requirements);
+        else settleSentElsewhere(id, draft.text);
+      };
       let res = null;
       let refusedBody = null;
       try {
@@ -1144,7 +1245,10 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       // message is on the server and arrives with its thread; touching the composer
       // or the (now different or null) model here would be wrong (review of PR #376) —
       // but a queued message the server took is sent, and must leave its queue (else it is sent twice).
-      if (st.destroyed || st.model !== model || st.threadId !== id) return !!queued && accepted;
+      if (st.destroyed || st.model !== model || st.threadId !== id) {
+        if (accepted) settleLate();
+        return !!queued && accepted;
+      }
       if (!accepted) {
         let msg = `request failed (${res ? res.status : 'network'})`;
         let body = refusedBody;
@@ -1163,7 +1267,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       const { userMessageId, assistantMessageId, attachments: stored, contexts, superseded, scope: switched } = await res.json();
       // Reading the body yields: the user may have left the chat meanwhile. Its contexts, scope and echo belong to the
       // chat they left; a `scope` applied here would move another chat's pill (review M2).
-      if (st.destroyed || st.model !== model || st.threadId !== id) return !!queued;
+      if (st.destroyed || st.model !== model || st.threadId !== id) { settleLate(); return !!queued; }
       if (Array.isArray(contexts)) setContexts(contexts);   // an older server omits it: keep what is shown
       // A link in this message switched the No-project chat (docs/chat-home.md "Scope from a pasted link"): the pill
       // follows even when the ask-scope frame was missed, so the next send cannot switch the chat back.
@@ -1187,16 +1291,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       st.askedIn.add(id);                            // its replies may light the Chat row's dot, even after a switch
       // No provisional title from the prompt: the header keeps "New chat" until
       // the ask-title frame lands (ask-model marks title dirty, flushExtra repaints).
-      // A drained queue item leaves the composer alone: it holds whatever the user is typing now.
-      if (!queued) {
-        el.input.value = '';
-        fitInput();                                    // a programmatic clear fires no input event
-        st.pendingFiles = [];
-        if (st.quote === quoted) st.quote = null;
-        renderChips();
-        st.hist = { idx: -1, draft: '' };
-        dropAttached(payload.requirements);            // only after the 202: a refusal keeps text and features
-        if (el.hash) el.hash.close();
+      // A drained queue item leaves the composer alone: it holds whatever the user is typing now. So does a send whose
+      // echo already cleared it: the composer may hold the next message by now.
+      // A next chat still loading owns the composer already.
+      if (!queued && !(st.echo && st.echo.cleared)) {
+        if (st.draftFor === id) clearSentDraft(quoted, payload.requirements);
+        else settleSentElsewhere(id, draft.text);
       }
       subscribe(id);
       st.pinned = true;
@@ -1205,8 +1305,27 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     } finally {
       st.sending = false;
       st.stopAfterSend = false;
+      st.echo = null;
       updateSendStop();
     }
+  }
+
+  /** The composer after its message is in (the echo or the 202, whichever lands first): text, files, its quote and the
+   *  features it carried go. Only once the server has the row: a refusal keeps text and features. */
+  function clearSentDraft(quoted, requirements) {
+    el.input.value = '';
+    st.hist = { idx: -1, draft: '' };
+    fitInput();                                    // a programmatic clear fires no input event
+    st.pendingFiles = [];
+    if (st.quote === quoted) st.quote = null;
+    renderChips();
+    dropAttached(requirements);
+    if (el.hash) el.hash.close();
+  }
+  /** The message from chat `id` is in while the composer is another's: that chat's saved draft goes, unless it holds
+   *  something else by now. The composer is left alone. */
+  function settleSentElsewhere(id, sentText) {
+    if (drafts.get(id).text.trim() === sentText) drafts.drop(id);
   }
 
   // ---- the composer's extension (docs/design.md "In the chat") ----------------------------------------------------
@@ -1214,10 +1333,11 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   function scopeProjectKey() {
     return st.scope && st.scope.pinned && !st.scope.workspaceId && typeof st.scope.projectKey === 'string' && st.scope.projectKey ? st.scope.projectKey : null;
   }
-  /** The extension takes the message instead of an Ask turn (a design chat's dock, a new design's create). Its answer is
-   *  {ok} or {ok: false, error}; a sent message clears the composer as an Ask send does. */
+  /** The extension takes the message instead of an Ask turn (a view's own send). Its answer is {ok} or
+   *  {ok: false, error}; a sent message clears the composer as an Ask send does. */
   async function sendThroughExt(draft, text, queued) {
     const ext = st.ext;
+    const owner = st.draftFor;
     st.sending = true;
     setComposerMsg(null);
     updateSendStop();
@@ -1229,26 +1349,36 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     } finally {
       st.sending = false;
     }
-    if (st.destroyed || st.ext !== ext) return !!(r && r.ok);
-    if (!r || !r.ok) {
+    const sent = !!(r && r.ok);
+    if (st.destroyed) return sent;
+    if (st.ext !== ext) {
+      // The view took back or re-lent its controls (a switch, perhaps back): the chat that sent still drops the message.
+      if (sent && !queued) { settleExtSent(owner, draft, true); updateSendStop(); }
+      return sent;
+    }
+    if (!sent) {
       if (r && r.error && !r.quiet) setComposerMsg(r.error);
       updateSendStop();
       return false;
     }
-    if (!queued) {
-      el.input.value = '';
-      fitInput();
-      st.pendingFiles = [];
-      if (st.quote === draft.quote) st.quote = null;
-      renderChips();
-      st.hist = { idx: -1, draft: '' };
-    }
+    if (!queued) settleExtSent(owner, draft, false);
     updateSendStop();
     return true;
   }
+  /** The extension took `draft` from `owner`'s composer: it leaves that composer, or that chat's saved draft when the
+   *  composer is another's. With the controls `relent`, a composer that now holds something else is kept. */
+  function settleExtSent(owner, draft, relent) {
+    if (st.draftFor !== owner || (relent && drafts.get(owner).text.trim() !== draft.text)) { settleSentElsewhere(owner, draft.text); return; }
+    el.input.value = '';
+    st.hist = { idx: -1, draft: '' };
+    fitInput();                                    // a programmatic clear fires no input event
+    st.pendingFiles = [];
+    if (st.quote === draft.quote) st.quote = null;
+    renderChips();
+  }
   /**
-   * A view's own controls in this composer, so a design chat and a new design use the chat's composer, not one of
-   * their own (`null` takes them out). `ext`:
+   * A view's own controls in this composer, so a view (a design chat) uses the chat's composer, not one of its own
+   * (`null` takes them out). `ext`:
    * - `send({text, files, pick, projectKey})` takes every message: → `{ok}` or `{ok: false, error}`; or, instead,
    *   `payload()` → fields added to this chat's own message (a chat's design and its pins), and `sent()` once it is in;
    * - `pills` [{key, label(), title?(), caption, items() → [{text, checked, pick()}]}]: pills after the scope pill, each
@@ -1257,7 +1387,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    * - `endNodes`: its own buttons after the model button, before the voice control and Send (Design's gear);
    *   a lent button's `title` (the node, or a direct child button of it) shows as the row's tip while it is lent;
    * - `scope: 'fixed'` shows the chat's project without its menu; `sets: false` hides Sets; `placeholder`;
-   * - `onScope(projectKey)` hears a scope pick; `composerSlot` holds the composer while a new design shows (syncView).
+   * - `onScope(projectKey)` hears a scope pick.
    * → `{refresh, restore(text)}`: the view repaints its pills, or gives a refused first message back to the input.
    */
   function setComposerExt(ext) {
@@ -1388,13 +1518,15 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       ...(draft.voice ? { voice: true } : {}), ...(draft.supersedes ? { supersedes: draft.supersedes } : {}),
       ...(draft.voiceSendId ? { voiceSendId: draft.voiceSendId } : {}) };
     q.items.push(item);
-    el.input.value = '';
-    dropAttached(item.requirements);                 // the features travel with the queued text, like the input
-    fitInput();                                      // a programmatic clear fires no input event
-    st.pendingFiles = [];
-    if (st.quote === draft.quote) st.quote = null;
-    renderChips();
-    st.hist = { idx: -1, draft: '' };
+    if (st.draftFor === id) {
+      el.input.value = '';
+      st.hist = { idx: -1, draft: '' };
+      dropAttached(item.requirements);               // the features travel with the queued text, like the input
+      fitInput();                                    // a programmatic clear fires no input event
+      st.pendingFiles = [];
+      if (st.quote === draft.quote) st.quote = null;
+      renderChips();
+    } else settleSentElsewhere(id, draft.text);      // a "turn in flight" answer while the next chat loads
     renderQueue();
     announce(`Queued: ${q.items.length} of ${QUEUE_MAX}, sends when the reply finishes`);
     return 'queued';
@@ -1727,7 +1859,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.attachCards.hidden = !items.length;
   }
 
-  /** Features carried into a new chat keep their scope: the chat starts in it and stops following the page. */
+  /** New chat's attached features keep their scope: it starts in it and stops following the page. */
   function carryAttachedScope() {
     const { items, scope } = attachStore.get();
     if (!requirementsOn() || !items.length || !scope.pinned) return false;
@@ -1775,9 +1907,11 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         const n = attachStore.get().items.length;
         const grew = n > count;
         count = n;
-        if (grew) pinAttachedScope();
+        // A draft being loaded is not an attach: the scope on screen is still the chat's being left.
+        if (grew && !st.draftSwapping) pinAttachedScope();
         updateSendStop();
       }),
+      attachStore.subscribe(() => saveDraft()),
       onFlagChange('requirements', () => { paintAttached(); if (!requirementsOn() && el.hash) el.hash.close(); }),
       mountChatAttach({
         button: el.attachBtn, store: attachStore, getScope: () => st.scope, doc, flagOn: requirementsOn, fetchJson: attachFetch,
@@ -1855,7 +1989,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     },
   };
   /** A scope change that cannot move the features out of their scope needs no question: the features' own scope
-   *  again, or the first scope of a chat that has none (a new chat that carried features over). */
+   *  again, or the first scope of a chat that has none (a chat whose row never got the features' scope). */
   function scopeKeepsFeatures(next) {
     if (!next || !next.pinned) return false;
     if (!st.scope.pinned) return true;
@@ -1918,6 +2052,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // Anything typed after a reply retires that reply's suggestion — also one still being written.
     if (el.input.value) st.suggestDismissed = newestAssistantId();
     updateSendStop();
+    saveDraft();
   }
 
   function newestAssistantId() {
@@ -1958,6 +2093,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     updateSendStop();
   }
   function historyUp() {
+    if (switching()) return false;                   // the messages are still the chat's being left
     if (st.hist.idx < 0 ? !canStartHistory() : !caretOnFirstLine()) return false;
     const list = historyEntries();
     if (!list.length) return false;
@@ -1990,7 +2126,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // Voice on owns the placeholder (st.voiceNote): no suggestion shows under it, so Tab cannot take one unseen.
     const show = !!s && !st.voiceNote && !el.input.value && st.basePlaceholder === INPUT_PLACEHOLDER
       && st.suggestDismissed !== s.messageId && !turnBusy() && !st.sending
-      && !(q && q.items.length) && st.hist.idx < 0;
+      && !(q && q.items.length) && st.hist.idx < 0 && !switching();   // while a chat loads, `s` is the one being left's
     st.suggestion = show ? s : null;
     el.input.placeholder = st.voiceNote || (show ? s.text : st.basePlaceholder);
     el.input.classList.toggle('is-suggesting', show);
@@ -2028,6 +2164,26 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.queueList = make('ol', 'ask-queue-list');
     el.queueList.setAttribute('aria-label', 'Queued messages');
     el.queue.append(qbar, el.queueList);
+    // The agents that work now in the runs this chat follows: one line, the last thing in the chat, on top of the message
+    // box on every width; empty until chat/widgets-column.mjs fills it (chat/agents-line.mjs).
+    el.agentsLine = make('div', 'chat-agents-host');
+    el.agentsLine.setAttribute('data-chat-agents', '');
+    wrap.appendChild(el.agentsLine);
+    // The runs of this chat at work where the widgets have no room (chat flow C19): one row each, above the chip; hidden
+    // until chat/widgets-column.mjs fills it (chat/live-strip.mjs).
+    el.liveStrip = make('div', 'chat-live-strip');
+    el.liveStrip.hidden = true;
+    el.liveStrip.setAttribute('data-chat-live-strip', '');
+    el.liveStrip.setAttribute('role', 'group');
+    el.liveStrip.setAttribute('aria-label', 'Runs of this chat');
+    wrap.appendChild(el.liveStrip);
+    // The chat's widgets folded to one strip above the queue (plan 02 C11): hidden until chat/widgets-column.mjs fills it.
+    el.widgetsChip = make('div', 'chat-widgets-chip');
+    el.widgetsChip.hidden = true;
+    el.widgetsChip.setAttribute('data-chat-widgets-chip', '');
+    el.widgetsChip.setAttribute('role', 'group');
+    el.widgetsChip.setAttribute('aria-label', 'Widgets');
+    wrap.appendChild(el.widgetsChip);
     wrap.appendChild(el.queue);
     wrap.appendChild(box);
 
@@ -2082,14 +2238,10 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.fileInput.hidden = true;
     el.fileInput.addEventListener('change', () => { addFiles(el.fileInput.files); el.fileInput.value = ''; });
     row.appendChild(el.fileInput);
-    const attach = iconButton('btn btn-quiet btn-icon', 'Attach files', ICONS.plus, () => el.fileInput.click());
-    attach.setAttribute('data-ask-attach-btn', '');
-    setTip(attach, 'Attach files');
-    row.appendChild(attach);
 
     // #397: the scope selector — which project/workspace this chat is about,
-    // independent of the page behind the sheet. It sits right after "+"
-    // (attach → scope → spacer → meter …): the pill keeps its width (style.css
+    // independent of the page behind the sheet. It leads the row, and "+" sits right after it
+    // (scope → attach → Requirements → spacer → meter …): the pill keeps its width (style.css
     // .ask-scope-btn flex:none), the spacer absorbs the slack. Its popover
     // (.ask-pop-scope) opens above the composer box, flush with its left edge.
     // The compact bar draws it as an icon button: the dashed folder alone while no project is picked (`is-bare`), the
@@ -2110,7 +2262,11 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     scopeBtn.addEventListener('click', () => openScopePopover(scopeBtn));
     el.scopeBtn = scopeBtn;
     row.appendChild(scopeBtn);
-    mountAttach(row);        // the Requirements button sits right after the scope pill
+    const attach = iconButton('btn btn-quiet btn-icon', 'Attach files', ICONS.plus, () => el.fileInput.click());
+    attach.setAttribute('data-ask-attach-btn', '');
+    setTip(attach, 'Attach files');
+    row.appendChild(attach);
+    mountAttach(row);        // the Requirements button sits right after "+"
     // Never a two-letter stub (run 1): when the label would be cut below 56px, show the icon alone; the label stays in
     // the tooltip and the accessible name. The row's width changes with the level, the engine and the window.
     const fitScope = () => {
@@ -2197,6 +2353,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.extEndSlot.setAttribute('data-ask-composer-ext-end', '');
     el.extEndSlot.hidden = true;
     row.appendChild(el.extEndSlot);
+    // The composer add-ons' end (addonCtx.endEl): an add-on's own buttons after the model, before the voice and Send.
+    // setComposerExt never touches it; the add-on that puts a node here or takes one out calls ctx.refit().
+    el.addonEndSlot = make('span', 'ask-composer-ext ask-composer-addon-end');
+    el.addonEndSlot.setAttribute('data-chat-composer-end', '');
+    el.addonEndSlot.hidden = true;
+    row.appendChild(el.addonEndSlot);
 
     el.send = make('button', 'btn btn-primary btn-icon ask-send');
     el.send.type = 'button';
@@ -2289,6 +2451,10 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       if (createVoice && voiceUsedBefore()) voice().preload();   // the mic is ready by the time it is clicked
     }
     if (routed) showThread(req.threadId);
+    if (st.draftFor === undefined) {                 // a bare first open on home: no switch picked a draft
+      const key = draftKeyNow();
+      if (key === NEW_CHAT) showHomeDraft(); else swapDraft(key);
+    }
     // Text appended while the page was hidden (openChat from another page) was measured at 0px under display:none:
     // size the textarea again now that it has a box.
     // Ask worca beside the page: a route that brings the side column back (focus:false) leaves the focus on the page.
@@ -2306,20 +2472,20 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    *  (hashchange → app.js enterChatView → open) never loads it twice. */
   function showThread(id) {
     const want = typeof id === 'string' && id ? id : null;
-    // A new design's start (startDesign) is no chat yet either, but it is not the Chat home: #chat leaves it.
-    if (st.wantThread === want && !(st.designStart && !want)) return;
+    if (st.wantThread === want) return;
     // Home that was never left (no chat shown or loading yet) is the new chat already: Open in Chat of a side column chat
     // with no row (its page scope, its Sets, its model pick) must not reset it on the way to chat/new.
-    if (!want && st.wantThread === undefined && isNewChat()) { st.wantThread = null; storeThread(null); return; }
+    if (!want && st.wantThread === undefined && isNewChat()) { st.wantThread = null; storeThread(null); showHomeDraft(); return; }
     if (want) switchThread(want);
     else newThread();
     onToolScope();
   }
 
-  /** The panel moved to another chat: app.js points the address at it (pushed, or swapped with `replace`). */
-  function route(threadId, { replace = false } = {}) {
+  /** The panel moved to another chat: app.js points the address at it (pushed, or swapped with `replace`). `design`:
+   *  the Chat home's Design tab (#chat/new/design, an alias app.js swaps for #chat), not a chat. */
+  function route(threadId, { replace = false, design = false } = {}) {
     if (typeof onRoute !== 'function') return;
-    try { onRoute(threadId || null, { replace }); } catch { /* the address is a nicety */ }
+    try { onRoute(threadId || null, design ? { replace, design: true } : { replace }); } catch { /* the address is a nicety */ }
   }
 
   /**
@@ -2333,6 +2499,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!add || st.destroyed) return false;
     const cur = el.input.value;
     el.input.value = cur ? `${cur.replace(/\s*$/, '')}\n${add}` : add;
+    st.hist = { idx: -1, draft: '' };              // an edit ends a history walk, as typing does
     fitInput();                                    // a programmatic write fires no input event
     focusComposer();
     try { el.input.selectionStart = el.input.selectionEnd = el.input.value.length; } catch { /* jsdom */ }
@@ -2346,6 +2513,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // still loading has no place worth keeping.
     const loading = typeof st.wantThread === 'string' && st.wantThread !== st.threadId;
     st.leftAt = st.threadId && !loading ? { threadId: st.threadId, top: el.transcript.scrollTop, pinned: st.pinned, host: st.host } : null;
+    st.scrollSeen = null;   // display:none drops the offset; the restore write sets a fresh baseline
     stopVoice();
     closePopover({ focusTrigger: false });
     if (historyOverlayOpen()) setHistoryOpen(false, { persist: false });
@@ -2359,24 +2527,24 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   function syncView() {
     if (!el.page) return;
     const loading = typeof st.wantThread === 'string' && st.wantThread !== st.threadId;
-    const design = !loading && st.designStart && !st.threadId;   // a new design's start; a chat with a design is a thread
     // A chat with a design and no message yet (its first message on its way, a chat made again after Delete all) is a
     // thread: its design shows above the composer, never under the home's hero.
     const designed = !!st.designThread && st.designThread === st.threadId;
-    const home = !design && !loading && !designed && (!st.model || st.model.messages().length === 0);
-    const view = design ? 'design' : home ? 'home' : 'thread';
+    const home = !loading && !designed && (!st.model || st.model.messages().length === 0);
+    const view = home ? 'home' : 'thread';
     if (el.page.dataset.view !== view) el.page.dataset.view = view;
-    // A new chat or a new design is already what New chat would make: the head's button hides (chat-shell.css).
-    const fresh = home || (design && !st.threadId) ? 'yes' : 'no';
+    // A new chat is already what New chat would make: the head's button hides (chat-shell.css).
+    const fresh = home ? 'yes' : 'no';
     if (el.page.dataset.fresh !== fresh) el.page.dataset.fresh = fresh;
-    const startSlot = design && st.designStart && st.ext && st.ext.composerSlot && st.ext.composerSlot.isConnected ? st.ext.composerSlot : null;
-    const slot = startSlot || (home && st.host !== 'dock' ? el.heroSlot : el.chatDock);   // the side column has no hero: its composer stays docked
+    const slot = home && st.host !== 'dock' ? el.heroSlot : el.chatDock;   // the side column has no hero: its composer stays docked
     if (el.composer.parentNode !== slot) {
       const hadFocus = el.composer.contains(doc.activeElement);
       slot.appendChild(el.composer);
       if (hadFocus) focusComposer();
     }
     paintHistoryCurrent();
+    st.moments?.refresh();                           // a view, host or thread switch: the track follows it
+    st.widgets?.relayout();                          // …and the widgets (a no-op while nothing changed)
   }
 
   /** A chat with a design (thread.designId) mounts its design (designChat, app.js) in the slot above the composer: the
@@ -2384,49 +2552,111 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    *  chat stays a chat: this transcript draws its messages and the design's cards. Any other thread, or none, gives the
    *  slot back. */
   function syncDesign(thread) {
-    const leftStart = st.designStart;
-    if (st.designStart) { st.designStart = false; el.designSlot.hidden = true; setComposerExt(null); try { designChat.unmount(); } catch { /* the page's own trouble */ } }
     const clearHead = () => { el.headSlot.replaceChildren(); el.headSlot.hidden = true; };
     const want = designChat && designChat.enabled?.() !== false && thread && typeof thread.id === 'string' && typeof thread.designId === 'string' && thread.designId
       ? thread.id : null;
-    // Only the design start folds the chats list (startDesign): on any chat after it, the design's chat included, it is
-    // as the person left it (open by default).
-    if (leftStart) setHistoryOpen(initialHistoryOpen(), { persist: false });
-    if (want === st.designThread) { syncView(); return; }
+    // The chats list is as the person left it (open by default) on a design's chat, as on any chat.
+    // The same chat on the same design keeps its dock; a new list of the chat's designs only repaints the head's switch.
+    if (want === st.designThread && (!want || thread.designId === st.designId)) {
+      if (want && Array.isArray(thread.designs) && designsKey(thread.designs) !== designsKey(st.designs)) {
+        st.designs = thread.designs.slice();
+        try { designChat.setDesigns?.(st.designs); } catch { /* the dock's own trouble */ }
+      }
+      syncView();
+      return;
+    }
     if (st.designThread) { setComposerExt(null); try { designChat.unmount(); } catch { /* the dock's own trouble */ } }
     clearHead();
     st.designThread = want;
+    st.designId = want ? thread.designId : null;
+    st.designs = want && Array.isArray(thread.designs) ? thread.designs.slice() : [];
     el.designSlot.hidden = !want;
     el.designSlot.toggleAttribute('data-inline', !!want);
     placeDesignSlot(!!want);
+    const mine = ++st.designMount;   // every remount or unmount: an older studio's late setComposer is ignored (A → B → A too)
     if (want) {
       el.headSlot.hidden = false;
       // The dock sends through this composer (setComposer): its pins, Point and gear join it, and it takes the send.
-      try { designChat.mount(el.designSlot, { threadId: want, designId: thread.designId, headSlot: el.headSlot, setTitle: (text) => paintTitle(text), setComposer: (ext) => (st.designThread === want ? setComposerExt(ext) : null) }); }
+      try { designChat.mount(el.designSlot, { threadId: want, designId: thread.designId, designs: st.designs, onSwitch: (designId) => switchTo(want, designId), headSlot: el.headSlot, setTitle: (text) => paintTitle(text), setComposer: (ext) => (st.designMount === mine ? setComposerExt(ext) : null) }); }
       catch (e) { console.warn('[worca] the design chat failed to open', e); }
     }
     syncView();
   }
+  /** The chat's designs as one comparable string (id, title, kind each). */
+  function designsKey(list) {
+    return (Array.isArray(list) ? list : []).map((d) => [d?.id, d?.title, d?.kind].join('\u0001')).join('\u0002');
+  }
+  /** The head's switch picked another design of chat `threadId`: it becomes the active one (focusDesign), and a refusal
+   *  leaves the design that shows and says why. */
+  async function switchTo(threadId, designId) {
+    const r = await focusDesign(threadId, designId);
+    if (!r.ok && r.code !== 'NOT_HERE') notify({ tone: 'err', title: 'Could not switch the design', detail: r.error || 'network error', key: `ask-design-${threadId}` }, { doc });
+    return r;
+  }
+  /** Make design `designId` chat `threadId`'s active one on the server (the Design tab in front, the head's switch), and
+   *  show it. One PATCH at a time: a focus asked while one is in flight answers with that chain, which sends the last
+   *  design asked for once the earlier answer is in, so the server ends on the last tab focused whatever the answer
+   *  order. A refresh asked meanwhile (the PATCH's own design-attached frame) reads the chat once, after the chain.
+   *  The chain is the chat's own (keyed by `threadId`): another chat's focus and refresh never join it or wait on it.
+   *  → {ok:true} | {ok:false, code, error?}: NOT_HERE when the chat is not the one on screen with its design. */
+  function focusDesign(threadId, designId) {
+    if (st.destroyed || st.threadId !== threadId || st.designThread !== threadId) return Promise.resolve({ ok: false, code: 'NOT_HERE' });
+    if (!st.designs.some((d) => d && d.id === designId)) return Promise.resolve({ ok: false, code: 'NOT_IN_CHAT', error: DESIGN_GONE });
+    const own = st.focusChains.get(threadId);
+    if (!own && designId === st.designId) return Promise.resolve({ ok: true });
+    if (own) { own.want = designId; return own.promise; }
+    const rec = { want: designId, refresh: false, promise: null };
+    st.focusChains.set(threadId, rec);
+    rec.promise = (async () => {
+      try {
+        let res = null;
+        let body = null;
+        for (;;) {
+          const sent = rec.want;
+          res = null;
+          body = null;
+          try {
+            res = await fetch(`/api/ask/threads/${encodeURIComponent(threadId)}`, { method: 'PATCH',
+              headers: { 'content-type': 'application/json' }, body: JSON.stringify({ activeDesignId: sent }) });
+            body = await res.json().catch(() => null);
+          } catch { res = null; }
+          if (st.destroyed || st.threadId !== threadId) return { ok: false, code: 'NOT_HERE' };
+          if (rec.want === sent) break;
+        }
+        if (res && res.ok && body && body.thread) {
+          ++st.designGen;   // a refresh asked before this answer never paints over it
+          syncDesign({ ...body.thread, id: threadId });
+          return { ok: true };
+        }
+        return { ok: false, code: body && body.code, error: (body && typeof body.error === 'string' && body.error) || 'network error' };
+      } finally {
+        st.focusChains.delete(threadId);   // a later focus of this chat joined this record, so it is still this one
+        if (rec.refresh) void refreshDesign(threadId);
+      }
+    })();
+    return rec.promise;
+  }
+/** Chat `threadId`'s designs changed elsewhere (start_design, a switch in another tab, a delete): read the chat again
+   *  and show its active design. Only the newest answer paints, and only for the chat still on screen; a failed read
+   *  keeps what shows. */
+  async function refreshDesign(threadId) {
+    if (st.destroyed || !threadId || st.threadId !== threadId) return;
+    const chain = st.focusChains.get(threadId);
+    if (chain) { chain.refresh = true; return; }   // read once, after this chat's focus in flight
+    const my = ++st.designGen;
+    let snap = null;
+    try {
+      const res = await fetch(`/api/ask/threads/${threadId}`);
+      snap = res && res.ok ? await res.json() : null;
+    } catch { snap = null; }
+    if (st.destroyed || my !== st.designGen || st.threadId !== threadId) return;
+    if (snap && snap.thread) syncDesign({ ...snap.thread, id: threadId });
+  }
   /** The design slot's place: after the transcript's last message (`inline`, a chat with a design), else beside the
-   *  transcript (a new design's start, which hides the transcript). */
+   *  transcript, hidden (any other chat). */
   function placeDesignSlot(inline) {
     if (inline) { if (el.designSlot.parentNode !== el.transcript) el.transcript.appendChild(el.designSlot); }
     else if (el.designSlot.previousSibling !== el.transcript) el.transcript.after(el.designSlot);
-  }
-  /** A new design chat (#chat/new/design, the sidebar's Design): the design start in the slot. Its Send creates the
-   *  design and its chat, and opens it (app.js). → false where there is no design start (the flag off). */
-  function startDesign() {
-    if (!designChat || typeof designChat.mountStart !== 'function' || st.destroyed) return false;
-    newThread({ focus: false });
-    st.designStart = true;
-    setHistoryOpen(false, { persist: false });   // a new design starts with the chats list folded (the person's choice is kept)
-    el.designSlot.hidden = false;
-    el.designSlot.removeAttribute('data-inline');
-    placeDesignSlot(false);
-    try { designChat.mountStart(el.designSlot, { setComposer: (ext) => (st.designStart ? setComposerExt(ext) : null) }); } catch (e) { console.warn('[worca] the design start failed to open', e); }
-    paintTitle('New design');
-    syncView();
-    return true;
   }
   /** The chat's title, in the Chat page's head and on the side column's chats menu button. */
   function paintTitle(text) {
@@ -2626,6 +2856,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     paintHistory();                                  // crossing 1100px turns the column into an overlay, or back
     relayoutCards();
     applyPin();
+    st.moments?.refresh();
     if (st.popover && st.popover.trigger === el.ctxBtn) anchorCtxPopover(st.popover.panel, el.ctxBtn);
   }
 
@@ -2639,19 +2870,21 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
 
   /** Escape is the page's only while something of it is open: a popover. app.js's capture-phase Escape arms ask
    *  this BEFORE onDocKeydown closes anything. Never under a dialog, never from the terminal pane (vim, less), never
-   *  from inside the run panel (P4 owns its keys), never one another handler already took (P4's panel close: one
-   *  Escape closes one thing), never while the page is inert (the phone drawer is open over it). */
+   *  one another handler already took (one Escape closes one thing), never while the page is inert (the phone drawer
+   *  is open over it). */
   function ownsKey(e) {
     if (e.key !== 'Escape' || e.defaultPrevented || st.destroyed || !st.open || modalUp() || el.page.closest('[inert]')) return false;
-    if (e.target && typeof e.target.closest === 'function' && e.target.closest('.term-pane, [data-chat-panel]')) return false;
+    if (e.target && typeof e.target.closest === 'function' && e.target.closest('.term-pane')) return false;
     // A menu or group picker the Chats column opened closes itself first: one Escape closes one thing.
     if (doc.querySelector('.wfv-menu, .group-picker')) return false;
-    return !!st.popover || historyOverlayOpen();
+    return !!st.popover || historyOverlayOpen() || !!st.moments?.cardOpen() || !!st.widgets?.sheetOpen?.();
   }
 
   function onDocKeydown(e) {
     if (!ownsKey(e)) return;
     e.preventDefault();
+    if (st.widgets?.sheetOpen?.()) { st.widgets.closeSheet(); return; }   // the widgets' sheet first (plan 02 C13)
+    if (st.moments?.dismiss()) return;               // the moment card sits on top: it goes first
     if (st.popover) { closePopover({ focusTrigger: true }); return; }
     setHistoryOpen(false, { persist: false });       // the overlay (below 1100px) closes; focus back on its toggle
     try { historyToggle().focus(); } catch { /* detached */ }
@@ -2761,38 +2994,68 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   }
   // ---- Chats column (#948 s2) -----------------------------------------------------------------------------------
   let chatsCol = null;
+  /** The chats list's View › Show is Designs (or not): its New names what it starts. The column reloads itself. */
+  function setListDesigns(on) {
+    st.listDesigns = !!on;
+    if (!el.listNew) return;
+    const name = st.listDesigns ? 'New design' : el.listNewName;
+    el.listNew.title = name;
+    el.listNew.setAttribute('aria-label', name);
+  }
   /** The head's one New chat: a + right after the list toggle (mock 11). It carries [data-ask-new-btn], which the add-ons'
    *  capture-phase listeners read (chat/home-flip.mjs arms the glide, chat/intent.mjs drops the intent). Below 1100px
-   *  the overlay closes first, as after a pick, so the new chat has its room and newThread() can focus its composer. */
-  function newChatPlus() {
+   *  the overlay closes first, as after a pick, so the new chat has its room and newThread() can focus its composer.
+   *  `words` is the visible text; the list's copy reads "New", and the accessible name keeps "New chat ⌥⌘N". */
+  function newChatPlus(words = 'New chat', { list = false } = {}) {
     // Like the Runs page's New run: a small primary button with its icon and its words (the key stays in the tooltip).
+    // The list's New under View › Show › Designs (st.listDesigns) goes to the Chat home's Design tab (app.js's alias).
     const b = iconButton('btn btn-sm btn-primary chat-head-btn chat-new-plus', `New chat ${keyHint(['alt', 'mod', 'N'], isMac(win))}`,
-      svgIcon(ICONS.plus, 14, 2), () => { if (historyOverlayOpen()) setHistoryOpen(false, { persist: false }); newThread(); route(null); });
-    b.append(doc.createTextNode('New chat'));
+      svgIcon(ICONS.plus, 14, 2), () => {
+        if (historyOverlayOpen()) setHistoryOpen(false, { persist: false });
+        if (list && st.listDesigns) { route(null, { design: true }); return; }
+        newThread();
+        route(null);
+      });
+    b.append(doc.createTextNode(words));
     b.setAttribute('data-ask-new-btn', '');
     return b;
   }
   function mountChats() {
     el.page.dataset.chats = 'on';
-    el.listNew = newChatPlus();   // New chat on top of the chats list (the head's own shows only while the list is folded)
+    el.listNew = newChatPlus('New', { list: true });   // New chat at the end of the chats list's head (the head's own shows only while the list is folded)
+    el.listNewName = el.listNew.getAttribute('aria-label');
     el.listNew.classList.add('chat-list-new');
-    chatsCol = mountChatsColumn({ host: el.history, newButton: el.listNew, fetch, storage, win, now, level: () => currentLevel(doc),
-      scopeName: (sc) => chatDep('scopeName', sc) || '', currentId: () => (typeof st.wantThread === 'string' ? st.wantThread : st.threadId),
-      onOpen: (id) => {
-        const overlay = historyOverlayOpen();
-        if (overlay) setHistoryOpen(false, { persist: false });   // the overlay gives the chat its room
-        showThread(id);
-        route(id);
-        if (overlay) focusComposer();                // the picked row is hidden now: focus goes to the chat
+    // The page's How it works button (app.js: chatDeps.howtoButton, one per call) ends the list's head. The chat's own
+    // head carries a second one while the list is folded (a phone, a folded column), as it does New chat: paintHistory.
+    el.listHowto = chatDep('howtoButton', doc) || null;
+    const currentId = () => (typeof st.wantThread === 'string' ? st.wantThread : st.threadId);
+    const openChat = (id) => {
+      const overlay = historyOverlayOpen();
+      if (overlay) setHistoryOpen(false, { persist: false });   // the overlay gives the chat its room
+      showThread(id);
+      route(id);
+      if (overlay) focusComposer();                // the picked row is hidden now: focus goes to the chat
+    };
+    chatsCol = mountChatsColumn({ host: el.history, newButton: el.listNew, howtoButton: el.listHowto, fetch, storage, win, now, level: () => currentLevel(doc),
+      scopeName: (sc) => chatDep('scopeName', sc) || '', currentId,
+      onOpen: openChat,
+      // A run under its chat (View › Runs › Under chats): its Runs list row, and a click opens the run on the Runs page.
+      runRows: (refs) => chatDep('chatRunRows', refs) || [],
+      onOpenRun: (ref, chatId) => {
+        if (chatId && chatId !== currentId()) openChat(chatId);
+        else if (historyOverlayOpen()) setHistoryOpen(false, { persist: false });
+        chatDep('openRun', ref);
       },
       onRename: (r) => { void renameThread(r); }, onDelete: (r) => { void deleteThread({ id: r.id, title: r.title }); },
       onHelp: (opener) => openChatKeys(opener),
       flagOn: (k) => flagOn(k, doc), confirm: (o) => confirm(o), requestRefresh: () => scheduleThreadsRefresh(),
+      onDesignsView: (on) => setListDesigns(on),
       // #948 s3: Delete group removed these chats; the open one goes home, as a deleted chat does (deleteThread).
       onChatsArchived: (ids) => onChatsClosed(ids),
       onChatsGone: (ids) => {
         onChatsClosed(ids);
         for (const id of ids) { if (readStoredThread() === id) storeThread(null); st.askedIn.delete(id); st.queues.delete(id); }
+        forgetDrafts(ids);
         if (st.unread && ids.includes(st.unreadThread)) setUnread(false);   // the dot never points at a chat that is gone
         dropRecent(ids);                             // nor does the side column's Recent chats
         if (ids.includes(st.threadId) || ids.includes(st.wantThread)) {
@@ -2825,6 +3088,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     foot.appendChild(inChat);
     el.history.appendChild(foot);
     el.historyBtn.after(el.headPlus = newChatPlus());
+    // What the chat's runs do (chat flow C19): a label, not a control, chat/widgets-column.mjs paints; hidden while none
+    // is live. Before the meter: the Widgets button stays between the meter and the tools.
+    el.headLive = make('span', 'chat-head-live');
+    el.headLive.hidden = true;
+    el.headLive.setAttribute('data-chat-head-live', '');
+    el.head.appendChild(el.headLive);
     // D28: the open chat's figures, once, as the context popover's button (the composer's .ask-meter hides by CSS).
     el.headMeter = make('button', 'btn btn-sm btn-quiet chat-head-meter');
     el.headMeter.type = 'button';
@@ -2832,11 +3101,18 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.headMeter.setAttribute('aria-expanded', 'false');
     el.headMeter.addEventListener('click', () => openContext(el.headMeter));
     el.head.appendChild(el.headMeter);
+    // The chat's Widgets button (plan 02 C11): an empty slot chat/widgets-column.mjs fills, between the meter and the tools.
+    el.widgetsHead = make('span', 'chat-widgets-head');
+    el.head.appendChild(el.widgetsHead);
     // The tool panel's header icons (issue 1064): an empty host app.js fills (tool-panel.mjs syncIcons). The page only:
     // the side column's head hides it by CSS.
     el.head.appendChild(Object.assign(make('span', 'tool-icons chat-tool-icons'), { role: 'group' }));
     el.head.lastChild.setAttribute('data-tool-icons', '');
     el.head.lastChild.setAttribute('aria-label', 'Tools');
+    // How it works is the last thing on the head's row, after the tools, as it ends the list's head.
+    el.headHowto = chatDep('howtoButton', doc) || null;
+    if (el.headHowto) el.head.appendChild(el.headHowto);
+    paintHistory();
     updateMeters();
     loadHistory();                                // hidden (a boot on another page): stale until Chat shows
   }
@@ -2846,7 +3122,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!title || title === r.title) return;
     const res = await fetch(`/api/ask/threads/${encodeURIComponent(r.id)}`, { method: 'PATCH',
       headers: { 'content-type': 'application/json' }, body: JSON.stringify({ title }) }).catch(() => null);
-    if (!res || !res.ok) { notify({ tone: 'err', title: 'Could not rename the chat', detail: res ? (await res.json().catch(() => ({}))).error || '' : '' }, { doc }); return; }
+    if (!res || !res.ok) { notify({ tone: 'err', title: 'Could not rename the chat', detail: res ? (await res.json().catch(() => ({}))).error || '' : '', subject: chatSubject(r.id) }, { doc }); return; }
     if (r.id === st.threadId) paintTitle(title);
     loadHistory();
   }
@@ -2871,6 +3147,9 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       }
       return;
     }
+    // [ and ]: the previous or next moment of the Chat page's conversation. In a text field the key types.
+    const jump = momentKeyAction({ key: e.key, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, inField });
+    if (jump && st.host === 'page' && st.moments?.step(jump === 'next' ? 1 : -1)) { e.preventDefault(); return; }
     if (e.key === '?' && !inField && !e.metaKey && !e.ctrlKey && !e.altKey && !st.popover && !doc.querySelector('.wfv-menu, .keys-modal')) {
       e.preventDefault();
       openChatKeys(t);
@@ -2891,11 +3170,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     return stored !== 'closed';
   }
   /** Open or close the column — synchronously, on the page's data-history. persist:false keeps the stored choice
-   *  (an overlay's open/close, P4's auto-close beside the run panel). */
+   *  (an overlay's open/close). */
   function setHistoryOpen(open, { persist = true } = {}) {
     if (!el.page) return;
     el.page.dataset.history = open ? 'open' : 'closed';
     st.historyAsPush = !!open && !overlayMode();
+    if (open && overlayMode()) st.widgets?.closeSheet?.();   // one overlay at a time: the Chats list over the widgets' sheet
     paintHistory();
     if (persist) { try { storage.setItem(HISTORY_KEY, open ? 'open' : 'closed'); } catch { /* a remembered choice is a nicety */ } }
   }
@@ -2913,6 +3193,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (el.historyBtn) el.historyBtn.setAttribute('aria-pressed', String(open));
     if (el.sideThread) el.sideThread.setAttribute('aria-expanded', String(open && st.host === 'dock'));
     if (el.scrim) el.scrim.hidden = !(open && overlayMode());
+    // How it works belongs to the Chat page: beside another page (the dock) that page has its own. On the Chat page
+    // it is the list's while the list shows, the head's while it is folded.
+    const docked = st.host === 'dock';
+    if (el.listHowto) el.listHowto.hidden = docked;
+    if (el.headHowto) el.headHowto.hidden = docked || open;
+    st.widgets?.relayout();                          // the Chats list pushes the page; every resize and host change come here too
   }
 
   /** Refresh the Chats column. While Chat is hidden it only marks the list stale; the next show fetches it. */
@@ -2954,13 +3240,37 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   }
   /** The engine the next message will run on: the chat's, else the picked model's. */
   function pickerEngine() { return activeEngine() || engineOfEntry(catalogEntry(st.picker.model)); }
+  /** pickerGroups' options now: an engine whose CLI is not installed here is shown only to the chat already on it. */
+  function groupOpts() { return { active: activeEngine(), notReady: st.catalog && st.catalog.notReady, current: st.picker.model }; }
 
   function updatePickerButton() {
     if (!el.modelBtnLabel) return;
+    const btn = el.modelBtnLabel.parentNode;
+    // No engine in the picker has a model a chat can take, some not being installed here: the button asks for a harness
+    // to be set up, and its menu lists them. No model, effort or mark: none of them would run.
+    if (needsHarness(st.catalog, st.catalog && st.catalog.models, groupOpts())) {
+      el.modelBtnLabel.textContent = SET_UP_HARNESS;
+      el.modelBtnEffort.textContent = '';
+      el.modelBtnEffort.hidden = true;
+      el.modelBtnEngine.textContent = '';
+      el.modelBtnEngine.hidden = true;
+      if (el.modelBtnMark) { el.modelBtnMark.remove(); el.modelBtnMark = null; }
+      if (btn) {
+        delete btn.dataset.engine;
+        btn.dataset.setup = '';
+        const name = `${SET_UP_HARNESS}: no harness on this machine can run a chat yet`;
+        btn.setAttribute('aria-label', name);
+        setTip(btn, name);
+      }
+      if (el.fitBar) el.fitBar();
+      return;
+    }
     const entry = catalogEntry(st.picker.model);
+    // A chat on an engine whose CLI is not installed here keeps its model, flagged: its next turn says why it cannot run.
+    const notReady = engineNotReady(st.catalog, pickerEngine());
     // Same '⚠' marker the run-graph node label uses (ui/public/app.js:998).
-    const flagged = !!entry && (entry.costUnreliable === true
-      || (Array.isArray(entry.secretsMissing) && entry.secretsMissing.length > 0));
+    const flagged = !!notReady || (!!entry && (entry.costUnreliable === true
+      || (Array.isArray(entry.secretsMissing) && entry.secretsMissing.length > 0)));
     el.modelBtnLabel.textContent = (entry ? entry.label : st.picker.model) + (flagged ? ' ⚠' : '');
     // A model that takes no reasoning effort shows none (the bridge leaves it out).
     el.modelBtnEffort.textContent = entry && entry.noEffort ? '' : st.picker.effort;
@@ -2969,7 +3279,6 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // engine word (R2, L1); an engine with no mark, or whose mark file failed to load, keeps today's word, shown
     // whenever the catalog offers more than one engine (the extension's button says the same).
     const eng = pickerEngine();
-    const btn = el.modelBtnLabel.parentNode;
     const hasMark = Object.hasOwn(HARNESS_MARKS, eng) && !st.markFailed.has(eng);
     if (el.modelBtnMark && (!hasMark || el.modelBtnMarkEngine !== eng)) { el.modelBtnMark.remove(); el.modelBtnMark = null; }
     if (hasMark && !el.modelBtnMark && btn) {
@@ -2984,7 +3293,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       el.modelBtnMark = mark;
       el.modelBtnMarkEngine = eng;
     }
-    const engName = hasMark ? '' : pickerEngineName(st.catalog ? st.catalog.models : [], eng);
+    const engName = hasMark ? '' : pickerEngineName(st.catalog ? st.catalog.models : [], eng, groupOpts());
     el.modelBtnEngine.textContent = engName;
     el.modelBtnEngine.hidden = !engName;
     // One accessible name, which is also the tip. It names the connection too: the same model can come from the
@@ -2993,7 +3302,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     const via = entry && connectionOf(entry).kind === 'provider' ? ` · ${connectionLabel(entry)}` : '';
     if (btn) {
       btn.dataset.engine = eng;
-      const name = `${pickerEngineLabel(eng)} · ${el.modelBtnLabel.textContent}${effort}${via}`;
+      delete btn.dataset.setup;
+      const name = `${pickerEngineLabel(eng)} · ${el.modelBtnLabel.textContent}${effort}${via}${notReady ? ` · ${notReady}` : ''}`;
       btn.setAttribute('aria-label', name);
       setTip(btn, name);
     }
@@ -3025,7 +3335,9 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // A thread's pick claims both slots.
     // D12/D17: a new chat starts on the user's Ask engine; a stored pick of the OTHER engine does not override it.
     const askEngine = st.catalog && ASK_CHAT_ENGINES.includes(st.catalog.askEngine) ? st.catalog.askEngine : 'claude';
-    const storeFits = st.pickerFromStore && (st.pickerExplicit || !catalogEntry(st.picker.model) || engineOfEntry(catalogEntry(st.picker.model)) === askEngine);
+    // A stored pick on an engine whose CLI is not installed here does not fit either: the catalog leaves that engine out.
+    const storeFits = st.pickerFromStore && (st.pickerExplicit || !catalogEntry(st.picker.model) || engineOfEntry(catalogEntry(st.picker.model)) === askEngine)
+      && !engineNotReady(st.catalog, engineOfEntry(catalogEntry(st.picker.model)));
     if (st.pickerFromStore && !storeFits && !st.pickerFromThread) {
       // The stored pick is the other engine's: this chat claims neither its model nor its effort (the Ask slot's pair
       // applies), and nothing short of an explicit model choice writes over it (storeModel).
@@ -3041,7 +3353,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!wantedEntry && list.length) st.pickerExplicit = false;   // the picked model left the catalog: the fallback below is not a user pick
     // Unknown stored/default id -> the backend default -> the first model we do
     // have that is not a hidden built-in (#422; a hidden id is still a valid pick).
-    const entry = wantedEntry || catalogEntry(fallback.model) || list.find((m) => m && !m.hidden && !m.needsSignIn) || list[0] || null;
+    const entry = wantedEntry || catalogEntry(fallback.model) || list.find((m) => m && !m.hidden && !m.needsSignIn && !engineNotReady(st.catalog, engineOfEntry(m))) || list[0] || null;
     if (!entry) { updatePickerButton(); return; }  // empty catalog: keep what we have
     const effort = wantedEntry ? wanted.effort : fallback.effort;
     const next = { model: entry.id, effort: coerceEffort(entry, effort) };
@@ -3186,6 +3498,21 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     void switchEngine(m, engine);
   }
 
+  /** Models just added from the picker's Add model (app.js addModelOn): the first of `ids` a chat on `engine` can take
+   *  becomes the pick, as a click on its row would (a chat on another engine asks before it moves). Resolves whether
+   *  one was picked. */
+  async function pickAddedModel(ids, engine) {
+    const want = (Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x).map((x) => x.toLowerCase());
+    if (!want.length || st.destroyed) return false;
+    const cat = await loadCatalog({ fresh: true });
+    if (st.destroyed || !cat || !Array.isArray(cat.models)) return false;
+    const takes = (m) => m && typeof m.id === 'string' && !m.needsSignIn && (!engine || runsOn(m, engine));
+    const m = want.map((id) => cat.models.find((x) => takes(x) && x.id.toLowerCase() === id)).find(Boolean);
+    if (!m) return false;
+    pickModelRow(m, engine || engineOfEntry(m));
+    return true;
+  }
+
   async function postEngine(id, body) {
     const res = await fetch(`/api/ask/threads/${id}/engine`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
     const data = await res.json().catch(() => ({}));
@@ -3202,7 +3529,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!id || st.switching) return;
     // Never mid-reply: the server refuses it too (TURN_IN_FLIGHT). A row can be enabled still when the menu opened
     // before the reply began, so say why nothing happens.
-    const busyNote = () => notify({ tone: 'err', title: `Could not switch this chat to ${engineLabel(engine)}`, detail: 'A reply is running. Switch engines when it finishes.', key: `ask-engine-${id}` }, { doc });
+    const busyNote = () => notify({ tone: 'err', title: `Could not switch this chat to ${engineLabel(engine)}`, detail: 'A reply is running. Switch engines when it finishes.', key: `ask-engine-${id}`, subject: chatSubject(id) }, { doc });
     if (turnBusy()) { busyNote(); return; }
     st.switching = true;
     try {
@@ -3224,7 +3551,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       const action = again ? { label: 'Review again', run: () => { void switchEngine(m, engine); } }
         : e && e.docsUrl ? { label: e.setupLabel || 'Set up', run: () => { try { win.open(e.docsUrl, '_blank', 'noopener'); } catch { /* blocked */ } } }
           : null;
-      notify({ tone: 'err', title: `Could not switch this chat to ${engineLabel(engine)}`, detail: (e && e.message) || 'network error', action, key: `ask-engine-${id}` }, { doc });
+      notify({ tone: 'err', title: `Could not switch this chat to ${engineLabel(engine)}`, detail: (e && e.message) || 'network error', action, key: `ask-engine-${id}`, subject: chatSubject(id) }, { doc });
       focusComposer();
     } finally {
       st.switching = false;
@@ -3251,6 +3578,16 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       if (title) t.title = title;
       return t;
     };
+    // The harness mark the model button leads with, before an engine's name in the menu (its heading, its row in
+    // another engine's list, its More harnesses row). An engine with no mark, or whose mark file failed to load, keeps
+    // its name alone: never a broken image box.
+    const withMark = (node, engine) => {
+      if (!Object.hasOwn(HARNESS_MARKS, engine) || st.markFailed.has(engine)) return node;
+      const mark = markTile(doc, { kind: 'harness', key: engine, size: 'sm' });
+      mark.querySelector('img').addEventListener('error', () => { st.markFailed.add(engine); mark.remove(); });
+      node.prepend(mark);
+      return node;
+    };
     const modelItem = (m, engine) => {
       const active = activeEngine();
       const moves = !!active && !!engine && engine !== active;   // #943: this row moves the chat to another engine
@@ -3275,6 +3612,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       if (m.needsSignIn) {
         item.appendChild(tag('needs sign-in', 'is-err', m.signInMessage || 'The provider behind this model is not usable yet. See Models › Providers.'));
       }
+      const notReady = engineNotReady(st.catalog, engine || engineOfEntry(m));
+      if (notReady) item.appendChild(tag('not installed', 'is-warn', notReady));   // amber: a warning, as ⚠cost
       if (moves && (readEnginePicks(storage)[engine] || {}).model === m.id) item.appendChild(tag('last used', null, 'The model you last used on this engine.'));
       // Credential broker: whether the signed-in person has the key this model spends from.
       const cb = credentialBadge(m.id);
@@ -3292,13 +3631,28 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         for (const m of c.models) panel.appendChild(modelItem(m, engine));
       }
     };
+    // A model the engine's chat cannot take (catalog `unavailable`: OpenCode Zen's free models): greyed out, its reason
+    // visible under the name, so a model the Models page lists is never just missing here. It picks nothing.
+    const appendUnavailable = (engine) => {
+      for (const m of unavailableModels(st.catalog, engine)) {
+        const item = menuItem('ask-model-item is-unavailable', null);
+        item.disabled = true;
+        item.setAttribute('data-ask-unavailable', m.id);
+        item.title = m.reason;
+        // The name and its tag on one line; the reason in a few words under them, the whole one in the tip.
+        const head = make('span', 'ask-model-head');
+        head.append(make('span', 'ask-model-name', m.label || m.id), tag('not for chat'));
+        item.append(head, make('span', 'ask-model-why', m.short || m.reason));
+        panel.appendChild(item);
+      }
+    };
     // #943: another engine's section leads with the model last used there (else its default), in BOTH panes, so the
     // main/more split is the same and no model falls between them.
     const sectionSplit = (g, active) => {
       const lead = active && g.engine !== active ? engineLead(g.models, readEnginePicks(storage)[g.engine], ((st.catalog && st.catalog.defaults) || {})[g.engine]) : null;
       return splitCatalog(lead ? [lead, ...g.models.filter((x) => x !== lead)] : g.models);
     };
-    const sectionsNow = () => pickerGroups(st.catalog ? st.catalog.models : [], { active: activeEngine() });
+    const sectionsNow = () => pickerGroups(st.catalog ? st.catalog.models : [], groupOpts());
     // The engine the main pane lists: the chat's, else the picked model's, else the first with models.
     const shownEngine = () => {
       const sections = sectionsNow();
@@ -3312,9 +3666,57 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       moreRow.appendChild(make('span', 'ask-pop-row-chev', '›'));
       return moreRow;
     };
+    // A harness not installed here opens its setup dialog (Connect <engine>: how to install it and sign it in, and Check
+    // again), the same for every engine; a host with no dialog (the extension, a bare panel) opens its setup docs in a new
+    // tab; with neither, a disabled row with the reason. The reason is the row's tip, and a quiet "not installed" sits
+    // where a row's value goes. `lead`: the row that leads that engine's own section (only a chat already on it has one),
+    // not dimmed, its "not installed" amber as the chat's own model row.
+    const setupRow = (h, { lead = false } = {}) => {
+      const dialog = typeof openEngineSetup === 'function';
+      const open = dialog ? () => { closePopover(); openEngineSetup(h.engine); }
+        : h.docsUrl ? () => { closePopover(); try { win.open(h.docsUrl, '_blank', 'noopener'); } catch { /* blocked */ } } : null;
+      const row = menuItem(lead ? 'ask-harness-row ask-setup-lead' : 'ask-harness-row is-missing', open);
+      row.setAttribute('data-ask-harness', h.engine);
+      row.setAttribute(lead ? 'data-ask-setup-lead' : 'data-ask-harness-missing', '');
+      if (!open) row.disabled = true;
+      row.title = !open ? h.reason : `${h.reason} ${dialog ? `Opens Connect ${pickerEngineLabel(h.engine)}.` : 'Opens its setup docs.'}`;
+      row.appendChild(make('span', null, lead ? `Set up ${pickerEngineLabel(h.engine)}` : h.label));
+      if (!lead) withMark(row, h.engine);
+      row.appendChild(make('span', 'ask-pop-row-value', 'not installed'));
+      if (open) row.appendChild(make('span', 'ask-pop-row-chev', dialog ? '›' : '↗'));   // › a dialog here, ↗ a new tab
+      return row;
+    };
+    const leadWithSetup = (g) => {
+      const h = g.notReady ? notInstalledHarnesses(st.catalog).find((x) => x.engine === g.engine) : null;
+      if (!h) return;
+      panel.appendChild(setupRow(h, { lead: true }));
+      panel.appendChild(make('div', 'ask-pop-divider'));
+    };
     // The chat engines with no model yet sit behind one row, so the menu grows by one line however many there are.
-    // Without a host that can open Add model (the extension, a bare panel) there is nowhere to lead, so no row.
-    const harnessesNow = () => (typeof openAddModel === 'function' ? moreHarnesses(st.catalog ? st.catalog.models : []) : []);
+    // Without a host that can open Add model (the extension, a bare panel) there is nowhere to lead, so no row. An engine
+    // not installed here is not one (catalog.notReady): those are listed below them, each opening its setup, so a
+    // machine with no other engine installed still has a way on. One a chat is already on has its own section instead.
+    const harnessesNow = () => (typeof openAddModel === 'function' ? moreHarnesses(st.catalog ? st.catalog.models : [], st.catalog && st.catalog.notReady) : []);
+    const missingNow = () => notInstalledHarnesses(st.catalog, sectionsNow().map((g) => g.engine));
+    const anyHarnessNow = () => harnessesNow().length > 0 || missingNow().length > 0;
+    // Each installed engine with no model yet leaves the chat for Models › Add model with that harness picked; below them,
+    // the ones not installed here.
+    const appendHarnessRows = () => {
+      const installed = harnessesNow();
+      for (const h of installed) {
+        const row = menuItem('ask-harness-row', () => { closePopover(); openAddModel(h.engine); });
+        row.setAttribute('data-ask-harness', h.engine);
+        row.title = `Set up ${h.label} in Models`;
+        row.appendChild(make('span', null, h.label));
+        withMark(row, h.engine);
+        row.appendChild(make('span', 'ask-pop-row-chev', '›'));
+        panel.appendChild(row);
+        appendUnavailable(h.engine);
+      }
+      const missing = missingNow();
+      if (installed.length && missing.length) panel.appendChild(make('div', 'ask-pop-divider'));
+      for (const h of missing) panel.appendChild(setupRow(h));
+    };
     let shownPane = 'main';
     let effortPaneKey = '';   // the model + effort list the effort pane was painted from
     const effortKeyNow = () => { const e = catalogEntry(st.picker.model); return `${st.picker.model}:${e && Array.isArray(e.efforts) ? e.efforts.join() : ''}`; };
@@ -3342,14 +3744,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         back.appendChild(make('span', null, '‹ More harnesses'));
         panel.appendChild(back);
         panel.appendChild(make('div', 'ask-pop-divider'));
-        for (const h of harnessesNow()) {
-          const row = menuItem('ask-harness-row', () => { closePopover(); openAddModel(h.engine); });
-          row.setAttribute('data-ask-harness', h.engine);
-          row.title = `Set up ${h.label} in Models`;
-          row.appendChild(make('span', null, h.label));
-          row.appendChild(make('span', 'ask-pop-row-chev', '›'));
-          panel.appendChild(row);
-        }
+        appendHarnessRows();
       } else if (pane.startsWith('more:') || pane.startsWith('engine:')) {
         // 'engine:<name>': another engine's main list, led by the model last used there (else its default), so a pick
         // moves the chat after a confirm; 'more:<name>': that engine's more models, back to the list it came from.
@@ -3363,13 +3758,20 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         panel.appendChild(back);
         panel.appendChild(make('div', 'ask-pop-divider'));
         if (g) {
+          if (!more) leadWithSetup(g);
           const split = sectionSplit(g, activeEngine());
           appendByConnection(more ? split.rest : split.primary, g.engine);
+          if (!more) appendUnavailable(g.engine);
           if (!more && split.rest.length) {
             panel.appendChild(make('div', 'ask-pop-divider'));
             panel.appendChild(moreModelsRow(engine));
           }
         }
+      } else if (needsHarness(st.catalog, st.catalog && st.catalog.models, groupOpts())) {
+        // No engine has a model a chat can take (the model button says "Set up a harness"): the harnesses to set up are
+        // the whole menu.
+        appendHarnessRows();
+        if (!panel.childElementCount) panel.appendChild(make('div', 'ask-pop-empty', 'No harness on this machine can run a chat yet.'));
       } else {
         // D12 / #943: the shown engine's models under its name (the chat's own is marked); every other engine is one
         // row that opens its own list, so the menu stays short however many engines have models.
@@ -3377,22 +3779,33 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         const shown = shownEngine();
         const g = sections.find((x) => x.engine === shown);
         let hasMore = false;
+        // A new chat whose engine has no model (catalog.default null: Claude Code signed out, the Everyday role empty):
+        // the line naming the role to set leads the menu. A chat with a reply keeps its own model.
+        const refused = activeEngine() ? null : engineRefusalText(st.catalog, shown || pickerEngine());
+        if (refused) {
+          const line = make('div', 'ask-pop-empty', refused);
+          line.setAttribute('data-ask-refusal', '');
+          panel.appendChild(line);
+        }
         if (g) {
-          if (sections.length > 1) panel.appendChild(make('div', 'ask-pop-group', g.label));
+          if (sections.length > 1) panel.appendChild(withMark(make('div', 'ask-pop-group', g.label), g.engine));
+          leadWithSetup(g);
           const split = sectionSplit(g, activeEngine());
           appendByConnection(split.primary, g.engine);
+          appendUnavailable(g.engine);
           hasMore = split.rest.length > 0;
         }
         const others = sections.filter((x) => x !== g);
-        if (others.length || harnessesNow().length) panel.appendChild(make('div', 'ask-pop-divider'));
+        if (others.length || anyHarnessNow()) panel.appendChild(make('div', 'ask-pop-divider'));
         for (const o of others) {
           const engineRow = menuItem('ask-engine-row', () => renderPane(`engine:${o.engine}`));
           engineRow.setAttribute('data-ask-engine-group', o.engine);
           engineRow.appendChild(make('span', null, o.label));
+          withMark(engineRow, o.engine);
           engineRow.appendChild(make('span', 'ask-pop-row-chev', '›'));
           panel.appendChild(engineRow);
         }
-        if (harnessesNow().length) {
+        if (anyHarnessNow()) {
           const harnessRow = menuItem('ask-more-harnesses', () => renderPane('harnesses'));
           harnessRow.setAttribute('data-ask-more-harnesses', '');
           harnessRow.appendChild(make('span', null, 'More harnesses'));
@@ -3934,7 +4347,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
 
   /** DELETE `url`; a refusal or a network failure raises an error toast in this panel's own
    *  document (#555). Returns true only when the server accepted it. */
-  async function deleteOrReport(url, title, key) {
+  async function deleteOrReport(url, title, key, subject = null) {
     let detail = '';
     try {
       const res = await fetch(url, { method: 'DELETE' });
@@ -3944,7 +4357,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     } catch (e) {
       detail = (e && e.message) || 'network error';
     }
-    notify({ tone: 'err', title, detail, key }, { doc });
+    notify({ tone: 'err', title, detail, key, subject }, { doc });
     return false;
   }
 
@@ -3956,7 +4369,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       danger: true,
     });
     if (!ok) return;
-    await deleteOrReport(`/api/ask/threads/${st.threadId}/worktrees/${w.worktreeId}`, 'Could not remove the worktree', `ask-wt-del-${w.worktreeId}`);
+    await deleteOrReport(`/api/ask/threads/${st.threadId}/worktrees/${w.worktreeId}`, 'Could not remove the worktree', `ask-wt-del-${w.worktreeId}`, chatSubject(st.threadId));
     await refreshWorktrees();   // the refetch shows the truth either way
   }
 
@@ -4033,6 +4446,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     loadGen += 1;                       // a load still in flight must not resurrect the old thread
     st.threadId = null;
     st.wantThread = null;               // home: a new chat
+    swapDraft(NEW_CHAT);
     st.model = null;
     syncDesign(null);
     st.hist = { idx: -1, draft: '' };
@@ -4076,13 +4490,14 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       danger: true,
     });
     if (!ok) { back(); return; }
-    if (!(await deleteOrReport(`/api/ask/threads/${t.id}`, 'Could not delete the chat', `ask-thread-del-${t.id}`))) { back(); return; }
+    if (!(await deleteOrReport(`/api/ask/threads/${t.id}`, 'Could not delete the chat', `ask-thread-del-${t.id}`, chatSubject(t.id)))) { back(); return; }
     if (readStoredThread() === t.id) storeThread(null);
     st.askedIn.delete(t.id);                         // a stopped turn's late reply never lights the Chat row for it
     if (st.unread && st.unreadThread === t.id) setUnread(false);   // the dot never points at a chat that is gone (as ask-history-cleared)
     dropRecent([t.id]);                              // nor does the side column's Recent chats
     onChatsClosed([t.id]);
     st.queues.delete(t.id);                          // its queued messages go with it (newThread below repaints)
+    forgetDrafts([t.id]);                            // …and its draft
     loadHistory();                                   // the column drops the row
     // The chat shown — or the one still loading (its GET may answer after the delete) — goes home; an overlay closes,
     // as after a pick, so the new chat has its room.
@@ -4120,12 +4535,27 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
 
   function buildNotice(b) {
     const n = make('div', 'ask-notice');
-    n.appendChild(make('span', null, b.text || ''));
+    // The quiet line (05-1, S12): a lead ("You answered", "You pressed") in --ink-3, a space (.ask-notice is not flex),
+    // then the text.
+    if (typeof b.lead === 'string' && b.lead) {
+      n.appendChild(make('span', 'ask-notice-lead', b.lead));
+      n.appendChild(doc.createTextNode(' '));
+      n.appendChild(make('span', 'ask-notice-text', b.text || ''));
+    } else n.appendChild(make('span', null, b.text || ''));
     if (b.href) {
       n.appendChild(doc.createTextNode(' '));
       const a = make('a', 'ask-notice-link', b.hrefLabel || 'open');
       if (isEngineSetupNotice(b)) { a.target = '_blank'; a.rel = 'noopener'; }   // §4.6: the engine's setup docs
       a.setAttribute('href', b.href);
+      n.appendChild(a);
+    }
+    if (b.claudeSetup && typeof openEngineSetup === 'function') {
+      // Claude Code is not on this machine: Connect Claude Code says where to get it and checks again.
+      n.appendChild(doc.createTextNode(' '));
+      const a = make('a', 'ask-notice-link', 'Set up…');
+      a.href = '#';
+      a.setAttribute('data-ask-claude-setup', '');
+      a.addEventListener('click', (e) => { e.preventDefault(); openEngineSetup('claude'); });
       n.appendChild(a);
     }
     if (b.mcp) {
@@ -4178,22 +4608,18 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     return d;
   }
 
-  // ---- Start-run card (spec §9, §10.5; D1-D3) -------------------------------
-  // Field edits live in the DOM only (V7): a proposed card's element is CACHED
-  // by card id and REUSED across message re-renders, so streaming updates and
-  // proposed re-emits never clobber what the user typed. Only a STATE change
-  // (started/dismissed/failed) builds a fresh terminal element.
+  // ---- the cards' lists (the scope label and popover, the run proposal card's ctx) -------------------------------
   // The four lists are cached for the panel's lifetime (the scope label / popover read
-  // them on every open). `fresh: true` refetches and REPLACES the cache — the run card
-  // builds with it, because a workflow saved seconds earlier in this chat is not in the
-  // cached list and fillSelect would silently leave the select on another row.
+  // them on every open). `fresh: true` refetches and REPLACES the cache.
   function loadCardOptions({ fresh = false } = {}) {
     if (st.cardOptions && !fresh) return st.cardOptions;
+    let guardrailsDefault = null;   // /api/guardrails' `default`: the four-line card's chips and Advanced read it (C11)
     const grab = (url, key) => Promise.resolve()
       .then(() => fetch(url))
       .then((r) => (r && r.ok ? r.json() : null))
       .catch(() => null)
       .then((body) => {
+        if (key === 'guardrails' && body && typeof body.default === 'string' && body.default) guardrailsDefault = body.default;
         if (Array.isArray(body)) return body;
         if (body && Array.isArray(body[key])) return body[key];
         return [];
@@ -4207,307 +4633,22 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       // /api/run silently coerces that to 'permissive'.
       grab('/api/guardrails', 'guardrails'),
       grab('/api/workspaces', 'workspaces'),
-    ]).then(([projects, workflows, guardrails, workspaces]) => ({ projects, workflows, guardrails, workspaces }));
+    ]).then(([projects, workflows, guardrails, workspaces]) => ({ projects, workflows, guardrails, workspaces, guardrailsDefault }));
     return st.cardOptions;
   }
 
-  function fillSelect(select, options, value) {
-    select.replaceChildren();
-    for (const o of options) {
-      const opt = doc.createElement('option');
-      opt.value = o.value;
-      opt.textContent = o.label;
-      select.appendChild(opt);
-    }
-    if (value != null && [...select.options].some((o) => o.value === value)) select.value = value;
-  }
-
-  /** Returns the fill promise so a caller can re-read the select once the list lands. */
-  function loadBranchesInto(select, projectDir, want) {
-    fillSelect(select, [{ value: '', label: 'current branch (auto)' }], '');
-    if (!projectDir) return Promise.resolve();
-    return Promise.resolve()
-      .then(() => fetch(`/api/branches?projectDir=${encodeURIComponent(projectDir)}`))
-      .then((r) => (r && r.ok ? r.json() : null))
-      .catch(() => null)
-      .then((body) => {
-        const branches = Array.isArray(body) ? body : (body && Array.isArray(body.branches)) ? body.branches : [];
-        const opts = [{ value: '', label: 'current branch (auto)' }, ...branches.map((b) => ({ value: b, label: b }))];
-        if (want && !opts.some((o) => o.value === want)) opts.push({ value: want, label: want });
-        fillSelect(select, opts, want || '');
-      });
-  }
-
-  function wsBasename(p) { return String(p || '').replace(/\/+$/, '').split('/').pop() || String(p || ''); }
-
-  // ---- Run proposal card v2 (spec 2026-09-06-ask-run-card-v2 §7.3) --------------------------------------------------
-  const RP_ACC = new Set(['violet', 'blue', 'green', 'peach', 'red', 'amber']);
-  function rpField(labelText, control, hint) {
-    const f = make('div', 'ask-rp-field');
-    const l = make('span', 'ask-rp-label', labelText);
-    if (hint) l.appendChild(make('span', 'ask-rp-hint', ` · ${hint}`));
-    f.append(l, control);
-    return f;
-  }
-  function rpSelect(className, ariaLabel) {
-    const s = doc.createElement('select');
-    s.className = `select ${className}`;           // #959: the shared field (design-system › Field)
-    s.setAttribute('aria-label', ariaLabel);
-    return s;
-  }
-  /** "3 agents · 1 loop · Review → Implement, max 3 cycles" from a v2 template + registry (v1: agents only).
-   *  Loop wires and the cycle budget follow New Pipeline's buildGraphWireRows: classifyLoops decides what is a
-   *  loop (needs the registry's ported metas), runConfig.wires[id].maxCycles beats the template's config. */
-  function workflowDesc(wf, registry, runConfig) {
-    if (!wf) return '';
-    if (Array.isArray(wf.nodes)) {
-      const agents = wf.nodes.filter((n) => n && n.kind === 'agent');
-      const label = (id) => { const n = agents.find((a) => a.id === id); const m = n && registry && registry[n.key]; return (m && m.displayName) || (n && n.key) || id; };
-      const { loopWireIds } = classifyLoops(wf, portsFnFor(registry || {}));
-      const savedWires = (runConfig && runConfig.wires) || {};
-      const loops = (wf.wires || []).filter((w) => w && loopWireIds.has(w.id));
-      const parts = [`${agents.length} agent${agents.length === 1 ? '' : 's'}`, `${loops.length} loop${loops.length === 1 ? '' : 's'}`];
-      for (const w of loops) {
-        const n = Number((savedWires[w.id] || {}).maxCycles);
-        const cfg = Number(w.config && w.config.maxCycles);
-        const max = Number.isFinite(n) && n >= 1 ? n : (Number.isFinite(cfg) && cfg >= 1 ? cfg : 3);
-        parts.push(`${label(w.from.node)} → ${label(w.to.node)}, max ${max} cycles`);
-      }
-      return parts.join(' · ');
-    }
-    const n = (wf.steps || []).flat().length;
-    return `${n} agent${n === 1 ? '' : 's'}`;
-  }
-
-  async function fetchJsonOk(url) {
-    try { const r = await fetch(url); return r && r.ok ? await r.json() : null; } catch { return null; }
-  }
-  /** The lane's three sources (spec D5): workflow template, registry, per-project config. null = unusable. */
-  async function loadLane(workflowId, projectDir, picked = '') {
-    const qs = projectDir ? `?projectDir=${encodeURIComponent(projectDir)}` : '';
-    const [wf, agents, cfg, defaults] = await Promise.all([
-      fetchJsonOk(`/api/workflows/${encodeURIComponent(workflowId)}`), fetchJsonOk('/api/agents'), fetchJsonOk(`/api/config${qs}`),
-      fetchJsonOk(`/api/run-defaults${qs}`),
-    ]);
-    // §6: the card's agent models follow the engine the proposed run will start on (the same default /api/run resolves).
-    const defaultEngine = defaults && defaults.engine && ENGINE_NAMES.includes(defaults.engine.value) ? defaults.engine.value : 'claude';
-    const engine = ENGINE_NAMES.includes(picked) ? picked : defaultEngine;
-    const registry = agents && Array.isArray(agents.agents) ? Object.fromEntries(agents.agents.map((a) => [a.key, a])) : {};
-    if (!wf || !(Array.isArray(wf.nodes) || Array.isArray(wf.steps)) || !Object.keys(registry).length || !cfg) return null;
-    const config = (cfg.config && typeof cfg.config === 'object') ? cfg.config : { steps: {}, customModels: [] };
-    const runConfig = (config.workflows && config.workflows[workflowId]) || { nodes: {}, feedbacks: {} };
-    const allModels = Array.isArray(cfg.models) ? cfg.models : [];
-    const models = allModels.filter((m) => m && runsOn(m, engine));
-    // `models` + `engine`: the rows are built exactly as New pipeline builds them (app.js buildNodeConfigRows) — a pick
-    // of the other engine shows as inherit (D10: it is skipped at run time) and rides the row as `enginePair`, so a
-    // save that leaves it untouched re-sends it (pruneNodeSelection) instead of erasing it. `slotDefaults`: the
-    // inherit default is the run engine's step slot, as on New pipeline.
-    const slotDefaults = defaults && defaults.steps && defaults.steps[engine] ? defaults.steps[engine] : null;
-    const rows = buildNodeConfigRows(wf, registry, runConfig, { ...(workflowId === 'wf_default' ? { legacySteps: config.steps || {} } : {}),
-      models: allModels, engine, ...(slotDefaults ? { slotDefaults } : {}) });
-    // `editable`: every target edits the lane — the edits ride THIS run (`overlay`); only a project target can also save
-    // them as its defaults ("Save as project defaults", saveLaneEdits). `explicit`: a workspace card's rows are the
-    // built-in defaults, not the run's baseline (laneOverlay names its picks outright). `proposal` / `proposed` /
-    // `warnings`: Ask Worca's per-agent picks (card.nodes) once applyProposal lays them in as the lane's baseline.
-    // `reviewRoleRows`: a role-review node's declared roles (node-tunables buildRoleRows); their edits live apart from
-    // the node rows' in `reviewRoleEdits[nodeId][roleKey]` (`row.role` already names Default's legacy step role).
-    return { wf, registry, runConfig, rows, edits: {}, reviewRoleRows: buildRoleRows(wf, rows, runConfig), reviewRoleEdits: {},
-      editable: true, explicit: !projectDir, engine, defaultEngine, allModels, proposal: {}, proposed: {}, warnings: [],
-      prDefault: defaults && defaults.pr && defaults.pr.scope === 'project' ? defaults.pr : null,
-      models, efforts: engine === 'claude' ? (Array.isArray(cfg.efforts) ? cfg.efforts : []) : [...(ENGINE_EFFORTS[engine] || [])],
-      subagentModels: Array.isArray(cfg.subagentModels) ? cfg.subagentModels : [] };
-  }
-  const laneEffective = (lane, row) => ({ ...row, ...(lane.edits[row.nodeId] || {}) });
-  const laneCaps = (row) => ({ asksQuestions: row.askQuestions !== null, questionsLocked: row.questionsLocked });
-  const laneReviewRoleEdit = (lane, rr) => (lane.reviewRoleEdits[rr.nodeId] || {})[rr.roleKey] || null;
-  const laneReviewRoleEffective = (lane, rr) => ({ ...rr, ...(laneReviewRoleEdit(lane, rr) || {}) });
-  const laneReviewRoleChanged = (lane, rr) => { const c = laneReviewRoleEffective(lane, rr); return (c.model || '') !== (rr.def.model || '') || (c.effort || '') !== (rr.def.effort || ''); };
-  const laneReviewRoleEdited = (lane) => (lane.reviewRoleRows || []).filter((rr) => laneReviewRoleEdit(lane, rr));
-  const laneEditedRows = (lane) => lane.rows.filter((r) => lane.edits[r.nodeId] || laneReviewRoleEdited(lane).some((rr) => rr.nodeId === r.nodeId));
-  const laneOverrideCount = (lane) => lane.rows.filter((r) => modifiedFieldsOf(laneEffective(lane, r), r.def, laneCaps(r)).length).length
-    + (lane.reviewRoleRows || []).filter((rr) => laneReviewRoleChanged(lane, rr)).length;
-  const modelLabel = (lane, id) => { const m = lane.models.find((x) => x.id === id); return m ? (m.label || m.id).replace(' (1M)', '') : id; };
-  function laneSummary(lane) {
-    const counts = new Map();
-    let fan = 0;
-    for (const r of lane.rows) {
-      const c = laneEffective(lane, r);
-      const k = c.model ? `on ${modelLabel(lane, c.model)}` : 'on the workflow’s model';
-      counts.set(k, (counts.get(k) || 0) + 1);
-      if (c.fanOut || fanForced(lane, r)) fan++;
-    }
-    const picked = laneProposedCount(lane);
-    return `${lane.rows.length} agents · ${[...counts].map(([k, v]) => `${v} ${k}`).join(' · ')}${fan ? ` · ${fan} fan-out` : ''}${picked ? ` · ${picked} picked by Chat` : ''}`;
-  }
-  function laneSet(lane, row, patch) {
-    const next = { ...(lane.edits[row.nodeId] || {}), ...patch };
-    for (const k of Object.keys(next)) if (next[k] === row[k]) delete next[k];   // back to the proposal = no edit
-    if (Object.keys(next).length) lane.edits[row.nodeId] = next; else delete lane.edits[row.nodeId];
-  }
-  /** laneSet for a review-role row: the same "back to the row = no edit" rule, keyed by node and role. */
-  function laneReviewRoleSet(lane, rr, patch) {
-    const byRole = { ...(lane.reviewRoleEdits[rr.nodeId] || {}) };
-    const next = { ...(byRole[rr.roleKey] || {}), ...patch };
-    for (const k of Object.keys(next)) if (next[k] === rr[k]) delete next[k];
-    if (Object.keys(next).length) byRole[rr.roleKey] = next; else delete byRole[rr.roleKey];
-    if (Object.keys(byRole).length) lane.reviewRoleEdits[rr.nodeId] = byRole; else delete lane.reviewRoleEdits[rr.nodeId];
-  }
-  /** What a review-role row runs as a pick `{ model?, effort? }`, or null for "the node's setting". "Node's model" over
-   *  a template or project pick names the node's own model, since a pick cannot be cleared by naming nothing. */
-  function laneReviewRolePick(lane, rr) {
-    const c = laneReviewRoleEffective(lane, rr);
-    const node = lane.rows.find((r) => r.nodeId === rr.nodeId);
-    const n = node ? laneEffective(lane, node) : {};
-    const pair = c.model ? { model: c.model, effort: c.effort } : (rr.def.model && n.model ? { model: n.model, effort: c.effort || n.effort } : { effort: c.effort });
-    const out = { ...(pair.model ? { model: pair.model } : {}), ...(pair.effort ? { effort: pair.effort } : {}) };
-    return Object.keys(out).length ? out : null;
-  }
-  // Ask Worca's per-agent picks (card.nodes) are the lane's BASELINE edits: "changed" means the user moved a row off
-  // them; with no proposal that is exactly "the row has an edit", as before.
-  const editKey = (e) => JSON.stringify(Object.keys(e || {}).sort().map((k) => [k, e[k]]));
-  const sameEdit = (a, b) => editKey(a) === editKey(b);
-  const cloneEdits = (edits) => Object.fromEntries(Object.entries(edits || {}).map(([id, e]) => [id, { ...e }]));
-  // `lane.dropped`: workspace picks the user set aside with "Use default" (a pick equal to the built-in row is no edit,
-  // so deleting the edit cannot drop it).
-  const laneDropped = (lane, row) => !!(lane.dropped && lane.dropped.has(row.nodeId));
-  const laneDiverged = (lane, row) => laneDropped(lane, row) || !sameEdit(lane.edits[row.nodeId], lane.proposal[row.nodeId]);
-  /** Ask Worca's pick for the row while it still stands — the row runs its model and effort, whatever else the user
-   *  changed there ({ model, effort, reason, facts }) — else null. */
-  const proposedPick = (lane, row) => {
-    if (!Object.hasOwn(lane.proposed, row.nodeId) || laneDropped(lane, row)) return null;
-    const p = lane.proposed[row.nodeId];
-    const c = laneEffective(lane, row);
-    return (c.model || '') === p.model && (c.effort || '') === p.effort ? p : null;
-  };
-  const laneProposedCount = (lane) => lane.rows.filter((r) => proposedPick(lane, r)).length;
-  /** The project's own setting for a row, as the lane shows it: "Opus 5.5 · high", "inherit". */
-  const projectPick = (lane, row) => `${row.model ? modelLabel(lane, row.model) : 'inherit'}${row.model && row.effort ? ` · ${row.effort}` : ''}`;
-  /** Lay Ask Worca's picks in as the lane's baseline: each healed to the run's engine first (healForEngine — another
-   *  engine's model is dropped and the row keeps the project's setting) and dropped when this catalog lacks it; a row
-   *  Settings › Memory pins keeps its pin. `lane.proposal` is what "Reset to proposal" restores. */
-  function applyProposal(lane, nodes) {
-    lane.edits = {};
-    lane.proposed = {};
-    lane.dropped = new Set();
-    const picks = nodes && typeof nodes === 'object' && !Array.isArray(nodes) ? nodes : {};
-    for (const row of lane.rows) {
-      const p = Object.hasOwn(picks, row.nodeId) ? picks[row.nodeId] : null;
-      if (!p || typeof p !== 'object' || typeof p.model !== 'string' || !p.model || row.pinned) continue;
-      const effort = typeof p.effort === 'string' ? p.effort : '';
-      const healed = healForEngine({ def: { model: row.model, effort: row.effort }, override: { model: p.model, effort }, model: p.model, effort },
-        { models: lane.allModels, engine: lane.engine });
-      if (healed.enginePair) continue;                       // a model this run's engine cannot run
-      const hit = lane.models.find((m) => typeof m.id === 'string' && m.id.toLowerCase() === p.model.toLowerCase());
-      if (!hit) continue;                                    // left the catalog since the proposal
-      const patch = { model: hit.id, effort: (hit.efforts || []).includes(effort) ? effort : '' };
-      if (lane.engine === 'claude' && typeof p.subagentModel === 'string' && lane.subagentModels.includes(p.subagentModel)) patch.subagentModel = p.subagentModel;
-      laneSet(lane, row, patch);
-      lane.proposed[row.nodeId] = { model: patch.model, effort: patch.effort, reason: typeof p.reason === 'string' ? p.reason : '', facts: typeof p.facts === 'string' ? p.facts : '' };
-    }
-    lane.proposal = cloneEdits(lane.edits);
-  }
-  /** The lane rows that differ from the project's settings, as POST /api/run's `overlay.nodes` (src/core/run-overlay.mjs):
-   *  { nodes } or { error }. A model always travels with its effort ('' = the model's default). An overlay names
-   *  values and never clears one, so "inherit" over the project's own pick falls back to the workflow default when
-   *  there is one, else needs "Save as project defaults"; "subs: default" rides as `auto`, what an unset node runs
-   *  (model-env.mjs SUBAGENT_DEFAULT). A workspace card's rows are the built-in defaults, not this run's baseline (the
-   *  run merges over its primary member's own settings, which the card never loads): there a standing pick and an
-   *  edited model are named outright, even when they equal the row (`lane.explicit`). */
-  function laneOverlay(lane) {
-    const nodes = {};
-    for (const row of lane.rows) {
-      const ed = lane.edits[row.nodeId];
-      const c = laneEffective(lane, row);
-      // A workspace card names a pick whose model is still on the row (whatever else the user changed there) and any
-      // edited model or effort outright.
-      const pp = lane.explicit && Object.hasOwn(lane.proposed, row.nodeId) && !laneDropped(lane, row) ? lane.proposed[row.nodeId] : null;
-      const named = !!lane.explicit && ((!!pp && (c.model || '') === pp.model) || (!!ed && ('model' in ed || 'effort' in ed)));
-      if (!ed && !named) continue;
-      const e = {};
-      if (named || (c.model || '') !== (row.model || '') || (c.effort || '') !== (row.effort || '')) {
-        const pair = c.model ? { model: c.model, effort: c.effort || '' } : (row.def.model ? { model: row.def.model, effort: row.def.effort || '' } : null);
-        if (!pair && !lane.explicit) return { error: `${row.label}: "inherit" over this project's own model only works as a project default. Turn on "Save as project defaults", or pick a model` };
-        if (pair) Object.assign(e, pair);
-      }
-      if (!!c.fanOut !== !!row.fanOut) e.fanOut = !!c.fanOut;
-      if (row.askQuestions !== null && !row.questionsLocked && !!c.askQuestions !== !!row.askQuestions) e.askQuestions = !!c.askQuestions;
-      if ((c.subagentModel || '') !== (row.subagentModel || '')) e.subagentModel = c.subagentModel || row.def.subagentModel || 'auto';
-      if (Object.keys(e).length) nodes[row.nodeId] = e;
-    }
-    // Edited review-role rows that differ from the project's (or template's) pick ride as `nodes[id].roles[key]`; a
-    // node entry may carry roles only.
-    for (const rr of laneReviewRoleEdited(lane)) {
-      if (!laneReviewRoleChanged(lane, rr)) continue;
-      const pick = laneReviewRolePick(lane, rr);
-      if (!pick) continue;
-      nodes[rr.nodeId] = { ...(nodes[rr.nodeId] || {}), roles: { ...((nodes[rr.nodeId] || {}).roles || {}), [rr.roleKey]: pick } };
-    }
-    return { nodes };
-  }
-  /** Ask Worca's picks as proposed (card.nodes), for a Start whose lane has not loaded (still loading, or it could
-   *  not): { nodes } or null. POST /api/run checks them again (catalog, efforts, the run's engine). */
-  function proposalOverlay(card, workflowId) {
-    const picks = card && card.workflowId === workflowId && card.nodes && typeof card.nodes === 'object' && !Array.isArray(card.nodes) ? card.nodes : {};
-    const nodes = {};
-    for (const [id, p] of Object.entries(picks)) {
-      if (!p || typeof p !== 'object' || typeof p.model !== 'string' || !p.model) continue;
-      nodes[id] = { model: p.model, effort: typeof p.effort === 'string' ? p.effort : '',
-        ...(typeof p.subagentModel === 'string' && p.subagentModel ? { subagentModel: p.subagentModel } : {}) };
-    }
-    return Object.keys(nodes).length ? { nodes } : null;
-  }
-  /** Ask Worca's picks this card would run with that are no lane edits, so lanePending misses them: the proposal while
-   *  the lane is not loaded, or picks standing on a workspace lane (they equal its built-in rows). Open in New run asks
-   *  before leaving them behind. */
-  const picksPending = (local, card) => (local.lane
-    ? !!local.lane.explicit && laneProposedCount(local.lane) > 0
-    : !!proposalOverlay(card || {}, local.workflowId()));
-  /** A workspace run fans out every agent whose meta says workspaceFanOut (workflows.mjs), whatever the lane says. */
-  const fanForced = (lane, row) => !!lane.workspace && !!(lane.registry && lane.registry[row.key] && lane.registry[row.key].workspaceFanOut === true);
-  /** D1: persist every edited row through the New Pipeline writers' bodies (app.js saveStep / saveNode), pruned to
-   *  inherit. Returns an error line or null. Nothing is written for a workspace target or an unloaded lane. */
-  async function saveLaneEdits(local) {
-    const lane = local.lane;
-    const projectDir = local.projectDir();
-    if (!lane || !lane.editable || !projectDir) return null;
-    const workflowId = local.workflowId();
-    for (const row of laneEditedRows(lane)) {
-      const patch = pruneNodeSelection(row, lane.edits[row.nodeId] || {});
-      // The node's role picks are written whole (setNodeModel replaces the map): the stored ones, the edits over them.
-      const roleRows = (lane.reviewRoleRows || []).filter((rr) => rr.nodeId === row.nodeId);
-      if (roleRows.some((rr) => laneReviewRoleEdit(lane, rr))) {
-        const stored = (((lane.runConfig || {}).nodes || {})[row.nodeId] || {}).roles || {};
-        patch.roles = Object.fromEntries(roleRows
-          .map((rr) => [rr.roleKey, laneReviewRoleEdit(lane, rr) ? laneReviewRolePick(lane, rr) : (Object.hasOwn(stored, rr.roleKey) ? stored[rr.roleKey] : null)])
-          .filter(([, pick]) => pick));
-      }
-      const body = row.role
-        ? { projectDir, step: row.role, ...patch }
-        : { projectDir, workflowId, nodes: { [row.nodeId]: patch } };
-      let res = null;
-      try {
-        res = await fetch('/api/config', { method: row.role ? 'POST' : 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      } catch { return `network error saving ${row.label}`; }
-      if (!res || !res.ok) {
-        let msg = `request failed (${res ? res.status : '?'})`;
-        try { const b = await res.json(); if (b && b.error) msg = b.error; } catch { /* keep */ }
-        return `could not save ${row.label}: ${msg}`;
-      }
-    }
-    return null;
-  }
-  const lanePending = (local) => !!(local.lane && local.lane.editable && laneEditedRows(local.lane).length);
   // D3: as much as one message may carry; /api/run's JSON window (ui/server.mjs) is sized for it at base64's 4/3
   const RP_EXTRAS_MAX_BYTES = ATTACH_MAX_MESSAGE_BYTES;
-  /** The pills as /api/run extras. {extras} or {error}. */
-  async function collectCardExtras(local) {
+  /** The pills as /api/run extras. {extras} or {error}. `threadId`: the card's chat, read by the caller before its first
+   *  await; without one, the chat open at the call (never re-read between two files: a chat switch moves st.threadId). */
+  async function collectCardExtras(local, threadId = st.threadId) {
     const pills = local.pills || [];
     if (!pills.length) return { extras: [] };
     if (pills.reduce((n, p) => n + (p.bytes || 0), 0) > RP_EXTRAS_MAX_BYTES) return { error: `attachments exceed ${RP_EXTRAS_MAX_BYTES / (1024 * 1024)} MB: remove one` };
     const extras = [];
     for (const p of pills) {
       let res = null;
-      try { res = await fetch(`/api/ask/threads/${st.threadId}/attachments/${p.id}`); } catch { res = null; }
+      try { res = await fetch(`/api/ask/threads/${threadId}/attachments/${p.id}`); } catch { res = null; }
       if (!res || !res.ok || typeof res.arrayBuffer !== 'function') return { error: `could not read attachment ${p.name}` };
       let buf = null;
       try { buf = await res.arrayBuffer(); } catch { return { error: `could not read attachment ${p.name}` }; }
@@ -4515,310 +4656,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     }
     return { extras };
   }
-  const cardPending = (local) => lanePending(local) || !!(local.pills && local.pills.length);
-  function rpSwitch(ctl, label, on, locked, onChange, editable, why = 'Fixed for this agent') {
-    const { row, input } = makeSwitch(doc, { label, ariaLabel: label, checked: on, rowClass: 'ask-rp-ctl', data: { ctl },
-      locked: locked ? why : null });
-    if (!editable) input.disabled = true;      // a read-only card: off-limits, not locked (no reason line)
-    input.addEventListener('change', () => onChange(input.checked));
-    return row;
-  }
-  /** Paint the lane section: header (sub-line + Reset), tiles, footer. Re-run on every edit.
-   *  `lc` = { summary: <span>, workflowId(): string }. lane === null → the unusable state. */
-  function renderLane(laneSec, lane, lc, loadingText = null) {
-    laneSec.replaceChildren();
-    const head = make('div', 'ask-rp-sec-head');
-    const sub = make('span', 'ask-rp-sec-sub');
-    const reset = make('button', 'ask-rp-mini', 'Reset to proposal');
-    reset.type = 'button';
-    head.append(make('span', 'ask-rp-sec-title', 'Agents'), sub, reset);
-    laneSec.appendChild(head);
-    if (!lane) {
-      sub.textContent = '';
-      reset.hidden = true;
-      laneSec.appendChild(make('div', 'ask-rp-lane-msg', loadingText || 'Could not load agent settings.'));
-      lc.summary.textContent = '';
-      if (lc.onPaint) lc.onPaint(null);
-      return;
-    }
-    // "changed" = rows the user moved off the proposal (Ask Worca's picks are the baseline, not the user's edits).
-    const edited = lane.rows.filter((r) => laneDiverged(lane, r)).length + laneReviewRoleEdited(lane).length;
-    const picked = laneProposedCount(lane);
-    const over = laneOverrideCount(lane);
-    const overText = `${over} override${over === 1 ? '' : 's'} of the workflow defaults`;
-    sub.textContent = edited
-      ? `you changed ${edited} agent${edited > 1 ? 's' : ''} · ${overText}`
-      : picked ? `Chat picked ${picked} agent${picked > 1 ? 's' : ''} for this run · ${overText}`
-        : `proposed by Worca · ${overText}`;
-    reset.hidden = !edited;
-    reset.addEventListener('click', () => { lane.edits = cloneEdits(lane.proposal); lane.reviewRoleEdits = {}; if (lane.dropped) lane.dropped.clear(); renderLane(laneSec, lane, lc); });
-    // The lane shows at every mode while Ask Worca's picks are laid in (data-level-keep, set when the card is built);
-    // healed away on another engine, or on another workflow, it is Expert-only again — and the team policy's word on
-    // the picks (card.warnings, soft: the run still starts) goes with them.
-    const laid = Object.keys(lane.proposed || {}).length;
-    if (laid) laneSec.dataset.levelKeep = '1'; else delete laneSec.dataset.levelKeep;
-    // Each warning names the off-policy model (policy/effective.mjs deviationsFor): it stays while this card's picks or
-    // edits carry it (what the run sends and records, overlayStepModels) — an agent on the project's own setting is not
-    // this card's pick, whatever model it runs.
-    const ov = laneOverlay(lane);
-    // laneOverlay errors (an "inherit" over the project's own model): the rows whose edit carries a model — its pair rule.
-    const carried = ov.nodes ? Object.values(ov.nodes).map((e) => e.model)
-      : lane.rows.filter((r) => { const ed = lane.edits[r.nodeId]; return !!ed && ('model' in ed || 'effort' in ed); }).map((r) => laneEffective(lane, r).model);
-    const running = new Set(carried.map((m) => (m || '').toLowerCase()).filter(Boolean));
-    const holds = (w) => String(w).split(/\s+/).some((t) => running.has(t.toLowerCase()));
-    if (laid) for (const w of (lane.warnings || []).filter(holds)) laneSec.appendChild(make('div', 'ask-card-task-warn ask-rp-lane-warn', w));
-    const box = make('div', 'ask-rp-agents');
-    const opt = (v, t) => { const o = doc.createElement('option'); o.value = v; o.textContent = t; return o; };
-    lane.rows.forEach((row, i) => {
-      const c = laneEffective(lane, row);
-      const changed = laneDiverged(lane, row);
-      const pick = proposedPick(lane, row);
-      const tile = make('div', `ask-rp-tile${changed ? ' mod' : ''}`);
-      tile.dataset.nodeId = row.nodeId;
-      const l1 = make('div', 'ask-rp-tile-l1');
-      l1.appendChild(make('span', `ask-rp-acc${RP_ACC.has(row.color) ? ` ${row.color}` : ''}`));
-      const name = make('div', 'ask-rp-name');
-      name.appendChild(make('b', null, row.label));
-      const small = make('small');
-      // "step N" = position in the lane (launch order); row.stepIndex ranks the task card as 0.
-      if (pick) {
-        // Ask Worca's pick: its reason (and the model's facts) on hover and to assistive tech, the project's own setting
-        // beside it (a workspace card shows the workflow default: agent settings are per project). `role="note"`: a
-        // generic span may not carry aria-label (ARIA 1.2), so a screen reader would skip the reason.
-        const mark = make('span', 'ask-rp-prop', 'Chat');
-        mark.title = ['Proposed by Chat for this run', pick.reason, pick.facts].filter(Boolean).join('\n');
-        mark.tabIndex = 0;
-        mark.setAttribute('role', 'note');
-        mark.setAttribute('aria-label', mark.title);
-        // The project's own setting is the point of this caption: it wraps instead of ellipsizing (a narrow column).
-        small.classList.add('ask-rp-pickcap');
-        small.appendChild(mark);
-        small.appendChild(doc.createTextNode(` · step ${i + 1} · ${lane.explicit ? 'default' : 'project'}: ${projectPick(lane, row)}`));
-        if (changed) { small.appendChild(doc.createTextNode(' · ')); small.appendChild(make('span', 'ask-rp-m', 'edited')); }
-      } else if (changed) {
-        small.appendChild(make('span', 'ask-rp-m', lane.edits[row.nodeId] ? 'edited' : lane.explicit ? 'default' : 'project default'));
-        small.appendChild(doc.createTextNode(` · step ${i + 1}`));
-      } else small.textContent = `step ${i + 1} · ${row.pinned ? 'model from Settings › Memory' : row.modified ? 'project override' : 'workflow default'}`;
-      name.appendChild(small);
-      l1.appendChild(name);
-      // model
-      const sel = rpSelect('ask-rp-model', `Model for ${row.label}`);
-      sel.appendChild(opt('', 'inherit (workflow default)'));
-      appendModelGroups(sel, lane.models.filter((m) => (!m.hidden && !m.needsSignIn) || m.id === c.model), {
-        engine: lane.engine, text: (m) => modelOptionText(m) + (m.needsSignIn ? ' (needs sign-in)' : '') });
-      sel.value = c.model || '';
-      // Settings › Memory pins a defragment run's pair (node-tunables.mjs `pinned`): shown, locked.
-      sel.disabled = !lane.editable || !!row.pinned;
-      if (row.pinned) sel.title = 'Set in Settings › Memory';
-      sel.addEventListener('change', () => {
-        const mid = sel.value;
-        const list = (lane.models.find((m) => m.id === mid) || {}).efforts || [];
-        const keep = list.includes(c.effort) ? c.effort : (list[1] || list[0] || '');   // the qpanel's rule (app.js buildTunablesTable)
-        laneSet(lane, row, { model: mid, effort: mid ? keep : '' });
-        renderLane(laneSec, lane, lc);
-      });
-      l1.appendChild(sel);
-      // effort pills — none for an engine without effort levels (Copilot, Cursor…): an empty group would leave only
-      // its "inherits workflow" label, overflowing the tile.
-      if (lane.efforts.length) {
-        const eff = make('div', `ask-rp-eff${c.model ? '' : ' unset'}`);
-        eff.setAttribute('role', 'radiogroup');
-        eff.setAttribute('aria-label', `Effort for ${row.label}`);
-        const offered = (lane.models.find((m) => m.id === c.model) || {}).efforts || [];
-        for (const e of lane.efforts) {
-          const b = make('button', `ask-rp-effbtn${e === c.effort ? ' on' : ''}`, e);
-          b.type = 'button';
-          b.setAttribute('role', 'radio');
-          b.setAttribute('aria-checked', String(e === c.effort));
-          b.disabled = !lane.editable || !!row.pinned || !offered.includes(e);
-          if (!offered.includes(e) && c.model) b.title = `Not offered by ${modelLabel(lane, c.model)}`;
-          b.addEventListener('click', () => { laneSet(lane, row, { effort: e }); renderLane(laneSec, lane, lc); });
-          eff.appendChild(b);
-        }
-        l1.appendChild(eff);
-      }
-      tile.appendChild(l1);
-      // line 2
-      const l2 = make('div', 'ask-rp-tile-l2');
-      // A workspace run fans this agent out over its projects whatever the switch says (workflows.mjs workspaceFanOut):
-      // it shows on and locked, as on Auto's proposal panel.
-      const forced = fanForced(lane, row);
-      const fan = rpSwitch('fanOut', 'Fan-out', forced || c.fanOut, forced, (v) => { laneSet(lane, row, { fanOut: v }); renderLane(laneSec, lane, lc); }, lane.editable,
-        'A workspace run fans this agent out over its projects');
-      l2.appendChild(fan);
-      const subWrap = make('label', 'ask-rp-ctl');
-      subWrap.appendChild(make('span', null, 'Sub-agents'));
-      const subSel = rpSelect('ask-rp-subagent', `Sub-agent model for ${row.label}`);
-      subSel.appendChild(opt('', 'subs: default (agent picks)'));
-      for (const v of lane.subagentModels) { const o = opt(v, `subs: ${subagentAliasLabel(v)}`); const t = subagentAliasTitle(v); if (t) o.title = t; subSel.appendChild(o); }
-      subSel.value = lane.subagentModels.includes(c.subagentModel) ? c.subagentModel : '';
-      subSel.disabled = !lane.editable;
-      subSel.title = 'Model for the sub-agents this node spawns (needs fan-out)';
-      subSel.addEventListener('change', () => { laneSet(lane, row, { subagentModel: subSel.value }); renderLane(laneSec, lane, lc); });
-      subWrap.appendChild(subSel);
-      if (lane.engine === 'claude') l2.appendChild(subWrap);   // §6: sub-agents are Claude only; a Codex or Cursor run has none
-      if (row.askQuestions !== null) {
-        l2.appendChild(rpSwitch('questions', 'Questions', c.askQuestions, row.questionsLocked, (v) => { laneSet(lane, row, { askQuestions: v }); renderLane(laneSec, lane, lc); }, lane.editable));
-      }
-      // Back to the project's own setting for this agent (the proposal's pick or the user's edit dropped).
-      // A workspace pick equal to the built-in row is no edit but still rides (laneOverlay names it): it can be dropped too.
-      if (lane.edits[row.nodeId] || (lane.explicit && pick)) {
-        const back = make('button', 'ask-rp-mini ask-rp-row-reset', lane.explicit ? 'Use default' : 'Use project default');
-        back.type = 'button';
-        back.title = lane.explicit ? 'This agent runs without a pick for this run' : `This agent runs on the project's setting: ${projectPick(lane, row)}`;
-        back.addEventListener('click', () => {
-          delete lane.edits[row.nodeId];
-          if (lane.explicit && Object.hasOwn(lane.proposed, row.nodeId)) lane.dropped.add(row.nodeId);
-          renderLane(laneSec, lane, lc);
-        });
-        l2.appendChild(back);
-      }
-      tile.appendChild(l2);
-      box.appendChild(tile);
-    });
-    // A role-review node's declared roles, below the node tiles: a model select and effort pills, nothing else.
-    for (const rr of lane.reviewRoleRows || []) {
-      const node = lane.rows.find((r) => r.nodeId === rr.nodeId);
-      const c = laneReviewRoleEffective(lane, rr);
-      const tile = make('div', `ask-rp-tile ask-rp-role${laneReviewRoleEdit(lane, rr) ? ' mod' : ''}`);
-      tile.dataset.nodeId = rr.nodeId;
-      tile.dataset.role = rr.roleKey;
-      const l1 = make('div', 'ask-rp-tile-l1');
-      l1.appendChild(make('span', `ask-rp-acc${node && RP_ACC.has(node.color) ? ` ${node.color}` : ''}`));
-      const name = make('div', 'ask-rp-name');
-      name.appendChild(make('b', null, rr.label));
-      l1.appendChild(name);
-      const sel = rpSelect('ask-rp-model', `Model for ${rr.label}`);
-      sel.appendChild(opt('', "Node's model"));
-      appendModelGroups(sel, lane.models.filter((m) => (!m.hidden && !m.needsSignIn) || m.id === c.model), {
-        engine: lane.engine, text: (m) => modelOptionText(m) + (m.needsSignIn ? ' (needs sign-in)' : '') });
-      sel.value = c.model || '';
-      sel.disabled = !lane.editable;
-      sel.addEventListener('change', () => {
-        const mid = sel.value;
-        const list = (lane.models.find((m) => m.id === mid) || {}).efforts || [];
-        const keep = list.includes(c.effort) ? c.effort : (list[1] || list[0] || '');
-        laneReviewRoleSet(lane, rr, { model: mid, effort: mid ? keep : '' });
-        renderLane(laneSec, lane, lc);
-      });
-      l1.appendChild(sel);
-      if (lane.efforts.length) {
-        // A role naming no model runs on the node's: its pills follow the node tile's model.
-        const runsOnModel = c.model || (node ? laneEffective(lane, node).model : '');
-        const eff = make('div', `ask-rp-eff${c.model ? '' : ' unset'}`);
-        eff.setAttribute('role', 'radiogroup');
-        eff.setAttribute('aria-label', `Effort for ${rr.label}`);
-        const offered = (lane.models.find((m) => m.id === runsOnModel) || {}).efforts || [];
-        for (const e of lane.efforts) {
-          const b = make('button', `ask-rp-effbtn${e === c.effort ? ' on' : ''}`, e);
-          b.type = 'button';
-          b.setAttribute('role', 'radio');
-          b.setAttribute('aria-checked', String(e === c.effort));
-          b.disabled = !lane.editable || !offered.includes(e);
-          if (!offered.includes(e) && runsOnModel) b.title = `Not offered by ${modelLabel(lane, runsOnModel)}`;
-          b.addEventListener('click', () => { laneReviewRoleSet(lane, rr, { effort: e }); renderLane(laneSec, lane, lc); });
-          eff.appendChild(b);
-        }
-        l1.appendChild(eff);
-      }
-      tile.appendChild(l1);
-      box.appendChild(tile);
-    }
-    // A per-run lane: changes (and Ask Worca's picks) apply to THIS run only, unless the user saves them as the
-    // project's defaults — a project target only (agent defaults are per project).
-    const foot = make('div', 'ask-rp-agents-foot');
-    const projectDir = lc.projectDir();
-    const saving = !!projectDir && lc.saveDefaults();
-    const pending = laneEditedRows(lane).length > 0;
-    foot.appendChild(make('span', 'ask-rp-foot-text', !projectDir
-      ? 'Changes apply to this run only. Agent defaults are per project.'
-      : saving ? `Edits become this project's defaults for ${lane.wf.name || lc.workflowId()}`
-        : pending ? 'Changes apply to this run only' : "Runs on this project's agent settings"));
-    const save = rpSwitch('saveDefaults', 'Save as project defaults', saving, false, (v) => { lc.setSaveDefaults(v); renderLane(laneSec, lane, lc); }, !!projectDir);
-    if (!projectDir) save.title = 'Agent defaults are per project. Pick a project target to save them';
-    foot.appendChild(save);
-    box.appendChild(foot);
-    laneSec.appendChild(box);
-    lc.summary.textContent = laneSummary(lane);
-    if (lc.onPaint) lc.onPaint(lane);
-  }
 
-  /** The stub states. A `started` run — and a `failed` one that HAS a runId — renders the live progress
-   *  card instead (buildProgressCard), so neither reaches here. */
-  function buildCardTerminal(block) {
-    const card = block.card || {};
-    if (block.state === 'failed') {
-      return make('div', 'ask-card-stub ask-card-failed', `Run failed (${card.title || card.brief || 'run proposal'})${block.error ? `: ${block.error}` : ''}`);
-    }
-    if (block.state === 'scheduled') return buildCardScheduled(block);
-    return make('div', 'ask-card-stub', `Not now: ${card.title || card.brief || 'run proposal'}`);
-  }
-
-  // ---- scheduled proposals (docs/scheduled-runs.md "Chat") ----
-  const CLOCK_ICO = 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18ZM12 7.5V12l3 2';
   const localWhen = (iso) => { const ms = Date.parse(iso || ''); return Number.isFinite(ms) ? formatInstant(ms, browserTimeZone()) : 'later'; };
-  /** The POST /api/run fields of a proposal's schedule (schedule-spec.mjs scheduleRequestFields). */
-  function scheduleFieldsOf(s) {
-    if (s && s.kind === 'once') return { scheduledFor: s.runAt };
-    if (s && s.kind === 'repeat') return { repeat: { rule: s.rule, overlap: s.overlap, maxFailures: s.maxFailures } };
-    if (s && s.kind === 'after') return { after: { kind: s.after.kind, id: s.after.id, title: s.after.title }, afterPolicy: s.policy || 'done', ...(s.sourceFromPrevious ? { sourceFromPrevious: true } : {}) };
-    return null;
-  }
-  /** The schedule sheet's `initial` for a pick (so Change… opens on what the card shows). */
-  function sheetInitialOf(pick) {
-    if (!pick) return {};
-    if (pick.after) return { after: pick.after, afterPolicy: pick.afterPolicy };
-    if (pick.repeat) return { rule: pick.repeat.rule, overlap: pick.repeat.overlap, maxFailures: pick.repeat.maxFailures, ifMissed: pick.ifMissed, graceMin: pick.graceMin };
-    return { scheduledFor: pick.scheduledFor, ifMissed: pick.ifMissed, graceMin: pick.graceMin };
-  }
-  function scheduleLineText(s) {
-    if (s.kind === 'after') return `${s.text}${s.sourceFromPrevious ? ' · from its branch' : ''}`;
-    if (s.kind === 'repeat') return `${s.sentence}${s.next && s.next[0] ? ` · first run ${localWhen(s.next[0].at)}` : ''}`;
-    return `Starts ${localWhen(s.runAt)}`;
-  }
-  function pickedLineText(p) {
-    if (p.after) return `After ‘${p.after.title || p.after.id}’ finishes${p.sourceFromPrevious ? ' · from its branch' : ''}`;
-    if (p.repeat) return describeRule(p.repeat.rule);
-    return `Starts ${localWhen(p.scheduledFor)}`;
-  }
-
-  /** A proposal the user scheduled: it waits as a ticket (block.runId) — or, when it became a repeating
-   *  schedule, follows the series (block.scheduleId) — until the server starts it. */
-  function buildCardScheduled(block) {
-    const card = block.card || {};
-    const rootEl = make('div', 'ask-card-stub ask-card-sched');
-    rootEl.setAttribute('data-ask-card-scheduled', '');
-    const series = !!block.scheduleId;
-    const title = card.title || card.brief || 'Run';
-    rootEl.append(make('span', 'badge grey', series ? 'Repeats' : block.after ? 'After run' : 'Scheduled'), make('span', 'ask-card-sched-text',
-      series ? `${title}: ${block.sentence || 'repeating schedule'}${block.scheduledFor ? ` · next ${localWhen(block.scheduledFor)}` : ''}`
-        : block.after ? `${title}: after ‘${block.after.title || block.after.id}’ finishes` : `${title}: starts ${localWhen(block.scheduledFor)}`));
-    const err = make('span', 'ask-card-err');
-    const call = async (method, path, btn) => {
-      err.textContent = ''; btn.disabled = true;
-      try {
-        const res = await fetch(path, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) err.textContent = data.error || `request failed (${res.status})`;
-        else if (data.status === 'failed') err.textContent = data.failReason || 'The run could not be started.';
-      } catch { err.textContent = 'network error'; }
-      btn.disabled = false;   // the flip frame re-renders the card on success
-    };
-    const target = series ? block.scheduleId : block.runId;
-    const runNow = make('button', 'btn btn-sm btn-quiet ask-card-not-now', 'Run now');
-    runNow.type = 'button';
-    runNow.addEventListener('click', () => call('POST', `/api/schedules/${target}/run-now`, runNow));
-    const cancel = make('button', 'btn btn-sm btn-quiet ask-card-not-now', series ? 'Delete schedule' : 'Cancel schedule');
-    cancel.type = 'button';
-    cancel.addEventListener('click', async () => {
-      if (series && typeof confirm === 'function' && !(await confirm(`Delete the schedule "${title}"? Runs it already started are kept.`))) return;
-      call('DELETE', `/api/schedules/${target}`, cancel);
-    });
-    const open = make('a', 'ask-card-sched-link', 'Schedules');
-    open.href = '#schedules';
-    rootEl.append(runNow, cancel, open, err);
-    return rootEl;
-  }
 
   // ---- Workflow card (spec §8.3, mockup 2026-09-05 §A-§C, plan PD4/PD7/PD12-15) ---------------------------------
   const WF_ICO = { check: 'M5 13l4 4L19 7', save: 'M5 12l5 5L20 7' };
@@ -5242,6 +5081,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       const destructive = card.action === 'cancel' || card.action === 'delete';
       const apply = btn(destructive ? 'btn btn-sm btn-danger' : 'btn btn-sm btn-primary', SC_APPLY_LABEL[card.action] || 'Apply', 'data-ask-sc-apply',
         card.action === 'run_now' ? null : WF_ICO.save);
+      if (card.action === 'run_now') setRunButton(apply, 'Run now');
       apply.addEventListener('click', () => postCard(block, rootEl, { state: 'applied' }, apply));
       actions.append(make('span', 'ask-card-actions-spacer'), decline, apply);
       rootEl.appendChild(actions);
@@ -5433,7 +5273,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     const card = block.card || {};
     const add = card.kind === 'add';
     const summary = card.summary || (add ? 'add a project' : 'create a project');
-    if (block.state === 'declined') return { el: make('div', 'ask-card-stub', `Declined — ${summary}`) };
+    if (block.state === 'declined') return { el: make('div', 'ask-card-stub', `Declined: ${summary}`) };
     const rootEl = make('div', `ask-card ask-mcard ask-projectcard is-${block.state}`);
     rootEl.setAttribute('data-ask-projectcard', block.state);
     const head = make('div', 'ask-mcard-head');
@@ -5497,7 +5337,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   const WS_RESCAN_LABEL = { none: 'no re-scan', partial: 'partial re-scan', full: 'full re-scan' };
   const WS_RESCAN_TITLE = { none: 'No re-scan', partial: 'Partial re-scan', full: 'Full re-scan' };
   const WS_RESCAN_HINT = {
-    none: 'Keep the pruned map. Instant — no agent runs.',
+    none: 'Keep the pruned map. Instant, no agent runs.',
     partial: 'One agent rewrites the overview and notes from the pruned map. A few minutes.',
     full: 'Scan every member left again. The slowest; runs in the background.',
   };
@@ -5561,7 +5401,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
           input.type = 'radio'; input.name = `ask-ws-rescan-${block.id}`; input.value = value;
           input.checked = value === chosen && !off; input.disabled = off;
           const text = make('span', 'radio-card-text');
-          text.append(make('b', null, `${WS_RESCAN_TITLE[value]}${value === rec.level ? ' — recommended' : ''}`), make('small', 'hint', WS_RESCAN_HINT[value]));
+          text.append(make('b', null, `${WS_RESCAN_TITLE[value]}${value === rec.level ? ' (recommended)' : ''}`), make('small', 'hint', WS_RESCAN_HINT[value]));
           lab.append(input, text);
           box.appendChild(lab);
         }
@@ -5822,852 +5662,6 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     chip.setAttribute('aria-expanded', 'true');
   }
 
-  /** D9: the `@` popover — the thread's attachments not yet pilled; picking inserts the name at the caret
-   *  (right after the `@` the user typed) and adds the pill. Closes a same-trigger popover first:
-   *  openPopover toggles SHUT on the same trigger, so a second `@` would otherwise close it.
-   *  Focus: openPopover (:949-950) moves focus to the first menu item — right for a click-opened menu, wrong for
-   *  a picker opened by a keystroke — so the brief takes it back and keeps its caret; ArrowDown in the brief
-   *  enters the list (buildCardForm), Escape (onDocKeydown :891) and a pointerdown elsewhere close it. `pos` is
-   *  the `@` position at open time; the caret cannot move by typing while the picker is open (typing closes it),
-   *  only by mouse/arrow keys — the name still lands right after the `@`, which is what the user meant. */
-  function openAtPopover(brief, pos, local, renderPills) {
-    const have = new Set((local.pills || []).map((p) => p.id));
-    const list = (st.model ? st.model.attachments() : []).filter((a) => a && a.id && !have.has(a.id));
-    if (st.popover && st.popover.trigger === brief) closePopover({ focusTrigger: false });
-    if (!list.length) return;
-    const panel = openPopover({
-      panelClass: 'ask-pop-at', trigger: brief,
-      build: (p) => {
-        p.appendChild(make('div', 'ask-pop-cap', 'Attach to the run'));
-        for (const a of list) {
-          const item = menuItem('ask-at-item', () => {
-            brief.setRangeText(a.name, pos, pos, 'end');
-            local.pills = [...local.pills, { id: a.id, name: a.name, bytes: a.bytes || 0, kind: a.kind || 'text' }];
-            renderPills();
-            closePopover({ focusTrigger: true });
-            brief.dispatchEvent(new win.Event('input', { bubbles: true }));   // count + autosize; the char before the caret is now a letter, so no reopen
-          });
-          item.textContent = a.name;
-          p.appendChild(item);
-        }
-      },
-    });
-    if (!panel) return;
-    const br = brief.getBoundingClientRect();
-    const sr = el.sheet.getBoundingClientRect();
-    panel.style.left = `${Math.max(0, br.left - sr.left + 12)}px`;
-    // Same flip/clamp as the chip picker: the brief is the LAST section of the card, so under a
-    // tall card the list would hang out of the overflow:hidden sheet and be chopped or invisible.
-    panel.style.top = `${chipPickerTop({
-      top: br.top - sr.top, bottom: br.bottom - sr.top,
-      panelH: panel.offsetHeight || 0, sheetH: el.sheet.clientHeight,
-    })}px`;
-    panel.style.right = 'auto';
-    panel.style.bottom = 'auto';
-    // Take the caret back from the first menu item (openPopover focused it) — the user is still typing.
-    try { brief.focus(); brief.setSelectionRange(pos, pos); } catch { /* ignore */ }
-  }
-
-  function buildCardForm(block) {
-    const card = block.card || {};
-    const rootEl = make('div', 'ask-card ask-rp');
-    const local = { target: card.target === 'workspace' ? 'workspace' : card.target === 'none' ? 'none' : 'project', options: null, lane: null, pills: [], projectDir: () => '', workflowId: () => '' };
-    const summary = make('span', 'ask-rp-summary');   // footer; renderLane paints it from the loaded lane
-
-    // head
-    const head = make('header', 'ask-rp-head');
-    const eyebrow = make('div', 'ask-rp-eyebrow');
-    eyebrow.append(make('span', 'ask-rp-kicker', 'Run proposal'), make('span', 'ask-rp-from', 'from this chat'));
-    head.appendChild(eyebrow);
-    const titleRow = make('div', 'ask-rp-title');
-    const titleInput = doc.createElement('input');
-    titleInput.type = 'text';
-    titleInput.value = card.title || '';
-    titleInput.setAttribute('aria-label', 'Run title');
-    titleInput.placeholder = 'Run title';
-    titleRow.append(titleInput, make('span', 'ask-rp-edit', '✎ click to rename'));
-    head.appendChild(titleRow);
-    // Run presets (#712 slice 3): a card proposed from a preset names it; Start adds what the card has no control for.
-    const presetLine = card.preset ? make('div', 'ask-card-preset muted', `From preset ${card.preset.name}`) : null;
-    if (presetLine) head.appendChild(presetLine);
-    // Run tags (#718): prefilled from the proposal, sent on Start.
-    // s2: suggestions follow the card's project and its target's policy dimensions (getters: both exist only later).
-    const tagInput = createTagInput(doc, { value: card.tags || [],
-      suggest: () => fetchTagVocabulary(local.projectDir() || null), dims: () => rootEl.__rp?.tagRules?.dims() || [] });
-    const tagRow = make('div', 'ask-rp-tags');
-    tagRow.appendChild(tagInput.el);
-    head.appendChild(tagRow);
-    if (typeof card.note === 'string' && card.note) head.appendChild(make('p', 'ask-rp-why', card.note));
-    // A shaped card follows card.shape; the nudge is advisory.
-    const shapeUi = card.shape || card.nudge ? shapeCardExtras(doc, card, { fetch }) : null;
-    local.shapeUi = shapeUi;
-    // A direct Shaper card on the requirements workflow: Shape requirements is its only start button.
-    const direct = !!(card.shape && shapeUi && shapeUi.requirements);
-    rootEl.appendChild(head);
-
-    // target section
-    const targetSec = make('div', 'ask-rp-sec');
-    const targetHead = make('div', 'ask-rp-sec-head');
-    const targetSub = make('span', 'ask-rp-sec-sub');
-    targetHead.append(make('span', 'ask-rp-sec-title', 'Where it runs'), targetSub);
-    const seg = make('div', 'seg seg-sm ask-card-seg');
-    seg.setAttribute('role', 'tablist');
-    const segBtns = {};
-    for (const [t, label] of [['none', 'No project'], ['project', 'Project'], ['workspace', 'Workspace']]) {
-      const b = make('button', 'ask-card-seg-btn', label);
-      b.type = 'button';
-      b.setAttribute('role', 'tab');
-      b.setAttribute('data-ask-card-seg', t);
-      b.addEventListener('click', () => {
-        if (local.target === t) return;
-        local.target = t;
-        paintSeg();
-        renderTarget();
-        reloadLane();
-        if (!card.schedule) laterBtn.hidden = local.target === 'none';   // with a proposed time this button is Start now
-      });
-      segBtns[t] = b;
-      seg.appendChild(b);
-    }
-    // Both tabs carry aria-selected from the first paint (not only the active one).
-    function paintSeg() { for (const k of Object.keys(segBtns)) { segBtns[k].classList.toggle('on', k === local.target); segBtns[k].setAttribute('aria-selected', String(k === local.target)); } }
-    paintSeg();
-    targetHead.appendChild(seg);
-    targetSec.appendChild(targetHead);
-    const targetHost = make('div', 'ask-card-target');
-    targetSec.appendChild(targetHost);
-
-    const wfRow = make('div', 'ask-rp-grid wf-row');
-    const workflowSel = rpSelect('ask-card-workflow', 'Workflow');
-    const wfDesc = make('span', 'ask-rp-wfdesc', '');
-    wfDesc.setAttribute('data-for', 'workflow');
-    const wfField = rpField('Workflow', workflowSel);
-    wfField.appendChild(wfDesc);
-    // Engine: "Default" sends none, so /api/run resolves the user's / project's engine (the label names it once the
-    // lane has read it); a proposal that names an engine preselects it. Beta engines say so.
-    const engineSel = rpSelect('ask-card-engine', 'Engine');
-    fillSelect(engineSel, [{ value: '', label: 'Default' }, ...ENGINE_NAMES.map((e) => ({ value: e, label: `${engineLabel(e)}${isBetaEngine(e) ? ' (Beta)' : ''}` }))], card.engine || '');
-    // An engine this instance never starts (the credential broker is on) is greyed out; a proposal naming one falls back to Default.
-    if (lockEngineOptions(engineSel)) engineSel.value = '';
-    const engineField = rpField('Engine', engineSel);
-    local.engine = () => engineSel.value;
-    const guardSel = rpSelect('ask-card-guardrails', 'Guardrails');
-    const guardDesc = make('span', 'ask-rp-wfdesc', 'Applies to every agent in this run');
-    guardDesc.setAttribute('data-for', 'guardrails');
-    const guardField = rpField('Guardrails', guardSel);
-    guardField.appendChild(guardDesc);
-    // Interface mode (docs/ui-levels.md). The proposal's own non-default values stay on screen at
-    // any mode: a run must never start under a policy or on a branch the card did not show.
-    const lvTag = (node, min, keep) => { node.dataset.minLevel = min; if (keep) node.dataset.levelKeep = '1'; return node; };
-    lvTag(guardField, 'advanced', !!card.guardrailsId && card.guardrailsId !== 'permissive');
-    lvTag(seg, 'advanced', card.target === 'workspace' || card.target === 'none');
-    lvTag(engineField, 'advanced', !!card.engine && card.engine !== 'claude');
-    wfRow.append(wfField, engineField, guardField);
-    targetSec.appendChild(wfRow);
-    // Pull request when the run finishes: "Use the setting" sends nothing (the project's or workspace's value, with its source, once the lane has read it); a pick is this run's own choice.
-    const prSel = rpSelect('ask-card-pr', 'Pull request when done');
-    fillSelect(prSel, [{ value: '', label: 'Use the setting' }, ...PR_OPEN.map((v) => ({ value: v, label: PR_OPEN_LABELS[v] }))], (card.pr && card.pr.open) || '');
-    const prField = lvTag(rpField('Pull request when done', prSel), 'advanced', !!(card.pr && card.pr.open));
-    const prRow = make('div', 'ask-rp-grid wf-row');
-    prRow.appendChild(prField);
-    targetSec.appendChild(prRow);
-    if (shapeUi) rootEl.appendChild(shapeUi.el);
-    rootEl.appendChild(targetSec);
-    engineSel.addEventListener('change', () => reloadLane());   // the agent rows offer the engine's models
-    workflowSel.addEventListener('change', () => {
-      if (local.workflowUnavailable) { local.workflowUnavailable = false; err.textContent = ''; startBtn.disabled = false; }
-      paintNeedsRepo();
-      reloadLane();
-    });
-    if (presetLine) workflowSel.addEventListener('change', () => {
-      presetLine.textContent = workflowSel.value === card.preset.workflowId ? `From preset ${card.preset.name}`
-        : `From preset ${card.preset.name}: agent picks dropped (another workflow)`;
-    });
-
-    // agents lane (reloadLane → renderLane fills laneSec)
-    const laneSec = make('div', 'ask-rp-sec ask-rp-lane');
-    laneSec.dataset.minLevel = 'expert';
-    // Ask Worca's per-agent picks apply at Start: the lane that shows them stays on screen at any mode.
-    if (card.nodes && typeof card.nodes === 'object' && Object.keys(card.nodes).length) laneSec.dataset.levelKeep = '1';
-    rootEl.appendChild(laneSec);
-
-    const briefSec = make('div', 'ask-rp-sec ask-rp-brief-host');
-    const briefHead = make('div', 'ask-rp-sec-head');
-    briefHead.append(make('span', 'ask-rp-sec-title', 'Task brief'), make('span', 'ask-rp-sec-sub', 'what the first agent reads · Markdown ok'));
-    const pillRow = make('div', 'ask-rp-pills');
-    briefHead.appendChild(pillRow);
-    briefSec.appendChild(briefHead);
-    const brief = doc.createElement('textarea');
-    brief.className = 'ask-card-brief ask-rp-brief';
-    brief.value = card.brief || '';
-    brief.setAttribute('aria-label', 'Task brief');
-    briefSec.appendChild(brief);
-    const briefFoot = make('div', 'ask-rp-brief-foot');
-    const hint = make('span');
-    hint.appendChild(make('kbd', null, '@'));
-    hint.appendChild(doc.createTextNode(' mention an attached file'));
-    const count = make('span', 'ask-rp-count');
-    briefFoot.append(hint, count);
-    briefSec.appendChild(briefFoot);
-    if (card.source) {
-      // The task IS a tracker task (propose_run source): the run reads it when it starts, so the
-      // card shows the reference — never an editable copy that would silently go stale.
-      briefHead.firstChild.textContent = 'Task';
-      briefHead.children[1].textContent = `from ${card.source.displayName || card.source.plugin} · read when the run starts`;
-      brief.hidden = true;
-      briefFoot.hidden = true;
-      const task = make('div', 'ask-card-task');
-      task.setAttribute('data-ask-card-task', '');
-      task.appendChild(make('span', 'badge grey mono', card.source.taskId));
-      const name = card.source.url ? make('a', 'ask-card-task-title', card.source.title || card.source.taskId) : make('span', 'ask-card-task-title', card.source.title || '');
-      if (card.source.url) { name.href = card.source.url; name.target = '_blank'; name.rel = 'noopener noreferrer'; }
-      task.appendChild(name);
-      if (card.source.profile) task.appendChild(make('span', 'ask-card-task-meta', `profile ${card.source.profile}`));
-      briefSec.insertBefore(task, brief);
-      if (card.sourceWarning) briefSec.insertBefore(make('div', 'ask-card-task-warn', card.sourceWarning), brief);
-    }
-    rootEl.appendChild(briefSec);
-    local.pills = Array.isArray(card.attachments) ? card.attachments.filter((a) => a && a.id).map((a) => ({ ...a })) : [];
-    function renderPills() {
-      pillRow.replaceChildren();
-      for (const p of local.pills) {
-        const pill = make('span', 'ask-rp-pill', `@${p.name} `);
-        const x = make('button', 'ask-rp-pill-x');
-        x.type = 'button';
-        x.setAttribute('aria-label', `Remove ${p.name}`);
-        x.append(icon(doc, 'x', 12));
-        x.addEventListener('click', () => { local.pills = local.pills.filter((q) => q.id !== p.id); renderPills(); });   // the text stays (D9)
-        pill.appendChild(x);
-        pillRow.appendChild(pill);
-      }
-    }
-    const grow = () => {
-      brief.style.height = 'auto';
-      brief.style.height = `${Math.min((brief.scrollHeight || 0) + 2, 420)}px`;   // jsdom: scrollHeight 0 → 2px, harmless (CSS min-height wins)
-      count.textContent = `${brief.value.length.toLocaleString('en-US')} chars`;
-    };
-    brief.addEventListener('input', () => {
-      grow();
-      const pos = typeof brief.selectionStart === 'number' ? brief.selectionStart : brief.value.length;
-      if (brief.value[pos - 1] === '@') openAtPopover(brief, pos, local, renderPills);
-      else if (st.popover && st.popover.trigger === brief) closePopover({ focusTrigger: false });   // typed past the @: the picker never filters, so it goes
-    });
-    // The caret stays in the brief while the picker is open (see openAtPopover); ArrowDown hands focus to the
-    // list, where the popover's own keydown handler (arrows / Enter / Escape → back to the brief) takes over.
-    brief.addEventListener('keydown', (e) => {
-      if (e.key !== 'ArrowDown' || !st.popover || st.popover.trigger !== brief) return;
-      const first = st.popover.panel.querySelector('[role="menuitem"]');
-      if (!first) return;
-      e.preventDefault();
-      first.tabIndex = 0;
-      try { first.focus(); } catch { /* ignore */ }
-    });
-    renderPills();
-    grow();
-
-    // ONE feature-branch input for both targets; renderTarget moves it into the current grid.
-    const feature = doc.createElement('input');
-    feature.type = 'text';
-    feature.className = 'input ask-card-feature';
-    feature.value = card.featureBranch || '';
-    feature.setAttribute('aria-label', 'Feature branch');
-    // #959: a long branch ellipsizes (style.css); its whole name is the tooltip.
-    feature.title = feature.value;
-    feature.addEventListener('input', () => { feature.title = feature.value; });
-
-    // Run on the source branch (branch.sameAsSource): ONE checkbox for both targets, like `feature`.
-    const sameSw = makeSwitch(doc, { ariaLabel: 'Run on the source branch', checked: card.sameAsSource === true, inputClass: 'ask-card-same-source' });
-    const sameSrc = sameSw.input;
-    feature.disabled = sameSrc.checked;
-    // updateTargetSub is a function declaration further down in this same scope (hoisted).
-    sameSrc.addEventListener('change', () => { feature.disabled = sameSrc.checked; updateTargetSub(); });
-    // The card header names the feature branch: never a typed name the run will ignore.
-    const featureWord = () => (sameSrc.checked ? 'none (source branch)' : (feature.value.trim() || 'auto'));
-
-    const err = make('div', 'ask-card-err');
-    rootEl.appendChild(err);
-
-    // footer
-    const foot = make('footer', 'ask-rp-foot');
-    const openNp = make('button', 'link-btn ask-card-open-np', '↗ Open in New run');
-    openNp.type = 'button';
-    openNp.setAttribute('data-ask-card-open-np', '');
-    openNp.dataset.minLevel = 'advanced';
-    // New pipeline's task-source pane cannot be pre-filled from here yet; a tracker task runs from the card.
-    if (card.source) openNp.hidden = true;
-    openNp.addEventListener('click', () => prefillFromCard(block, rootEl, local));
-    const dismissBtn = make('button', 'btn btn-sm btn-quiet ask-card-not-now', 'Not now');
-    dismissBtn.type = 'button';
-    dismissBtn.setAttribute('data-ask-card-dismiss', '');
-    dismissBtn.addEventListener('click', () => dismissCard(block, rootEl));
-    const startBtn = make('button', 'btn btn-sm btn-primary');
-    startBtn.type = 'button';
-    startBtn.setAttribute('data-ask-card-start', '');
-    const play = doc.createElementNS('http://www.w3.org/2000/svg', 'svg');   // filled, unlike svgIcon's stroked glyphs
-    play.setAttribute('viewBox', '0 0 24 24'); play.setAttribute('fill', 'currentColor'); play.setAttribute('aria-hidden', 'true');
-    const playPath = doc.createElementNS('http://www.w3.org/2000/svg', 'path'); playPath.setAttribute('d', 'M6 4l14 8-14 8V4Z');
-    play.appendChild(playPath); startBtn.appendChild(play);
-    startBtn.appendChild(doc.createTextNode('Start run'));
-    // A proposal Ask Worca scheduled starts at its (possibly changed) time; any other starts now.
-    startBtn.addEventListener('click', () => startCard(block, rootEl, local, local.schedulePick || null));
-    // Schedule…: the same request, started later — once, or on a repeat (the card then follows the schedule).
-    const sheetOpts = (initial = {}) => ({
-      mode: 'create', allowRepeat: true, initial, runTitle: (block.card && (block.card.title || block.card.brief)) || '',
-      warning: 'A scheduled run is unattended. If this workflow asks questions, the run waits for your answer. Chat notifications can reach you.',
-      // Keyed off the card's LIVE target segment (local.target), not the proposal's frozen card.workspaceId —
-      // the user can switch the card between project and workspace before opening the sheet.
-      candidates: () => fetch(`/api/schedules/after-candidates?${local.target === 'workspace'
-        ? `workspaceId=${encodeURIComponent((rootEl.querySelector('.ask-card-workspace-select') || {}).value || card.workspaceId || '')}`
-        : `projectDir=${encodeURIComponent(local.projectDir())}`}`).then((r) => r.json()),
-    });
-    const laterBtn = make('button', 'btn btn-sm btn-quiet ask-card-not-now ask-card-later', 'Schedule…');
-    laterBtn.type = 'button';
-    if (card.schedule) {
-      // Ask Worca proposed WHEN (propose_run when / every): scheduling is the answer, so it is the primary
-      // action at every interface level (docs/ui-levels.md rule 4), and Start now is the alternative.
-      local.schedulePick = scheduleFieldsOf(card.schedule);
-      const line = make('div', 'ask-card-sched ask-card-sched-proposed');
-      line.setAttribute('data-ask-card-sched-proposed', '');
-      const badge = make('span', 'badge grey', card.schedule.kind === 'repeat' ? 'Repeats' : card.schedule.kind === 'after' ? 'After run' : 'Scheduled');
-      const text = make('span', 'ask-card-sched-text', scheduleLineText(card.schedule));
-      const change = make('button', 'link-btn ask-card-sched-change', 'Change…');
-      change.type = 'button';
-      change.setAttribute('data-ask-card-sched-change', '');
-      change.addEventListener('click', async () => {
-        const picked = await openScheduleSheet(sheetOpts(sheetInitialOf(local.schedulePick)));
-        if (!picked) return;
-        // A sheet pick that stays "after another run" keeps a sourceFromPrevious the proposal carried.
-        local.schedulePick = { ...picked, ...(local.schedulePick && local.schedulePick.sourceFromPrevious && picked.after ? { sourceFromPrevious: true } : {}) };
-        badge.textContent = picked.repeat ? 'Repeats' : picked.after ? 'After run' : 'Scheduled';
-        text.textContent = pickedLineText(local.schedulePick);
-      });
-      line.append(badge, text, change);
-      rootEl.insertBefore(line, err);
-      play.replaceWith(svgIcon(CLOCK_ICO, 13, 2.2));
-      startBtn.lastChild.textContent = 'Schedule';
-      startBtn.setAttribute('data-ask-card-schedule-go', '');
-      laterBtn.textContent = 'Start now';
-      laterBtn.title = 'Start this run now instead';
-      laterBtn.setAttribute('data-ask-card-start-now', '');
-      laterBtn.addEventListener('click', () => startCard(block, rootEl, local));
-    } else {
-      laterBtn.setAttribute('data-ask-card-schedule', '');
-      laterBtn.hidden = local.target === 'none';
-      laterBtn.title = 'Start this run later';
-      laterBtn.dataset.minLevel = 'advanced';
-      laterBtn.addEventListener('click', async () => {
-        const picked = await openScheduleSheet(sheetOpts());
-        if (!picked) return;
-        if (card.shape && shapeUi) shapeUi.commit();     // a direct card's lead is saved as Shape requirements saves it
-        startCard(block, rootEl, local, picked);
-      });
-    }
-    // Shape it first: Start holds an icon and a text node, so only the text node is relabelled.
-    let shapeBtn = null;
-    if (shapeUi) {
-      const setLabel = (b, t) => { const n = [...b.childNodes].find((x) => x.nodeType === 3); if (n) n.textContent = t; else b.append(t); };
-      if (card.shape && !shapeUi.requirements) {
-        setLabel(startBtn, 'Start planning');            // a shaped card is never scheduled
-      } else {
-        if (shapeUi.requirements) {
-          // Medium or large: Shape requirements is the one primary, Run as is steps back. Until a
-          // lead is picked it stays in the tab order, aria-disabled, described by "You lead as".
-          shapeBtn = make('button', 'btn btn-sm btn-primary', 'Shape requirements');
-          shapeBtn.type = 'button';
-          shapeBtn.setAttribute('data-ask-card-shape', '');
-          if (!card.shape) startBtn.classList.replace('btn-primary', 'btn-quiet');
-          const syncLead = () => {
-            const blocked = shapeUi.blocked();
-            if (blocked) shapeBtn.setAttribute('aria-disabled', 'true'); else shapeBtn.removeAttribute('aria-disabled');
-            // described by "You lead as" only once that span exists (the profile is still loading before)
-            if (blocked && shapeUi.el.querySelector(`#${shapeUi.labelId}`)) shapeBtn.setAttribute('aria-describedby', shapeUi.labelId); else shapeBtn.removeAttribute('aria-describedby');
-            if (direct) laterBtn.disabled = blocked;     // Schedule… starts a run too: no requirements run without a lead
-          };
-          shapeUi.el.addEventListener('shape-lead-change', syncLead);
-          syncLead();
-          shapeBtn.addEventListener('click', () => {
-            if (shapeUi.blocked()) return;
-            shapeUi.commit();
-            startCard(block, rootEl, local, null, { shaped: true });
-          });
-        } else {
-          shapeBtn = make('button', 'btn btn-sm', 'Shaper');
-          shapeBtn.type = 'button';
-          shapeBtn.dataset.askCardShape = '';
-          shapeBtn.addEventListener('click', () => startCard(block, rootEl, local, null, { shaped: true }));
-        }
-        if (!card.shape) setLabel(startBtn, 'Run as is');   // D32: the choice card's own words, never "anyway"
-      }
-    }
-    foot.append(openNp, summary, dismissBtn, laterBtn, ...(shapeBtn ? [shapeBtn] : []), startBtn);
-    rootEl.appendChild(foot);
-
-    // Shaper (D20, mock board 13): a shaped card shows the title, the brief clamped, Project, Base branch,
-    // Perspectives and what happens; every other field MOVES, unchanged, into a collapsed Advanced. Moves only: each
-    // control keeps its class, so collectCardBody / startCard read the same values and the request is unchanged.
-    // The requirements layout drops Perspectives and What happens: the lead sentence, in .shape-card above, says both.
-    let paintAdvanced = () => {};
-    if (card.shape && shapeUi) {
-      const kicker = eyebrow.querySelector('.ask-rp-kicker');
-      kicker.textContent = 'Shaper';
-      kicker.classList.add('ask-rp-kicker-shape');
-      const main = make('div', 'ask-rp-sec ask-rp-shape-main');
-      const preview = make('div', 'ask-rp-brief-preview',
-        card.source ? (card.source.title || card.source.taskId || '') : brief.value);
-      const more = make('button', 'link-btn ask-rp-brief-more', 'Show brief');
-      more.type = 'button';
-      more.setAttribute('data-ask-card-brief-more', '');
-      briefSec.hidden = true;
-      more.addEventListener('click', () => { preview.hidden = true; more.hidden = true; briefSec.hidden = false; grow(); });
-      const what = make('div', 'ask-rp-shape-what');
-      what.append(make('span', 'ask-rp-label', 'What happens'), make('span', null, shapeWhatHappens(card.shape)));
-      main.append(preview, more, briefSec, targetHost, ...(shapeUi.requirements ? [] : [rpField('Perspectives', shapeUi.chipsEl || shapeUi.el), what]));
-      const adv = doc.createElement('details');
-      adv.className = 'ask-rp-adv disclosure';
-      adv.setAttribute('data-ask-card-advanced', '');
-      const advSum = make('summary', 'ask-rp-adv-sum', 'Advanced');
-      adv.appendChild(advSum);
-      const why = head.querySelector('.ask-rp-why');
-      if (why) adv.appendChild(why);
-      // renderTarget fills this with Feature branch + Run on the source branch on a project target (it rebuilds on every call).
-      local.shapeBranchHost = make('div', 'ask-rp-grid two ask-rp-adv-branch');
-      targetSec.insertBefore(local.shapeBranchHost, wfRow);
-      const sched = make('div', 'ask-rp-adv-sched');
-      sched.appendChild(laterBtn);
-      adv.append(targetSec, laneSec, sched);
-      rootEl.insertBefore(main, err);
-      rootEl.insertBefore(adv, err);
-      openNp.classList.add('link-btn');
-      delete openNp.dataset.minLevel;                       // one of the small card's own controls (D20)
-      foot.replaceChildren(openNp, dismissBtn, direct ? shapeBtn : startBtn);   // the Advanced summary stands in for the lane summary
-      let advLane = null;
-      paintAdvanced = (lane = advLane) => {
-        advLane = lane;
-        const g = guardSel.selectedOptions[0];
-        advSum.textContent = shapeAdvancedSummary({
-          engine: engineLabel(engineSel.value || (lane && lane.defaultEngine) || ''),
-          guardrails: g ? g.textContent : '',
-          agents: lane ? lane.rows.length : 0,
-          overrides: lane ? laneOverrideCount(lane) : 0,
-        });
-      };
-      guardSel.addEventListener('change', () => paintAdvanced());
-      engineSel.addEventListener('change', () => paintAdvanced());   // the lane reload repaints again once loaded
-      paintAdvanced(null);
-    }
-
-    local.projectDir = () => (local.target === 'project' ? ((rootEl.querySelector('.ask-card-project-select') || {}).value || '') : '');
-    local.workflowId = () => workflowSel.value || card.workflowId || 'wf_default';
-
-    /** The loaded /api/projects row behind a project select value (SEAMS S12), else null. */
-    function projectRowOf(value) {
-      const opts = local.options;
-      return (opts && value && opts.projects.find((p) => p && p.path === value)) || null;
-    }
-    /** S12: a Folder project has no branches, and a Git project runs as Folder while git is missing (U3). */
-    function noBranches(value) { return projectKind(projectRowOf(value)) === 'folder' || !gitOn(doc); }
-    function updateTargetSub() {
-      const opts = local.options;
-      if (local.target === 'none') targetSub.textContent = NO_PROJECT_NAME;
-      else if (local.target === 'project') {
-        const projSel = rootEl.querySelector('.ask-card-project-select');
-        const srcSel = rootEl.querySelector('.ask-card-source');
-        const name = projSel && projSel.selectedOptions[0] ? projSel.selectedOptions[0].textContent : (card.projectName || '');
-        // B10 (canvas Switched): the name, the kind chip, then the branch words (none for a Folder project or without git).
-        const chip = kindChip(doc, projectKind(projectRowOf(projSel ? projSel.value : '')));
-        const parts = [doc.createTextNode(name)];
-        if (chip) parts.push(chip);
-        if (!noBranches(projSel ? projSel.value : '')) parts.push(doc.createTextNode(` · branch ${(srcSel && srcSel.value) || 'current'} · feature ${featureWord()}`));
-        targetSub.replaceChildren(...parts);
-      } else {
-        const wsSel = rootEl.querySelector('.ask-card-workspace-select');
-        const row = opts && wsSel && opts.workspaces.find((w) => w && w.id === wsSel.value);
-        const n = row && Array.isArray(row.projectKeys) ? row.projectKeys.length : (Array.isArray(card.members) ? card.members.length : 0);
-        targetSub.textContent = `${(row && row.name) || card.workspaceName || 'workspace'} · ${n} member${n === 1 ? '' : 's'} · feature ${featureWord()}`;
-      }
-      // Every target change lands here (renderTarget rebuilds the selects, so outside listeners are lost).
-      rootEl.__rp?.refreshTagRules?.();
-    }
-    feature.addEventListener('input', updateTargetSub);
-
-    function paintNeedsRepo() {
-      targetHost.querySelector('.ask-card-needs-repo')?.remove();
-      const row = local.options && local.options.workflows.find((w) => w && w.id === workflowSel.value);
-      if (local.target === 'none' && row && row.needsRepo) targetHost.appendChild(make('p', 'ask-card-needs-repo', NEEDS_REPO_NOTE));
-    }
-    function renderTarget() {
-      targetHost.replaceChildren();
-      const opts = local.options;
-      const grid = make('div', 'ask-rp-grid');
-      if (local.target === 'none') {
-        if (local.shapeBranchHost) local.shapeBranchHost.replaceChildren();
-        paintNeedsRepo();
-        updateTargetSub();
-        return;
-      }
-      if (local.target === 'project') {
-        const projSel = rpSelect('ask-card-project-select', 'Project');
-        const srcSel = rpSelect('ask-card-source', 'Source branch');
-        // #527: "from origin/x (remote only, 2 behind)" describes the PROPOSED branch only.
-        const srcField = rpField('Source branch', srcSel, sourceRefNote(card.sourceRef));
-        const srcHint = srcField.querySelector('.ask-rp-hint');
-        srcSel.addEventListener('change', () => {
-          if (srcHint && srcSel.value !== card.sourceBranch) srcHint.textContent = '';
-          updateTargetSub();
-        });
-        const featureField = lvTag(rpField('Feature branch', feature, 'created for the run'), 'advanced', !!card.featureBranch);
-        const sameField = lvTag(rpField('Run on the source branch', sameSw.row, 'commits onto the source branch'), 'advanced', !!card.sameAsSource);
-        for (const f of [srcField, featureField, sameField]) f.dataset.needsGit = '';
-        // S12: a Folder project, or no git, shows no branch rows and asks for no branches. The fill is async: the
-        // sub-line reads the select again when the branches land, or a proposed sourceBranch would read "branch current".
-        const paintBranches = (want) => {
-          const off = noBranches(projSel.value);
-          for (const f of [srcField, featureField, sameField]) f.hidden = off;
-          if (!off) loadBranchesInto(srcSel, projSel.value, want).then(updateTargetSub); else updateTargetSub();
-        };
-        if (opts) {
-          fillSelect(projSel, opts.projects.map((p) => ({ value: p.path, label: p.exists === false ? `${p.name} (missing)` : p.name })), card.projectDir || (opts.projects[0] && opts.projects[0].path) || '');
-          paintBranches(card.sourceBranch || '');
-        }
-        projSel.addEventListener('change', () => { paintBranches(''); updateTargetSub(); reloadLane(); });
-        if (local.shapeBranchHost) {
-          // Shaper (D20): Project and Base branch on the small card, at every level; the rest in Advanced.
-          srcField.querySelector('.ask-rp-label').firstChild.textContent = 'Base branch';
-          grid.classList.add('two');
-          grid.append(rpField('Project', projSel), srcField);
-          local.shapeBranchHost.replaceChildren(featureField, sameField);
-        } else {
-          grid.append(rpField('Project', projSel), lvTag(srcField, 'advanced', !!card.sourceBranch), featureField, sameField);
-        }
-        targetHost.appendChild(grid);
-        updateTargetSub();
-        return;
-      }
-      if (local.shapeBranchHost) local.shapeBranchHost.replaceChildren();
-      const wsSel = rpSelect('ask-card-workspace-select', 'Workspace');
-      const members = make('div', 'ask-card-members');
-      const srcInput = doc.createElement('input');
-      srcInput.type = 'text';
-      srcInput.className = 'ask-card-source-input';
-      srcInput.placeholder = 'auto';
-      srcInput.value = card.sourceBranch || '';
-      srcInput.setAttribute('aria-label', 'Source branch default');
-      const details = doc.createElement('details');
-      details.className = 'ask-card-members-src disclosure';   // .disclosure swaps the OS triangle for the app's chevron
-      details.appendChild(make('summary', null, 'Per-member source branches'));
-      const memberHost = make('div', 'ask-card-members-src-list');
-      details.appendChild(memberHost);
-      const renderMembers = () => {
-        members.replaceChildren();
-        memberHost.replaceChildren();
-        const row = opts && opts.workspaces.find((w) => w && w.id === wsSel.value);
-        // P5: a Folder member (live list vcs 'none', else the card's workMode 'folder') has no branch to pick.
-        const list = row && Array.isArray(row.projectKeys)
-          ? row.projectKeys.map((k, i) => ({ projectKey: k, name: wsBasename(row.projectPaths && row.projectPaths[i]), folder: Array.isArray(row.vcs) && row.vcs[i] === 'none' }))
-          : Array.isArray(card.members) ? card.members.map((m) => ({ projectKey: m.projectKey, name: m.projectName, folder: m.workMode === 'folder' })) : [];
-        members.textContent = list.map((m) => m.name).join(', ');
-        for (const m of list) {
-          if (m.folder) continue;   // listed above, but no per-member source input: never in sourceBranchByKey
-          const inp = doc.createElement('input');
-          inp.type = 'text';
-          inp.className = 'ask-card-member-src';
-          inp.placeholder = 'auto';
-          inp.setAttribute('data-project-key', m.projectKey);
-          if (card.sourceBranchByKey && card.sourceBranchByKey[m.projectKey]) inp.value = card.sourceBranchByKey[m.projectKey];
-          memberHost.appendChild(rpField(m.name, inp));
-        }
-        details.hidden = list.length > 0 && !memberHost.childElementCount;   // every member a Folder project: nothing to pick
-        for (const f of wsGitFields) f.hidden = list.length > 0 && list.every((m) => m.folder);   // ...and no branch to start from, name or commit onto
-        updateTargetSub();
-      };
-      wsSel.addEventListener('change', renderMembers);
-      const wsField = rpField('Workspace', wsSel);
-      wsField.appendChild(members);
-      const wsGitFields = [lvTag(rpField('Source branch', srcInput, 'default for members'), 'advanced', !!card.sourceBranch),
-        lvTag(rpField('Feature branch', feature), 'advanced', !!card.featureBranch),
-        lvTag(rpField('Run on the source branch', sameSw.row, 'commits onto the source branch'), 'advanced', !!card.sameAsSource)];
-      for (const f of [...wsGitFields, details]) f.dataset.needsGit = '';
-      grid.append(wsField, ...wsGitFields);
-      targetHost.appendChild(grid);      // attach BEFORE filling: renderMembers → updateTargetSub finds the select through rootEl
-      targetHost.appendChild(details);
-      if (opts) {
-        fillSelect(wsSel, opts.workspaces.map((w) => ({ value: w.id, label: w.name || w.id })), card.workspaceId || (opts.workspaces[0] && opts.workspaces[0].id) || '');
-        renderMembers();
-      }
-      updateTargetSub();
-    }
-
-    // A reload (workflow / project / target change) rebuilds the lane from scratch:
-    // `edits` are per workflow-and-project and are DISCARDED, silently.
-    // `saveDefaults`: the card's "Save as project defaults" switch (off by default), kept across lane reloads.
-    const laneCtx = { summary, workflowId: () => local.workflowId(), projectDir: () => local.projectDir(),
-      saveDefaults: () => !!local.saveDefaults, setSaveDefaults: (v) => { local.saveDefaults = !!v; },
-      onPaint: (lane) => paintAdvanced(lane) };
-    let laneSeq = 0;
-    function reloadLane() {
-      const seq = ++laneSeq;
-      const workflowId = local.workflowId();
-      const projectDir = local.projectDir();
-      local.lane = null;
-      if (workflowId === 'wf_auto') {
-        // No graph yet: the run classifies its task and picks the agents when it starts.
-        renderLane(laneSec, null, laneCtx, 'Auto picks the agents when the run starts.');
-        wfDesc.textContent = '';
-        return;
-      }
-      renderLane(laneSec, null, laneCtx, 'Loading agent settings…');
-      // Kept so a Start during the load waits for it (startCard): the loaded lane heals Ask Worca's picks to the engine.
-      local.lanePending = loadLane(workflowId, projectDir, local.engine()).then((lane) => {
-        if (st.destroyed || seq !== laneSeq) return;            // a later reload won
-        local.lane = lane;
-        // A workspace run fans out every workspaceFanOut agent (fanForced): the lane locks that switch there.
-        if (lane) lane.workspace = local.target === 'workspace';
-        // Ask Worca's per-agent picks are for the workflow it proposed: laid in again on every reload of it (another
-        // engine heals them away, another project keeps them over its own settings); any other workflow starts clean.
-        if (lane && workflowId === card.workflowId) {
-          applyProposal(lane, card.nodes);
-          // The team-policy word was checked for the proposed target's policy: another project or target has its own.
-          const proposedTarget = local.target === (card.target === 'workspace' ? 'workspace' : 'project') && projectDir === (card.projectDir || '');
-          lane.warnings = proposedTarget && Array.isArray(card.warnings) ? card.warnings.filter((w) => typeof w === 'string') : [];
-        }
-        if (lane) {
-          engineSel.options[0].textContent = `${engineLabel(lane.defaultEngine)} (default)`;
-          prSel.options[0].textContent = lane.prDefault && local.target === 'project' ? `Use the setting: ${PR_OPEN_LABELS[lane.prDefault.open.value]} (${prSourceText(lane.prDefault.open.source)})` : 'Use the setting';
-          for (const o of engineSel.options) o.hidden = o.value !== '' && o.value === lane.defaultEngine && engineSel.value !== o.value;   // listed once
-        }
-        wfDesc.textContent = lane ? workflowDesc(lane.wf, lane.registry, lane.runConfig) : '';
-        renderLane(laneSec, lane, laneCtx);
-        // A lane that could not load: a Start sends Ask Worca's picks as proposed (proposalOverlay), so it shows at every
-        // mode and names them (the rows that would show them are gone). Without picks for this workflow nothing on it
-        // applies at Start: Expert-only again (renderLane(null) leaves the mark as it was).
-        const unseen = lane ? null : proposalOverlay(card, workflowId);
-        if (unseen) {
-          laneSec.dataset.levelKeep = '1';
-          const list = Object.entries(unseen.nodes).map(([id, p]) => `${id} → ${p.model}${p.effort ? ` · ${p.effort}` : ''}${p.subagentModel ? ` · sub-agents ${subagentAliasLabel(p.subagentModel)}` : ''}`);
-          laneSec.appendChild(make('div', 'ask-rp-lane-msg', `Start runs Chat's picks as proposed (checked again at Start): ${list.join(', ')}`));
-        } else if (!lane) delete laneSec.dataset.levelKeep;
-      });
-    }
-    local.reloadLane = reloadLane;   // after a successful save the lane re-reads the persisted config
-    renderLane(laneSec, null, laneCtx, 'Loading agent settings…');   // until the option lists arrive
-
-    // Fail loudly, never substitute: the proposed id is in no list, so the select shows
-    // nothing, the error says which id is missing and Start stays inert until the user
-    // picks a row (the change handler above lifts all three). local.workflowId() keeps
-    // reporting the proposed id meanwhile, so the lane shows its unusable state instead
-    // of another workflow's agents.
-    function markWorkflowUnavailable() {
-      workflowSel.selectedIndex = -1;
-      err.textContent = `Workflow ${card.workflowId} is not available: pick one`;
-      startBtn.disabled = true;
-      local.workflowUnavailable = true;
-    }
-
-    renderTarget();
-    loadCardOptions({ fresh: true }).then((opts) => {
-      if (st.destroyed) return;
-      local.options = opts;
-      if (card.shape && local.shapeUi) {
-        // Shape it first (D9): the workflow is fixed; the server re-derives wf_shape / wf_shape_ux from the chips at start.
-        fillSelect(workflowSel, [{ value: card.workflowId, label: card.workflowName || 'Shaper' }], card.workflowId);
-        workflowSel.disabled = true;
-      } else {
-        // Auto is not a saved workflow: listed only when Ask Worca proposed it (a plain card keeps its list).
-        const autoOpt = card.workflowId === 'wf_auto' ? [{ value: 'wf_auto', label: 'Auto: picks the workflow when the run starts' }] : [];
-        fillSelect(workflowSel, [...autoOpt, ...opts.workflows.map((w) => ({ value: w.id, label: workflowPickerLabel(w, null) || w.name || w.id }))], card.workflowId || 'wf_default');
-        if (card.workflowId && workflowSel.value !== card.workflowId) markWorkflowUnavailable();
-      }
-      fillSelect(guardSel, opts.guardrails.map((g) => ({ value: g.id, label: g.id === 'permissive' ? 'Permissive' : (g.name || g.id) })), card.guardrailsId || 'normal');
-      renderTarget();
-      reloadLane();
-    });
-    rootEl.__rp = { local, wfDesc, summary, laneSec, briefSec, brief, titleInput, tagInput, lane: () => local.lane };   // consumed by later tasks + tests
-    // Enforced run tags (slice 4A): the target's rules pre-fill the chips and, when enforced, gate Start
-    // with an inline picker per missing mandatory tag. The server gate still answers a stale rule set (422).
-    if (tagInput) {
-      const line = createTagRulesLine(doc, tagInput);
-      tagRow.appendChild(line.el);
-      rootEl.__rp.tagRules = line;
-      const gated = direct ? shapeBtn : startBtn;
-      const sync = () => { const why = line.blocked(); gated.disabled = !!why || !!local.workflowUnavailable; gated.title = why || ''; };   // a missing workflow keeps Start off
-      line.onChange(sync);
-      let gen = 0;
-      let lastQ = null;
-      const refreshTagRules = () => {
-        const wsId = local.target === 'workspace' ? ((rootEl.querySelector('.ask-card-workspace-select') || {}).value || card.workspaceId || '') : '';
-        const dir = wsId ? '' : local.projectDir();
-        const q = wsId ? `workspaceId=${encodeURIComponent(wsId)}` : dir ? `projectDir=${encodeURIComponent(dir)}` : '';
-        if (q === lastQ) return;            // updateTargetSub also runs on branch/feature edits: same target, no fetch
-        lastQ = q;
-        const mine = ++gen;
-        if (!q) { line.update(null); return; }
-        fetch(`/api/tag-dimensions?${q}`).then((r) => (r.ok ? r.json() : null))
-          .then((info) => { if (mine === gen && !st.destroyed) line.update(info && Array.isArray(info.dims) ? info : null); })
-          .catch(() => {});
-      };
-      rootEl.__rp.refreshTagRules = refreshTagRules;
-      refreshTagRules();
-    }
-    return rootEl;
-  }
-
-  function collectCardBody(rootEl, local, card, cardId = null) {
-    const body = {
-      prompt: rootEl.querySelector('.ask-card-brief').value,
-      workflowId: rootEl.querySelector('.ask-card-workflow').value,
-      guardrailsId: rootEl.querySelector('.ask-card-guardrails').value, // ALWAYS sent (spec §9.4)
-      title: ((rootEl.querySelector('.ask-rp-title input') || {}).value || '').trim() || card.title || undefined,
-      mock: false,
-    };
-    // Agent memory (§7.3 / B17): the card's scope rides along only while its workflow is still the
-    // defragment one — a user who switched the picker to another workflow gets a legacy body.
-    if (card.memoryScope && body.workflowId === 'wf_memory_defrag') body.memoryScope = card.memoryScope;
-    const tags = rootEl.__rp?.tagInput ? rootEl.__rp.tagInput.get() : [];
-    if (tags.length) body.tags = tags;                      // none: a legacy body, byte for byte
-    const engine = (rootEl.querySelector('.ask-card-engine') || {}).value;
-    if (engine) body.engine = engine;                       // none: /api/run's default engine
-    // Pull request when done: only an explicit pick (and the proposal's slices mode on a project run); none: the setting decides.
-    const prOpen = (rootEl.querySelector('.ask-card-pr') || {}).value;
-    const pr = { ...(prOpen ? { open: prOpen } : {}), ...(card.pr && card.pr.slices && local.target === 'project' ? { slices: card.pr.slices } : {}) };
-    if (local.target !== 'none' && Object.keys(pr).length) body.pr = pr;
-    // A tracker task: the reference, never a prompt (POST /api/run takes source OR prompt).
-    if (card.source) {
-      delete body.prompt;
-      body.source = {
-        type: 'plugin', plugin: card.source.plugin, sourceId: card.source.sourceId, taskId: card.source.taskId,
-        ...(card.source.profile ? { profile: card.source.profile } : {}), ...(card.source.inputs ? { inputs: card.source.inputs } : {}),
-      };
-    }
-    // The features the message this card answers carried: shaping and a plain start both compose them (a tracker task cannot).
-    if (!card.source) {
-      const reqs = requirementsForCard(cardId);
-      if (reqs.length) body.requirements = reqs;
-    }
-    if (local.target === 'none') { body.noProject = true; return body; }
-    const feature = rootEl.querySelector('.ask-card-feature').value.trim();
-    const same = rootEl.querySelector('.ask-card-same-source');
-    if (same && same.checked) body.sameAsSource = true;   // the run auto-names its hidden branch
-    else if (feature) {
-      body.featureBranch = feature;
-      // Smart run naming: the card's own derived name, still untouched, is a suggestion (kept unique at start).
-      if (card.featureBranchDerived === true && feature === card.featureBranch) body.featureBranchSuggested = true;
-    }
-    if (local.target === 'workspace') {
-      body.workspaceId = rootEl.querySelector('.ask-card-workspace-select').value;
-      const src = rootEl.querySelector('.ask-card-source-input');
-      if (src && src.value.trim()) body.sourceBranch = src.value.trim();
-      const byKey = {};
-      for (const inp of rootEl.querySelectorAll('.ask-card-member-src')) {
-        const k = inp.getAttribute('data-project-key');
-        const v = inp.value.trim();
-        if (k && v) byKey[k] = v;
-      }
-      if (Object.keys(byKey).length) body.sourceBranchByKey = byKey;
-    } else {
-      body.projectDir = rootEl.querySelector('.ask-card-project-select').value;
-      const src = rootEl.querySelector('.ask-card-source');
-      if (src && src.value) body.sourceBranch = src.value;
-    }
-    return body;
-  }
-
-  /** Freeze the controls Start's two awaits straddle. A workflow or target change mid-flight
-   *  repoints the lane (reloadLane nulls local.lane) while saveLaneEdits still holds the old
-   *  one, so the config written and the body posted would describe different runs. */
-  function freezeTargetInputs(rootEl, on) {
-    for (const sel of ['.ask-card-workflow', '.ask-card-engine', '.ask-card-project-select', '.ask-card-workspace-select', '[data-ask-card-seg]']) {
-      for (const node of rootEl.querySelectorAll(sel)) node.disabled = on;
-    }
-  }
-
-  async function startCard(block, rootEl, local, schedule = null, { shaped = false } = {}) {
-    const err = rootEl.querySelector('.ask-card-err');
-    const startBtn = rootEl.querySelector('[data-ask-card-start]');
-    err.textContent = '';
-    if (startBtn) startBtn.disabled = true;               // a direct card's only start button is Shape requirements
-    const shapeBtn = rootEl.querySelector('[data-ask-card-shape]');
-    if (shapeBtn) shapeBtn.disabled = true;               // a double click must not post /api/run twice
-    freezeTargetInputs(rootEl, true);
-    try {
-      // D3: read-only, so it runs BEFORE saveLaneEdits — a refusal here must not leave the config already written.
-      const ex = await collectCardExtras(local);
-      if (ex.error) { err.textContent = ex.error; return; }
-      // The lane's agent picks: with "Save as project defaults" on they become the project's settings first (D1,
-      // saveLaneEdits); otherwise they ride THIS run's body as `overlay` and nothing is written (run-overlay.mjs). A lane
-      // still loading (an engine or workflow switch a moment ago) is waited for: it heals the picks to the run's engine
-      // (the target inputs are frozen, so no newer reload starts meanwhile). One that could not load sends Ask Worca's
-      // picks as proposed — POST /api/run checks them — so they are never dropped without a word.
-      let overlay = null;
-      if (!local.lane && local.lanePending) {
-        try { await local.lanePending; } catch { /* it could not load: the picks ride as proposed */ }
-        if (st.destroyed) return;
-      }
-      if (!local.lane) overlay = proposalOverlay(block.card || {}, local.workflowId());
-      else if (local.saveDefaults && local.projectDir()) {
-        const saveErr = await saveLaneEdits(local);            // the previous phase's guard, now second
-        if (saveErr) { err.textContent = saveErr; return; }
-      } else {
-        const ov = laneOverlay(local.lane);
-        if (ov.error) { err.textContent = ov.error; return; }
-        if (Object.keys(ov.nodes).length) overlay = { nodes: ov.nodes };
-      }
-      const body = { ...collectCardBody(rootEl, local, block.card || {}, block.id), askThreadId: st.threadId, askCardId: block.id, ...(schedule || {}) };
-      if (local.shapeUi && (shaped || (block.card || {}).shape)) Object.assign(body, local.shapeUi.body());
-      if (overlay) body.overlay = overlay;
-      // Run chains: "the branch of the run before it" is a flag, and the wire refuses it next to a branch name.
-      // Keyed off the schedule being POSTED — a Start now on an after-proposal carries none and keeps the picked branch.
-      if (body.sourceFromPrevious) { delete body.sourceBranch; delete body.sourceBranchByKey; }
-      if (ex.extras.length) body.extras = ex.extras;
-      if (block.card && block.card.preset) applyPresetStart(body, block.card.preset);
-      let res = null;
-      try {
-        res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      } catch { err.textContent = 'network error'; return; }
-      if (!res.ok) {
-        let b = null;
-        try { b = await res.json(); } catch { /* keep */ }
-        // #527: the base diverged or could not be fetched — ask once and resend with the choice.
-        // No syncBeforeStart: the project's own setting applies.
-        if (b && (b.code === 'sync-diverged' || b.code === 'sync-fetch-failed')) {
-          const choice = await chooseSyncRefusal(b);
-          if (!choice) { err.textContent = 'Start cancelled.'; return; }
-          try {
-            res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, syncPolicy: choice }) });
-          } catch { err.textContent = 'network error'; return; }
-          b = null;
-          if (!res.ok) { try { b = await res.json(); } catch { /* keep */ } }
-        }
-        // An attached feature already has a live run: ask once, resend with the person's answer (the server never guesses).
-        if (!res.ok && res.status === 409 && b && b.code === 'RUN_IN_PROGRESS') {
-          const again = await askTwoChoice({
-            title: 'A feature is already running', action: 'Run again',
-            text: b.error || 'An attached feature already has a run in progress. Start another run anyway?',
-          });
-          if (!again) { err.textContent = 'Start cancelled.'; return; }
-          try {
-            res = await fetch('/api/run', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...body, confirmAttachedRunning: true }) });
-          } catch { err.textContent = 'network error'; return; }
-          b = null;
-          if (!res.ok) { try { b = await res.json(); } catch { /* keep */ } }
-        }
-        if (!res.ok) {
-          err.textContent = (b && b.error) || `request failed (${res.status})`;
-          return;
-        }
-      }
-      // Success: the server links, flips the card to started and broadcasts;
-      // the flip frame renders the terminal state. The browser never navigates
-      // (beginRun is NEVER called — spec §10.5).
-    } finally {
-      const tagBlocked = !!rootEl.__rp?.tagRules?.blocked();   // an enforced tag still missing keeps Start off
-      if (startBtn) startBtn.disabled = tagBlocked;
-      if (shapeBtn) shapeBtn.disabled = tagBlocked;            // Shaper starts a run too: the same tag rule
-      freezeTargetInputs(rootEl, false);
-      // freezeTargetInputs re-enabled the select; a shaped card's workflow is fixed.
-      if ((block.card || {}).shape && local.shapeUi) rootEl.querySelector('.ask-card-workflow').disabled = true;
-    }
-  }
-
   /** POST the card endpoint; the flip FRAME renders the next state (never a local flip). Returns the body or null. */
   async function postCard(block, rootEl, body, btn = null) {
     const err = rootEl.querySelector('.ask-card-err');
@@ -6700,85 +5694,6 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (out && out.turn && out.turn.error && err) err.textContent = `Chat could not reply: ${out.turn.error}`;
     return out;
   }
-  function dismissCard(block, rootEl) { return postCard(block, rootEl, { state: 'dismissed' }); }
-
-  function prefillFromCard(block, rootEl, local) {
-    const card = block.card || {};
-    const p = {
-      target: local.target,
-      workflowId: rootEl.querySelector('.ask-card-workflow').value,
-      guardrailsId: rootEl.querySelector('.ask-card-guardrails').value,
-      prompt: rootEl.querySelector('.ask-card-brief').value,
-      title: ((rootEl.querySelector('.ask-rp-title input') || {}).value || '').trim() || card.title || '',
-      featureBranch: local.target === 'none' ? '' : rootEl.querySelector('.ask-card-feature').value.trim(),
-      // The picker has no way to re-derive this: a `project` proposal opened in New Pipeline would
-      // otherwise start with the row's default `global` and restructure the wrong scope (B17).
-      memoryScope: card.memoryScope || null,
-      engine: (rootEl.querySelector('.ask-card-engine') || {}).value || null,
-    };
-    if ((rootEl.querySelector('.ask-card-same-source') || {}).checked) p.sameAsSource = true;
-    const tags = rootEl.__rp?.tagInput ? rootEl.__rp.tagInput.get() : (card.tags || []);
-    if (tags.length) p.tags = tags;
-    if (local.target === 'workspace') {
-      p.workspaceId = rootEl.querySelector('.ask-card-workspace-select').value;
-      const src = rootEl.querySelector('.ask-card-source-input');
-      p.sourceBranch = src ? src.value.trim() : '';
-      const byKey = {};
-      for (const inp of rootEl.querySelectorAll('.ask-card-member-src')) {
-        const k = inp.getAttribute('data-project-key');
-        const v = inp.value.trim();
-        if (k && v) byKey[k] = v;
-      }
-      if (Object.keys(byKey).length) p.sourceBranchByKey = byKey;
-    } else if (local.target === 'project') {
-      p.projectDir = rootEl.querySelector('.ask-card-project-select').value;
-      const src = rootEl.querySelector('.ask-card-source');
-      p.sourceBranch = src ? src.value : '';
-    }
-    // Nothing to save or fetch → hand over synchronously (the caller may not await).
-    // Ask Worca's picks count as well, edits or not: New run cannot carry them (picksPending).
-    const pending = cardPending(local) || picksPending(local, card);
-    if (!pending) { openNewPipeline(p); return; }
-    const err = rootEl.querySelector('.ask-card-err');
-    if (err) err.textContent = '';
-    // Same guard Start has: without it two quick clicks run two extras fetches, two save
-    // rounds and two handovers. Released on every exit of the continuation.
-    const openNp = rootEl.querySelector('[data-ask-card-open-np]');
-    if (openNp) openNp.disabled = true;
-    collectCardExtras(local).then(async (ex) => {
-      if (st.destroyed) return;
-      if (ex.error) { if (err) err.textContent = ex.error; return; }
-      // A lane still loading is waited for, as Start does: "Save as project defaults" saves the loaded lane. One that
-      // could not load has nothing to save, so the picks would stay behind even with the switch on.
-      if (!local.lane && local.lanePending) {
-        try { await local.lanePending; } catch { /* asks below */ }
-        if (st.destroyed) return;
-      }
-      const saving = !!(local.saveDefaults && local.projectDir() && local.lane);
-      // New run has no per-run agent picks: without "Save as project defaults" the lane's picks stay on this card.
-      if ((lanePending(local) || picksPending(local, card)) && !saving) {
-        const ok = typeof confirm !== 'function' || await confirm({
-          title: 'Open New run without the agent picks?',
-          message: local.projectDir() && local.saveDefaults
-            ? 'New run starts from the project\'s saved agent settings, and this card\'s agent settings could not load to be saved, so the models picked on this card do not come along. Start the run from the card to use them.'
-            : local.projectDir()
-            ? 'New run starts from the project\'s saved agent settings, so the models picked on this card do not come along. Start the run from the card to use them, or turn on "Save as project defaults" first.'
-            : 'New run starts from each project\'s saved agent settings, so the models picked on this card do not come along. Start the run from the card to use them.',
-          confirmLabel: 'Open New run',
-        });
-        if (st.destroyed || !ok) return;
-        if (ex.extras.length) p.extras = ex.extras;
-        openNewPipeline(p);
-        return;
-      }
-      const saveErr = await saveLaneEdits(local);
-      if (st.destroyed) return;
-      if (saveErr) { if (err) err.textContent = saveErr; return; }
-      if (ex.extras.length) p.extras = ex.extras;
-      if (typeof local.reloadLane === 'function') local.reloadLane();   // the card stays proposed: show the persisted state, not stale edits
-      openNewPipeline(p);
-    }).finally(() => { if (openNp) openNp.disabled = false; });
-  }
 
   // ---- card cache: ONE element per card id, rebuilt only on a STATE change (V7 for run cards; every state for
   // workflow cards AND run progress cards, whose graph mount + ResizeObserver must not be re-created on each
@@ -6788,7 +5703,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    *  rejected proposal and stays the stub. */
   // ---- extension cards (worca Chat CONTRACT §2, ui/public/chat/extensions.mjs) --------------------------------
   /** Call a chatDeps member at CALL time: app.js passes one mutable object and later plans reassign its members
-   *  (P4 openRunPanel, P5 openArtifact, P2 openShipIt), so a card built before a swap reaches the new function. */
+   *  (P5 openArtifact, P2 openShipIt), so a card built before a swap reaches the new function. */
   function chatDep(name, ...args) {
     const fn = chatDeps && typeof chatDeps[name] === 'function' ? chatDeps[name] : null;
     return fn ? fn(...args) : undefined;
@@ -6837,14 +5752,19 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!res.ok) throw fail(res.status, out, (out && out.error) || `request failed (${res.status})`);
     return out;
   }
-  /** The open chat's run link for a card / pipeline / run — pipeline id first, then the card id, then the run id
-   *  (the order refreshProgressIdent always used; it calls this now) — as { runId, pipelineId }, or null. */
+  /** The open chat's run link for a card / pipeline / run — pipeline id first, then the card id, then the run id —
+   *  as { runId, pipelineId, status }, or null (chat flow C18: a run's line reads its status word from it before its
+   *  first read, and `Run not found` only for a link that ended). */
   function runLinkFor({ cardId = null, pipelineId = null, runId = null } = {}) {
     if (!st.model) return null;
     const link = (pipelineId && st.model.runLinkByPipeline(pipelineId)) || st.model.runLinkForCard(cardId)
       || (runId ? (() => { const l = st.model.runLinks().get(runId); return l ? { runId, ...l } : null; })() : null);
-    return link ? { runId: link.runId || null, pipelineId: link.pipelineId || null } : null;
+    return link ? { runId: link.runId || null, pipelineId: link.pipelineId || null, status: link.status || null } : null;
   }
+  /** The run proposal card's press holds, per card id (issue 6): they outlive a card rebuilt by a chat switch. */
+  const proposalHolds = createCardHolds();
+  /** The source branch a person picked on a proposed card, by card id: a card built again (a chat switch) shows it. */
+  const proposalPicks = new Map();
   /** The ONE ctx every registered card builder gets (CONTRACT §2, plus openShipIt for P2 and runLinkFor for P3). */
   const cardCtx = {
     doc, win, fetch,
@@ -6853,12 +5773,9 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     postChanges: (ref, text) => postChangesJson(ref, text),                               // Shaper s5
     confirm,
     runStore,
-    openRunPanel: (ref, opts) => chatDep('openRunPanel', ref, opts),
-    shaperCard: (pipelineId, onChange) => chatDep('shaperCard', pipelineId, onChange),   // Shaper s2 (D12)
+    openRun: (ref, opts) => chatDep('openRun', ref, opts),
     openArtifact: (ref, artifact) => chatDep('openArtifact', ref, artifact),
     downloadArtifact: (ref, artifact) => chatDep('downloadArtifact', ref, artifact),
-    checklists: (ref) => chatDep('checklists', ref),                                     // Shaper s3 (D18)
-    openPlan: (ref) => chatDep('openPlan', ref),                                         // Shaper s3 (D7)
     openFiles: (o) => chatDep('openFiles', o),
     revealInfo: () => chatDep('revealInfo'),
     revealFile: (o) => chatDep('revealFile', o),
@@ -6872,7 +5789,158 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     announce: (text) => announce(text),
     setScope: (scope) => setScopeFromApi(scope),
     focusComposer: () => focusComposer(),
+    // The four-line run proposal card (plan 05, C11, 05-2b).
+    cardHolds: proposalHolds,
+    cardPicks: proposalPicks,
+    startRun: (body) => postRunStart(body, { fetch, chooseSyncRefusal, askTwoChoice }),
+    // Several runs in a row (plan 05 C15, 05-5): plan 04's card door, and the sequence the answered line reads.
+    startSequence: (block, opts) => postSequenceStart(block, opts),
+    readSequence: (id) => cardJson(`/api/run-sequences/${encodeURIComponent(id)}`),
+    runDefaults: (target) => cardRunDefaults(target),
+    tagRules: (target) => cardJson(`/api/tag-dimensions${cardTargetQuery(target)}`),
+    branchesOf: (projectDir, opts) => cardBranches(projectDir, opts),
+    cardOptions: () => loadCardOptions(),
+    cardExtras: (attachments, threadId) => collectCardExtras({ pills: Array.isArray(attachments) ? attachments.filter((a) => a && a.id) : [] }, threadId || st.threadId),
+    requirementsFor: (cardId) => requirementsForCard(cardId),
+    openNewRun: (prefill) => openNewPipeline(prefill),
+    // The one line after an answer (plan 05, C10/C11, 05-3).
+    revealCard: (cardId) => revealCard(cardId),
+    openSchedules: (tab) => goToPage(`#schedules/${tab === 'repeating' ? 'repeating' : 'once'}`),
   };
+  /** C11 (05-3): scroll a card of the open chat to the middle and focus its first enabled button. False when the card
+   *  is not on screen. A card with no element yet (a widget's press answers before its `ask-message` frame lands) is
+   *  waited for: the end of flush() reveals it once painted, for REVEAL_WAIT_MS at most (02-4, C7). One wait at a time:
+   *  any later call replaces it; a switch to another chat ends it (loadThread). */
+  function cardOnScreen(cardId) {
+    const host = el.transcript;
+    if (!host) return null;
+    return [...host.querySelectorAll('[data-card-id]')].find((n) => n.dataset.cardId === String(cardId)) || null;
+  }
+  function revealCard(cardId) {
+    const host = el.transcript;
+    if (!cardId || !host) return false;
+    const card = cardOnScreen(cardId);
+    if (!card) { st.revealCard = { id: String(cardId), at: now() }; return false; }
+    st.revealCard = null;
+    if (card.closest('[hidden]')) return false;
+    if (typeof card.scrollIntoView === 'function') card.scrollIntoView({ block: 'center' });
+    const btn = [...card.querySelectorAll('button')].find((b) => !b.disabled && b.getAttribute('aria-disabled') !== 'true' && !b.closest('[hidden]'));
+    if (btn) btn.focus();
+    else { if (!card.hasAttribute('tabindex')) card.tabIndex = -1; card.focus(); }
+    return true;
+  }
+  /** Chat flow C12: the newest open question card of a run (`card.run` or `card.runId` is the run's) scrolled to and
+   *  focused through revealCard. False when the chat holds none, or it is not on screen. The question card names no id
+   *  of its own (chat/run-question-card.mjs), so the one the panel built it for is stamped on it first. */
+  function revealQuestion(ref) {
+    const pid = ref && typeof ref.pipelineId === 'string' ? ref.pipelineId : '';
+    const rid = ref && typeof ref.runId === 'string' ? ref.runId : '';
+    if (!pid && !rid) return false;
+    let id = null;
+    for (const row of st.model ? st.model.messages() : []) {
+      for (const b of Array.isArray(row && row.blocks) ? row.blocks : []) {
+        if (!b || b.kind !== 'card' || b.state !== 'proposed' || !b.card || b.card.type !== RUN_QUESTION_TYPE) continue;
+        if ((pid && b.card.run === pid) || (rid && b.card.runId === rid)) id = b.id;
+      }
+    }
+    if (!id) return false;
+    const built = st.cardEls ? st.cardEls.get(id) : null;
+    if (!built || !built.el || !built.el.isConnected) return false;
+    if (built.el.dataset.cardId !== id) built.el.dataset.cardId = id;
+    return revealCard(id);
+  }
+  /** The end of a flush: the card revealCard waits for, once a frame painted it. */
+  function revealWaiting() {
+    const w = st.revealCard;
+    if (!w) return;
+    if (now() - w.at > REVEAL_WAIT_MS) { st.revealCard = null; return; }
+    if (cardOnScreen(w.id)) revealCard(w.id);
+  }
+  /** The agents line's jump (chat/widgets-column.mjs): an element of the conversation (a run's anchor) scrolled to the
+   *  middle of the view as the reader's own scroll, so the pin to the end cannot pull them back (revealMoment's rule:
+   *  where it lands decides whether they stay at the latest). False for an element that is not in the conversation. */
+  function revealNode(node) {
+    const t = el.transcript;
+    if (!node || !t || !t.contains(node) || node.closest('[hidden]')) return false;
+    const max = Math.max(0, t.scrollHeight - t.clientHeight);
+    const box = node.getBoundingClientRect();
+    const to = Math.min(max, Math.max(0, box.top - t.getBoundingClientRect().top + t.scrollTop - (t.clientHeight - box.height) / 2));
+    st.pinned = max - to < 24;                       // updatePinFromScroll's "at the bottom"
+    st.pinWrite = null;
+    st.restoreTop = null;
+    noteScrollIntent();                              // the scroll is the reader's own
+    if (el.jump) el.jump.hidden = st.pinned;
+    if (typeof node.scrollIntoView === 'function') node.scrollIntoView({ block: 'center', behavior: motionOk() ? 'smooth' : 'auto' });
+    return true;
+  }
+  /** `?projectDir=…` or `?workspaceId=…` of a card's target; '' for No project (the user's defaults). */
+  function cardTargetQuery(target) {
+    const t = target || {};
+    if (t.workspaceId) return `?workspaceId=${encodeURIComponent(t.workspaceId)}`;
+    if (t.projectDir) return `?projectDir=${encodeURIComponent(t.projectDir)}`;
+    return '';
+  }
+  /** ctx.startSequence (05-5): POST plan 04's card door with the card's chat and id, and the branch picked on its line 4
+   *  (one under Remote with `syncBeforeStart`, so the first run starts from the remote's copy).
+   *  → { ok: true, id } or { ok: false, status, error, code?, members? }; a network failure carries `cause`. */
+  async function postSequenceStart(block, { sourceBranch = '', syncBeforeStart = null } = {}) {
+    const body = { askThreadId: st.threadId, askCardId: block && block.id };
+    if (sourceBranch) body.sourceBranch = sourceBranch;
+    if (sourceBranch && typeof syncBeforeStart === 'boolean') body.syncBeforeStart = syncBeforeStart;
+    let res;
+    try {
+      res = await fetch('/api/run-sequences', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    } catch (err) { return { ok: false, error: 'network error', cause: err }; }
+    let out = null;
+    try { out = await res.json(); } catch { out = null; }
+    if (res.ok) return { ok: true, id: out && out.id };
+    return { ok: false, status: res.status, error: (out && out.error) || `request failed (${res.status})`,
+      ...(out && out.code ? { code: out.code } : {}), ...(out && Array.isArray(out.members) ? { members: out.members } : {}) };
+  }
+  /** A GET's JSON body, or null on any failure. */
+  async function cardJson(url) {
+    try {
+      const r = await fetch(url);
+      return r && r.ok ? await r.json() : null;
+    } catch { return null; }
+  }
+  /** The defaults of the moment for a card's target: `{ engine, execEnv, prOpen, guardrails, chatSourceBranch }` (the
+   *  gate's mode, source, Fixed branch and needs) from GET /api/run-defaults and /api/guardrails' `default`, kept 60s
+   *  per target; null when the read failed. */
+  const RUN_DEFAULTS_TTL_MS = 60_000;
+  function cardRunDefaults(target) {
+    const q = cardTargetQuery(target);
+    if (!st.cardDefaults) st.cardDefaults = new Map();
+    const hit = st.cardDefaults.get(q);
+    const at = typeof now === 'function' ? now() : Date.now();
+    if (hit && at - hit.at < RUN_DEFAULTS_TTL_MS) return hit.p;
+    const p = Promise.all([cardJson(`/api/run-defaults${q}`), loadCardOptions()]).then(([d, opts]) => {
+      if (!d || typeof d !== 'object') { st.cardDefaults.delete(q); return null; }
+      const g = d.chatSourceBranch;
+      return {
+        engine: (d.engine && d.engine.value) || null,
+        execEnv: (d.execEnv && d.execEnv.value) || null,
+        prOpen: (d.pr && d.pr.open && d.pr.open.value) || null,
+        guardrails: (opts && opts.guardrailsDefault) || null,
+        chatSourceBranch: g && Array.isArray(g.needs) ? { mode: g.mode, source: g.source, branch: g.branch || null, needs: g.needs } : null,
+      };
+    });
+    st.cardDefaults.set(q, { at, p });
+    return p;
+  }
+  /** GET /api/branches → `{ status: 'ok' | 'empty' | 'failed', branches, current }`. With `fresh` the server fetches
+   *  the project's remote first (it keeps a fetch 45 s), and the answer also has `remote`: `{ name, branches, stale? }`
+   *  (stale: the remote could not be reached, the names are from the last fetch), or null when there is none to list. */
+  async function cardBranches(projectDir, { fresh = false } = {}) {
+    const body = await cardJson(`/api/branches?projectDir=${encodeURIComponent(projectDir || '')}${fresh ? '&fresh=1' : ''}`);
+    if (!body) return { status: 'failed', branches: [], current: null, ...(fresh ? { remote: null } : {}) };
+    const names = (list) => (Array.isArray(list) ? list.filter((b) => typeof b === 'string') : []);
+    const branches = names(body.branches);
+    const out = { status: branches.length ? 'ok' : 'empty', branches, current: typeof body.current === 'string' ? body.current : null };
+    if (!fresh) return out;
+    const r = body.remote && typeof body.remote === 'object' && typeof body.remote.name === 'string' ? body.remote : null;
+    return { ...out, remote: r ? { name: r.name, branches: names(r.branches), ...(body.stale ? { stale: true } : {}) } : null };
+  }
   /** Ask Worca's drafted agent / script cards and its graph card (ask-composer-cards.mjs): the Workflows chat's cards
    *  without a canvas, their actions app.js's (composerActions). Made on first use (never during construction). */
   function composerCards() {
@@ -6896,13 +5964,49 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    *  progress card would take — a track_run card AND a typeless run proposal that started (or failed with a runId) —
    *  looks up `progress`; anything else its own type. A registered type is never a progress block (below). */
   function registeredCardBuilder(block) {
+    // A plain run proposal (no type, no Shaper fields) draws the four-line card in every state, its one line after an
+    // answer, when that card is registered (the app registers it). Unregistered (the panel harness), a plain card that
+    // is not a progress block draws the same card, and a started one stays the progress card. Plan 05, C9/C10 (05-3,
+    // 05-7). A track_run card stays the progress card (isProgressBlock).
+    if (isPlainRunProposal(block)) {
+      const rp = chatCardBuilder(RUN_PROPOSAL_BUILDER);
+      if (rp) return rp;
+      if (!isProgressBlock(block)) return buildRunProposalCard;
+    }
     const key = isProgressBlock(block) ? PROGRESS_CARD_TYPE : (block.card && block.card.type);
     return typeof key === 'string' && key ? chatCardBuilder(key) : null;
+  }
+  /** The closed line of an old Shaper proposal: its title (else its brief or summary) after the words, or the words alone. */
+  function closedProposalLine(card) {
+    const name = String(card.title || card.brief || card.summary || '').split('\n').find((l) => l.trim()) || '';
+    return name.trim() ? `Not available any more · ${name.trim()}` : 'Not available any more';
+  }
+  /** A typeless proposal that is not an old Shaper one (src/shared/old-shaper-card.mjs closedProposal: one closed
+   *  line, no button; plan 05, 05-7). A started one is still its run's progress card; a scheduled old one is still its
+   *  pending run (a nudge card's Schedule… stored the plain request, which still fires), so it keeps its line. */
+  function isPlainRunProposal(block) {
+    const card = (block && block.card) || {};
+    return !card.type && (!closedProposal(card) || block.state === 'scheduled');
   }
   /** A registered card's payload revision (its `card` object): buildCard and tailSignature compare it, so a change
    *  that keeps the state (a result filled in) still reaches the card. */
   function cardRev(block) {
     try { return JSON.stringify((block && block.card) ?? null); } catch { return ''; }
+  }
+  /** Plan 05 (C10, Δ2): the revision of a card whose handle takes its states in place (`statesInPlace`): the block's
+   *  state, run, schedule, newer card and error beside its `card`. A moved ticket or an edited series changes
+   *  `scheduledFor` or `sentence` in the same state; any change reaches `handle.blockChanged`. Chat flow C4: a card
+   *  Worca is starting (`starting`) that it then held (`held`) keeps `proposed` too. */
+  function blockRev(block) {
+    const b = block || {};
+    try {
+      return JSON.stringify([b.state ?? null, b.runId ?? null, b.scheduledFor ?? null, b.scheduleId ?? null, b.sentence ?? null,
+        b.after ?? null, b.supersededBy ?? null, b.error ?? null, b.card ?? null, b.starting ?? null, b.held ?? null]);
+    } catch { return ''; }
+  }
+  /** The revision buildCard and tailSignature compare for a registered card: the whole block for an in-place handle. */
+  function registeredRev(block, handle) {
+    return handle && handle.statesInPlace === true ? blockRev(block) : cardRev(block);
   }
 
   function isProgressBlock(block) {
@@ -6910,7 +6014,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (card.type === PROGRESS_CARD_TYPE) return true;
     if (card.type && chatCardBuilder(card.type)) return false;      // an extension type is never a run card, whatever its state
     if (ASK_COMPOSER_CARD_TYPES.includes(card.type)) return false;   // Ask's draft / graph cards are never run cards
-    if (card.type === COMMAND_CARD_TYPE || card.type === 'workflow' || card.type === 'metrics' || card.type === 'policy' || card.type === 'schedule' || card.type === 'model' || card.type === 'clone' || card.type === 'web' || card.type === 'workspace' || card.type === 'actions' || card.type === 'mcp' || card.type === 'away' || card.type === 'project' || card.type === 'proxy' || card.type === SCRIPT_APPROVAL_TYPE) return false;
+    if (card.type === COMMAND_CARD_TYPE || card.type === 'workflow' || card.type === 'metrics' || card.type === 'policy' || card.type === 'schedule' || card.type === 'model' || card.type === 'clone' || card.type === 'web' || card.type === 'workspace' || card.type === 'actions' || card.type === 'mcp' || card.type === 'away' || card.type === 'project' || card.type === 'proxy' || card.type === 'run-sequence' || card.type === SCRIPT_APPROVAL_TYPE) return false;
     return block.state === 'started' || (block.state === 'failed' && !!block.runId);
   }
   // #958: one build per card per reconcile. renderTranscript asks for a card twice (is it away? then the tail paint);
@@ -6929,13 +6033,16 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // the card is rebuilt. A builder that throws falls back to the built-in card; the entry keeps the builder
     // (`custom`) and the payload (`rev`), so the fallback is not retried on every render.
     const custom = registeredCardBuilder(block);
-    const rev = custom ? cardRev(block) : '';
-    if (custom && cached && cached.custom === custom && cached.state === block.state) {
+    // A handle with statesInPlace (plan 05, C10) takes a state change through blockChanged too, so its element and the
+    // focus stay; its revision covers the block, not only its card (Δ2).
+    const inPlace = !!(custom && cached && cached.custom === custom && cached.handle && cached.handle.statesInPlace === true);
+    const rev = custom ? registeredRev(block, inPlace ? cached.handle : null) : '';
+    if (custom && cached && cached.custom === custom && (cached.state === block.state || inPlace)) {
       if (cached.rev === rev) return cached.el;
       if (cached.handle && typeof cached.handle.blockChanged === 'function') {
         let kept = false;
         try { cached.handle.blockChanged(block); kept = true; } catch (err) { console.warn('[worca] a chat card update failed', err); }
-        if (kept) { cached.rev = rev; return cached.el; }
+        if (kept) { cached.state = block.state; cached.rev = rev; return cached.el; }
       }
     }
     if (custom) {
@@ -6943,7 +6050,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       try { made = custom(block, cardCtx); } catch (err) { console.warn('[worca] a chat card builder failed', err); }
       if (made && made.el) {
         if (cached) disposeCardEntry(cached);
-        st.cardEls.set(block.id, { el: made.el, state: block.state, rev, custom, handle: made.handle || null, dispose: made.dispose || null, animate: !!made.animate, cancelAnim: null, lastW: -1 });
+        st.cardEls.set(block.id, { el: made.el, state: block.state, rev: registeredRev(block, made.handle), custom, handle: made.handle || null, dispose: made.dispose || null, animate: !!made.animate, cancelAnim: null, lastW: -1 });
+        if (made.handle && typeof made.handle.tick === 'function') ensureRunTick();
         return made.el;
       }
     }
@@ -6987,9 +6095,10 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       : isComposer ? composerCards().render(block)
       : isScriptApproval ? buildScriptApprovalCard(block)
       : isProgress ? buildProgressCard(block)
-        : custom ? { el: make('div', 'ask-card-stub', (block.card && (block.card.summary || block.card.title)) || 'Card unavailable') }
-        : { el: block.state === 'proposed' ? buildCardForm(block) : buildCardTerminal(block) };
+        : closedProposal(block.card) ? { el: make('div', 'ask-card-stub', closedProposalLine(block.card)) }
+        : { el: make('div', 'ask-card-stub', (block.card && (block.card.summary || block.card.title)) || 'Card unavailable') };
     st.cardEls.set(block.id, { el: built.el, state: block.state, view, rev, custom: custom || null, handle: built.handle || null, dispose: built.dispose || null, animate: !!built.animate, cancelAnim: null, lastW: -1, sum: summariesOn() });
+    if (built.handle && typeof built.handle.tick === 'function') ensureRunTick();
     return built.el;
   }
   function disposeCardEntry(c) {
@@ -7120,117 +6229,49 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   /** #911: the flag or the person's switch changed: rebuild the command cards in the other mode. */
   function refreshCommandCards() { if (st.model) { renderTranscript(); scheduleFlush(); } }
 
-  // ---- run progress cards (ui/public/ask-run-card.mjs; D1 runStore seam, D9 REST hydration, D11 cadence) ------------
-  const PROGRESS_TICK_MS = 1000, PROGRESS_REHYDRATE_MS = 30_000;
-  const PIPELINE_ID_RE = /^[0-9a-f]{8}$/;
+  // ---- run lines (chat flow C18: chat/run-line-row.mjs; the panel's one-second tick, the run links) ------------------
+  const RUN_TICK_MS = 1000;
 
-  /** The persisted identity a card starts from (§4.2). The pipeline id of a started proposal arrives later
-   *  (run store, then the thread's run links — keyed by the card, so a resume cannot orphan it). */
-  function progressIdent(block) {
-    const card = block.card || {};
-    if (card.type === PROGRESS_CARD_TYPE) {
-      return { cardId: block.id, pipelineId: card.pipelineId || null, runId: card.runId || null, projectKey: card.projectKey || null,
-        workspaceId: card.workspaceId || null, title: card.title || '', label: card.label || '',
-        ...(card.feature && typeof card.feature === 'object' ? { feature: card.feature } : {}) };
-    }
-    const none = card.target === 'none';   // P3: a No project proposal — the reserved key and its name until the first frame
-    return { cardId: block.id, pipelineId: null, runId: block.runId || null, projectKey: none ? NO_PROJECT_KEY : (card.projectKey || null), workspaceId: card.workspaceId || null,
-      title: card.title || card.brief || 'run', label: none ? NO_PROJECT_NAME : (card.workspaceName || card.projectName || '') };
-  }
-  /** Fold the thread's run links into the identity: the first `state` reveals the pipeline id; a resume moves the runId. */
-  function refreshProgressIdent(ident) {
-    const link = runLinkFor(ident);
-    if (!link) return;
-    if (link.pipelineId) ident.pipelineId = link.pipelineId;
-    if (link.runId && !PIPELINE_ID_RE.test(link.runId)) ident.runId = link.runId;   // a pipeline-id-keyed link has no live UUID (D5)
-  }
-  function progressSnapshot(entry) {
-    const ident = entry.ident;
-    let snap = null;
-    // D23: the pipeline id is the stable key; byPipeline resolves the LIVE lineage when a superseded twin shares it.
-    if (runStore) {
-      if (ident.pipelineId) snap = runStore.byPipeline(ident.pipelineId);
-      if (!snap && ident.runId) snap = runStore.get(ident.runId);
-    }
-    if (snap) {
-      if (snap.pipelineId && !ident.pipelineId) ident.pipelineId = snap.pipelineId;
-      if (snap.runId) ident.runId = snap.runId;
-      return snap;
-    }
-    return entry.rest;
-  }
+  /** A `progress` block where no builder is registered (the panel harness): the run's one line, as the app draws it.
+   *  Stop reaches the host's run controls (chatDeps.runControls, read at build time). */
   function buildProgressCard(block) {
-    if (!st.progress) st.progress = new Map();
-    const ident = progressIdent(block);
-    const handle = createRunProgressCard({ doc, ident, onOpen: (href) => {
-      // The route hides the Chat page (app.js showView); nothing to close here.
-      if (href && href.startsWith('#')) goToPage(href);
-    } });
-    const entry = { ident, handle, rest: null, hydrating: false, nextHydrateAt: 0 };
-    st.progress.set(block.id, entry);
-    if (block.state === 'failed' && block.error) handle.setReason(`Run failed: ${block.error}`);
-    repaintProgress(entry, { hydrate: true });
-    ensureRunTick();
-    return { el: handle.el, handle, dispose: () => { if (st.progress && st.progress.get(block.id) === entry) st.progress.delete(block.id); handle.destroy(); } };
+    const controls = chatDeps && chatDeps.runControls && typeof chatDeps.runControls === 'object' ? chatDeps.runControls : null;
+    return buildRunLineCard(block, cardCtx, { controls, runStore, ...(typeof now === 'function' ? { now } : {}) });
   }
-  function repaintProgress(entry, { hydrate = false } = {}) {
-    refreshProgressIdent(entry.ident);
-    const snap = progressSnapshot(entry);
-    // D24: a lineage this tab just dropped (the acting tab's resume evicts the superseded entry) must not regress the
-    // card to "Starting" — keep the last paint until the new lineage's first state or REST lands.
-    entry.handle.update(snap || entry.handle.snapshot, now());
-    if (hydrate && !(snap && snap.source === 'live') && entry.ident.pipelineId) hydrateProgress(entry);
+  /** The cached cards whose handle takes the panel's run tick (a run's line: the proposal card's, a sequence's, a
+   *  progress block's), on screen. */
+  function tickedCards() {
+    const out = [];
+    if (!st.cardEls) return out;
+    for (const c of st.cardEls.values()) if (c.handle && typeof c.handle.tick === 'function') out.push(c);
+    return out;
   }
-  /** Repaint every attached progress card; `hydrate` re-reads REST for the ones the live map does not hold. */
+  /** The chat's run links moved (a first `state` reveals the pipeline id; a resume moves the live id), or the chat was
+   *  loaded again (`reread`: a thread load, a reconnect, the page shown again): every run line takes them. */
   function repaintProgressCards({ hydrate = false } = {}) {
     st.runPoked = false;
-    if (!st.progress || !st.progress.size) return;
-    for (const entry of st.progress.values()) if (entry.handle.el.isConnected) repaintProgress(entry, { hydrate });
+    for (const c of tickedCards()) {
+      if (!c.el.isConnected || typeof c.handle.linkChanged !== 'function') continue;
+      try { c.handle.linkChanged(hydrate); } catch (err) { console.warn('[worca] a run line failed to repaint', err); }
+    }
   }
-  async function hydrateProgress(entry) {
-    if (entry.hydrating || st.destroyed) return;
-    entry.hydrating = true;
-    const id = entry.ident.pipelineId;
-    try {
-      const res = await fetch(`/api/ask/runs/${id}`);
-      if (res && res.ok) {
-        const body = await res.json();
-        // The envelope, not any 200: a stub that answers every URL must never paint a run (test/ui-ask-card.test.mjs boot stub).
-        if (body && body.state && typeof body.state.status === 'string' && body.state.id === id) {
-          entry.rest = snapshotFromState(body.state, { now: now() });
-          if (body.live && body.live.runId) entry.ident.runId = body.live.runId;
-        }
-      }
-    } catch { /* offline: the card keeps its last paint */ }
-    entry.hydrating = false;
-    entry.nextHydrateAt = now() + PROGRESS_REHYDRATE_MS;
-    if (st.destroyed || !st.progress || st.progress.get(entry.ident.cardId) !== entry) return;
-    entry.handle.update(progressSnapshot(entry) || entry.handle.snapshot, now());   // D24: a failed/junk hydrate keeps the last paint
-  }
+  /** The one-second tick of every run line (the row owns no timer): started when a card that takes it is built, ended
+   *  when none is left. */
   function ensureRunTick() {
     if (st.runTick || st.destroyed) return;
     // Bare setInterval, unref'd — the startElapsed() precedent (a jsdom window timer has no unref()).
-    st.runTick = setInterval(onRunTick, PROGRESS_TICK_MS);
+    st.runTick = setInterval(onRunTick, RUN_TICK_MS);
     if (st.runTick && typeof st.runTick.unref === 'function') st.runTick.unref();
   }
   function onRunTick() {
-    if (st.destroyed || !st.progress || !st.progress.size) { if (st.runTick) { clearInterval(st.runTick); st.runTick = null; } return; }
-    if (!st.open) return;                                       // the tick idles behind a closed sheet (a frame-driven flush may still patch the hidden DOM — harmless); openSheet() catches up
-    const t = now();
-    for (const entry of st.progress.values()) {
-      if (!entry.handle.el.isConnected) continue;
-      const snap = entry.handle.snapshot;
-      if (!snap || snap.terminal) continue;
-      if (snap.source === 'live') entry.handle.update(progressSnapshot(entry) || snap, t); // fresh elapsed + cost from the store (D24: never null)
-      else if (t >= entry.nextHydrateAt) hydrateProgress(entry);                            // a run this tab gets no frames for
+    const cards = st.destroyed ? [] : tickedCards();
+    if (!cards.length) { if (st.runTick) { clearInterval(st.runTick); st.runTick = null; } return; }
+    if (!st.open) return;                                       // the tick idles behind a closed panel; openPage() catches up
+    for (const c of cards) {
+      // A page hidden by app.js (the `.hidden` class) or a hidden host: no clock to move, no run to read.
+      if (!c.el.isConnected || c.el.closest('.hidden, [hidden]')) continue;
+      try { c.handle.tick(); } catch (err) { console.warn('[worca] a run line tick failed', err); }
     }
-  }
-  if (runStore && typeof runStore.subscribe === 'function') {
-    st.runUnsub = runStore.subscribe((runId, type) => {
-      if (st.destroyed || type === 'log' || !st.progress || !st.progress.size) return;
-      st.runPoked = true;
-      if (st.open) scheduleFlush();
-    });
   }
 
   /** A tool row's name and args. Worca's own tools drop their `mcp__worca__` prefix (list_projects), built-ins keep
@@ -7316,6 +6357,19 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   function refreshRow(row) {
     const entry = st.rowEls && st.rowEls.get(row.id);
     if (entry) entry.update(row);
+  }
+
+  /**
+   * Plan 06 C14 (D17): a woken turn's reply that said nothing is not drawn; its cost stays in the chat's totals. Only
+   * an assistant row is touched (a quiet user row hides itself in buildMessage). `prev` is the row before it. A row
+   * turns `done` only through a structural repaint (ask-model finalizeDone, upsertRow), so renderTranscript's row
+   * loop, which also refreshes a kept row in place, is the one caller.
+   */
+  function paintRunReply(row, prev) {
+    if (!row || row.role !== 'assistant') return;
+    const entry = st.rowEls.get(row.id);
+    const silent = isSilentRunReply(row, prev);
+    if (entry && entry.el.hidden !== silent) entry.el.hidden = silent;
   }
 
   const isLiveRow = (row) => !!(row && st.model && st.model.live() && st.model.live().messageId === row.id);
@@ -7557,7 +6611,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
    * What the region BELOW the answer is made of — the notices, the cards, the
    * error line and whether the orb row belongs here. Rebuilding that region on
    * every frame would re-insert the cards inside the message, and a re-inserted
-   * element replays its OWN entry animation (.ask-rp/.ask-wfcard/.ask-rc all
+   * element replays its OWN entry animation (.ask-wfcard/.ask-rc all
    * carry wr-rise), so it is rebuilt only when this string changes.
    */
   function tailSignature(row) {
@@ -7565,7 +6619,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     for (const b of row.blocks || []) {
       if (!b) continue;
       if (b.kind === 'notice') parts.push(`n:${b.id ?? ''}:${b.text || ''}:${b.href || ''}`);
-      else if (b.kind === 'card') parts.push(`c:${b.id}:${b.state || ''}:${(b.card && b.card.type) || ''}:${b.runId || ''}:${b.error || ''}:${registeredCardBuilder(b) ? cardRev(b) : ''}`);
+      else if (b.kind === 'card') parts.push(`c:${b.id}:${b.state || ''}:${(b.card && b.card.type) || ''}:${b.runId || ''}:${b.error || ''}:${registeredCardBuilder(b) ? registeredRev(b, st.cardEls && st.cardEls.get(b.id) ? st.cardEls.get(b.id).handle : null) : ''}`);
     }
     parts.push(`r:${row.status || ''}:${row.errorMessage || ''}:${row.errorCode || ''}:${isLiveRow(row) ? 1 : 0}`);
     parts.push(`s:${summariesOn() ? 1 : 0}`);   // #911: a mode change rebuilds the command cards
@@ -7592,7 +6646,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (own.length) parts.push(`${own.length} file${own.length === 1 ? '' : 's'} not saved`);
     const where = platformName(b.platform) || 'chat';
     box.appendChild(make('summary', 'ask-user-context-h', `Context from ${where}${parts.length ? `: ${parts.join(', ')}` : ''}`));
-    const fileLine = (f) => make('div', 'ask-user-context-f', f.note ? `${f.name} — ${String(f.note)}` : f.name);
+    const fileLine = (f) => make('div', 'ask-user-context-f', f.note ? `${f.name}: ${String(f.note)}` : f.name);
     const quote = (q) => {
       if (!q || typeof q !== 'object') return;
       const row = make('div', 'ask-user-context-q');
@@ -7636,15 +6690,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         for (const b of synthetic) if (!b.quiet) wrap.appendChild(buildNotice(b));
         if (synthetic.every((b) => b.quiet)) wrap.hidden = true;
       } else {
-        // Shaper (D21): the lead went to the model; the bubble shows the intent chip and the person's own text.
-        const own = splitIntentLead(row.text || '');
-        if (own.intent) {
-          const chip = make('div', 'ask-user-intent');
-          chip.append(homeIcon(doc, INTENTS[own.intent].icon, 14), make('span', null, INTENTS[own.intent].label));
-          wrap.appendChild(chip);
-        }
         // Pinpoint (#669): a message that opens with a blockquote shows it as a quote card above the bubble.
-        const { quote, rest } = parseQuotedMessage(own.text);
+        const { quote, rest } = parseQuotedMessage(row.text || '');
         if (quote) {
           const card = make('div', 'ask-user-quote');
           card.append(make('div', 'ask-user-quote-h', quote.src ? `From ${quote.src}` : 'Quoted'), make('div', 'ask-user-quote-t', quote.text));
@@ -7653,9 +6700,9 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         // Freeform chat: the quoted reply / history a chat message brought, collapsed above the person's own words.
         const chatCtx = (row.blocks || []).find((b) => b && b.kind === 'chat-context');
         if (chatCtx) wrap.appendChild(buildChatContext(chatCtx));
-        const bubbleText = quote ? rest : own.text;
+        const bubbleText = quote ? rest : (row.text || '');
         // A chat message with only a reply or files has no words of its own: no empty bubble under its context.
-        if (bubbleText || (!quote && !own.intent && !chatCtx)) wrap.appendChild(make('div', 'ask-user-bubble', bubbleText));
+        if (bubbleText || (!quote && !chatCtx)) wrap.appendChild(make('div', 'ask-user-bubble', bubbleText));
         const atts = (row.blocks || []).filter((b) => b && b.kind === 'attachment');
         if (atts.length) {
           const pills = make('div', 'extras-pills ask-user-pills');
@@ -7745,30 +6792,31 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
         if (sig === tailSig) return;
         tailSig = sig;
         const cards = inlineCards(cur);
-        const sameInline = cards.length === inline.length && cards.every((b, i) => b.id === inline[i].id);
-        if (sameInline) {
-          // Kept in place: a card swaps its element only when buildCard hands back a new one. #958: the old element
-          // may already be detached (a command card's dispose removes it), and the same element may sit in a gone
-          // row: in both cases the card goes back before its answer piece.
-          cards.forEach((b, i) => {
-            const cardEl = buildCard(b, cur);
-            if (cardEl !== inline[i].card || !wrap.contains(cardEl)) {
-              if (cardEl !== inline[i].card) inline[i].card.remove();
-              inline[i].piece.before(cardEl);
-              inline[i].card = cardEl;
-            }
-          });
+        // The cards this message already shows, in order, stay where they are: a new card (the next command of a
+        // stack) only adds its own element. Rebuilding them all re-inserted every row and group, so each new command
+        // replayed the rows' entrance and flashed the group head.
+        let keep = 0;
+        while (keep < inline.length && keep < cards.length && cards[keep].id === inline[keep].id) keep += 1;
+        // Kept in place: a card swaps its element only when buildCard hands back a new one. #958: the old element
+        // may already be detached (a command card's dispose removes it), and the same element may sit in a gone
+        // row: in both cases the card goes back before its answer piece.
+        for (let i = 0; i < keep; i += 1) {
+          const cardEl = buildCard(cards[i], cur);
+          if (cardEl !== inline[i].card || !wrap.contains(cardEl)) {
+            if (cardEl !== inline[i].card) inline[i].card.remove();
+            inline[i].piece.before(cardEl);
+            inline[i].card = cardEl;
+          }
         }
-        const last = inline.length ? inline[inline.length - 1].piece : answer;
+        const last = keep ? inline[keep - 1].piece : answer;
         while (wrap.lastChild && wrap.lastChild !== last) wrap.removeChild(wrap.lastChild);
-        if (!sameInline) {
-          while (wrap.lastChild && wrap.lastChild !== answer) wrap.removeChild(wrap.lastChild);
-          inline = cards.map((b) => {
+        if (keep !== inline.length || keep !== cards.length) {
+          inline = inline.slice(0, keep).concat(cards.slice(keep).map((b) => {
             const card = buildCard(b, cur);
             const piece = make('div', 'ask-answer');
             wrap.append(card, piece);
             return { id: b.id, card, piece };
-          });
+          }));
           renderAnswer();
         }
         paintGroups();
@@ -7778,12 +6826,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
           else if (b.kind === 'card' && !Number.isFinite(b.textAt)) wrap.appendChild(buildCard(b, cur));
         }
         if (cur.status === 'error') {
-          if (cur.errorCode === 'claude-signed-out' && typeof openClaudeSetup === 'function') {
+          if (cur.errorCode === 'claude-signed-out' && typeof openEngineSetup === 'function') {
             // The CLI's raw "Not logged in" → one line whose link opens Connect Claude Code.
             const line = make('div', 'ask-error-line', "Claude Code isn't signed in. ");
             const link = make('a', '', 'Sign in…');
             link.href = '#';
-            link.addEventListener('click', (e) => { e.preventDefault(); openClaudeSetup(); });
+            link.addEventListener('click', (e) => { e.preventDefault(); openEngineSetup('claude'); });
             line.appendChild(link);
             wrap.appendChild(line);
           } else {
@@ -7875,12 +6923,15 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     st.cardMemo = new Map();
     try {
       for (const [id, entry] of prev) if (!ids.has(id)) entry.el.remove();
+      let before = null;
       for (const row of rows) {
         const kept = prev.get(row.id);
         if (kept) {
           kept.refresh(row);                         // a rebuilt user/system row (update) stores its fresh entry itself
           if (!st.rowEls.has(row.id)) st.rowEls.set(row.id, kept);
         } else st.rowEls.set(row.id, buildMessage(row));
+        paintRunReply(row, before);                  // plan 06 C14: a silent woken reply is not drawn
+        before = row;
         // The entry animation belongs to a message this transcript has never shown (a row update() rebuilt too). The
         // ledger is written at the END of a flush, not here: see flush().
         if (!st.seenRows.has(row.id)) st.rowEls.get(row.id).el.setAttribute('data-ask-enter', '');
@@ -7903,6 +6954,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   let queueSeq = 0;   // the queue items' keys (a card's identity across repaints, for its exit and FLIP shift)
   async function loadThread(id) {
     const gen = ++loadGen;
+    ++st.designGen;   // a design refresh asked before this load never paints over its newer answer
     let res = null;
     try { res = await fetch(`/api/ask/threads/${id}`); } catch { if (gen === loadGen) abandonWant(id); return null; }
     if (gen !== loadGen || st.destroyed) return null;
@@ -7910,7 +6962,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       if (res && res.status === 404 && readStoredThread() === id) storeThread(null);
       // A routed chat that is gone (a stale link, deleted elsewhere): home, and the address says so. Any other
       // failure (a 500, a proxy error) keeps the chat on screen and gives the want back (abandonWant).
-      if (res && res.status === 404 && st.wantThread === id) { newThread({ focus: st.host !== 'dock' }); route(null, { replace: true }); }
+      if (res && res.status === 404 && st.wantThread === id) { forgetDrafts([id]); newThread({ focus: st.host !== 'dock' }); route(null, { replace: true }); }
       else abandonWant(id);
       return null;
     }
@@ -7921,7 +6973,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     // its new rows, and one never shown rises in whole. A resync or a reconnect re-loads the SAME thread and keeps it
     // too: those repaint rows the user is already reading, mid-turn.
     const switched = st.threadId !== id;
-    if (switched) { stopVoice(); st.voiceSent = null; }
+    if (switched) { stopVoice(); st.voiceSent = null; st.revealCard = null; }   // 02-4 Δ1: a reveal is its own chat's
     st.threadId = id;
     onToolScope();
     if (st.open && st.unread && st.unreadThread === id) setUnread(false);   // the dot's chat is on screen now
@@ -7930,6 +6982,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     const wasEngine = !switched && st.model ? activeEngine() : null;
     st.model = createThreadModel({ threadId: id });
     st.model.load(snap);
+    proposalHolds.serverCopy((cardId) => Boolean(st.model.findCard(cardId)));   // a resync is the server's copy (issue 6)
     syncDesign(snap.thread ? { ...snap.thread, id } : null);
     if (switched) { st.hist = { idx: -1, draft: '' }; st.suggestDismissed = null; }
     // A queue whose reply ended while this chat was not open (or while frames were missed) waits for Resume queue.
@@ -7965,6 +7018,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (snap.inFlight) { subscribe(id, { force: true }); startElapsed(); }
     repaintProgressCards({ hydrate: true });   // thread load + reconnect (onHello → resync → loadThread): re-resolve + re-hydrate every card
     if (switched) emitWatch('thread');
+    else st.widgets?.reload();                       // a reconnect's resync emits no watch: a signal lost offline is caught up
     return snap;
   }
 
@@ -7972,6 +7026,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!id) return Promise.resolve(null);
     st.wantThread = id;
     storeThread(id);
+    swapDraft(id);
     syncView();                                      // a chat that loads is a thread already: no home flash
     st.threadLoad = loadThread(id);                  // sendQuoted waits on it
     return st.threadLoad;
@@ -7983,6 +7038,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (st.destroyed || st.wantThread !== id || st.threadId === id) return;
     st.wantThread = st.threadId;                     // null = home
     storeThread(st.threadId);
+    swapDraft(draftKeyNow());
     syncView();
     route(st.threadId, { replace: true });
     // A reconnect or a seq gap during the switch skipped this chat's resync — or started one whose load the switch
@@ -8080,14 +7136,19 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       }
       st.stopBy = null;
     }
-    else if (frame.type === 'ask-message' && frame.message && typeof frame.message.text === 'string'
-      && /is waiting for your answer/.test(frame.message.text)) announce('run needs an answer');
+    else if (frame.type === 'ask-message' && frame.message && (askedNotice(frame.message) || (frame.unread && askedCard(frame.message)))) {
+      announce('run needs an answer');   // the notice of an uncarded run, or the question's own card (review cycle 1, issue 5)
+    }
     if (frame.type === 'ask-engine') applyEnginePick(frame);   // #943
   }
 
   // Settings → "Delete all chat history" broadcast (seq-less, threadId-less): every
   // row is gone server-side, so a tab still holding st.threadId would keep a dead
   // chat in memory until its next fetch 404s. Reset exactly like the "+" button.
+  const askedNotice = (m) => typeof m.text === 'string' && /is waiting for your answer/.test(m.text);
+  const askedCard = (m) => Array.isArray(m.blocks) && m.blocks.some((b) => b && b.kind === 'card' && b.state === 'proposed'
+    && b.card && b.card.type === RUN_QUESTION_TYPE);
+
   function onHistoryCleared() {
     closePopover({ focusTrigger: false });
     // The Chats column already dropped the rows (chats-column.mjs onFrame) and re-reads the list.
@@ -8096,6 +7157,19 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
 
   function pushServerFrame(frame) {
     if (st.destroyed || !frame) return;
+    // Review cycle 1, issue 6: an accepted press's hold ends with the server's next copy of its card.
+    let text = null;
+    proposalHolds.serverCopy((cardId) => {
+      if (text === null) { try { text = JSON.stringify(frame); } catch { text = ''; } }
+      return text.includes(JSON.stringify(String(cardId)));
+    });
+    // A deleted chat takes its toasts with it, in every tab; a clear that names none removed every chat's.
+    if (frame.type === 'ask-thread-deleted' || frame.type === 'ask-history-cleared') {
+      const ids = Array.isArray(frame.threadIds) ? frame.threadIds.map(chatSubject) : null;
+      if (ids) dismissSubject(ids, { doc });
+      else if (frame.type === 'ask-history-cleared') dismissSubject((s) => s.startsWith(chatSubject('')), { doc });
+      if (frame.type === 'ask-thread-deleted') return;
+    }
     if (chatsCol) chatsCol.onFrame(frame);   // #948 s2: before the ask-command branch below returns
     if (frame.type === 'ask-history-cleared') {
       // The chats it removed (every one when it names none) leave the "asked in" set, and a Chat row dot lit for one
@@ -8105,6 +7179,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       // …and so do their queues (every one when it names none).
       if (Array.isArray(frame.threadIds)) for (const id of frame.threadIds) st.queues.delete(id);
       else st.queues.clear();
+      forgetDrafts(Array.isArray(frame.threadIds) ? frame.threadIds : null);   // …and their drafts
       dropRecent(Array.isArray(frame.threadIds) ? frame.threadIds : null);   // …and the side column's Recent chats
       onChatsClosed(Array.isArray(frame.threadIds) ? frame.threadIds : null);   // …and their tool tabs (null: every chat's)
       if (st.unread && (!Array.isArray(frame.threadIds) || frame.threadIds.includes(st.unreadThread))) setUnread(false);
@@ -8133,6 +7208,10 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       }
       return;
     }
+    if (frame.type === 'ask-widgets') {                         // plan 02 C7: the chat's widgets changed; no payload
+      if (frame.threadId === threadIdNow()) st.widgets?.onSignal(frame);
+      return;
+    }
     if (THREADS_REFRESH_FRAMES.has(frame.type)) scheduleThreadsRefresh();
     // A PR fix run's card landed, or its outcome did (ui/server.mjs askPrFixRun marks the frame unread), in a chat that
     // is not on screen: the Chat row's dot, as a finished reply lights it. Any chat of this person — worca posted it.
@@ -8149,6 +7228,13 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     }
     // Defence-in-depth: the model's own threadId filter is the real router — this early return only saves an apply() call and cannot be observed from tests (the model would drop the frame identically).
     if (!st.model || frame.threadId !== st.threadId) return;
+    // The echo of the composer's own send: the message is in, so it leaves the composer as its bubble appears.
+    if (frame.type === 'ask-message' && frame.sendId && st.echo && frame.sendId === st.echo.sendId && !st.echo.cleared) {
+      st.echo.cleared = true;
+      if (st.draftFor === st.echo.owner) clearSentDraft(st.echo.quoted, st.echo.requirements);
+      else settleSentElsewhere(st.echo.owner, st.echo.text);   // the next chat is loading: the composer is its
+      updateSendStop();
+    }
     const r = st.model.apply(frame);
     if (r && r.gap) { resync(); return; }
     if (!r || !r.ok) return;
@@ -8257,21 +7343,24 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   function flush() {
     if (st.destroyed) return;
     flushExtra();
+    proposalHolds.settleEnding();   // after the cards painted the server's copies (issue 6)
     if (st.runPoked) repaintProgressCards();
     relayoutCards();
     if (st.open) void composerCards().sweep();   // a draft saved through its wizard is recorded saved
     if (st.open && describedGraphShowing()) void composerCards().describeGraphs();   // the graph wells' description footers
     applyPin();
+    st.moments?.refresh();
     updateAddons();                                  // CONTRACT §2: every render hands the add-ons the open chat
     // A row counts as SHOWN once a flush ends with it in the column. Marking it
     // inside renderTranscript() would be too early: loadThread paints once and the
     // structural flush behind it repaints immediately, and the browser only ever
     // shows the second element — a freshly loaded thread would never rise in.
     if (st.rowEls) for (const id of st.rowEls.keys()) st.seenRows.add(id);
+    revealWaiting();
   }
 
-  // #958: only the reader's own scroll (wheel, touch, a press on the transcript or its scrollbar, a key on the
-  // transcript) leaves the bottom. A scroll the browser makes after a layout change (a clamp while a card measures)
+  // #958: only the reader's own scroll UP (wheel, touch, a press on the transcript or its scrollbar, a key on the
+  // transcript) leaves the bottom; a scroll down toward an end the stream keeps moving away follows it. A scroll the browser makes after a layout change (a clamp while a card measures)
   // is not theirs. Tab, and Enter/Space on a control, count: they can scroll a card control into view.
   const USER_SCROLL_MS = 600;
   const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
@@ -8289,6 +7378,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   }
 
   function updatePinFromScroll() {
+    st.moments?.paintCurrent();
     const t = el.transcript;
     // The scroll event of our OWN pin write (applyPin, jumpToLatest) can arrive after the column grew again (a card's
     // graph laying out): that is not the user leaving the bottom — stay pinned and follow. A user scroll up from
@@ -8296,6 +7386,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (st.pinned && st.pinWrite != null && t.scrollTop >= st.pinWrite) {
       st.pinWrite = null;
       applyPin();
+      st.scrollSeen = t.scrollTop;
       return;
     }
     st.pinWrite = null;
@@ -8303,10 +7394,20 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (!userScrolling()) {                          // #958: not the reader: never unpins; reaching the bottom re-pins
       if (st.pinned) applyPin();
       else if (atBottom) { st.pinned = true; if (el.jump) el.jump.hidden = true; }
+      st.scrollSeen = t.scrollTop;
       return;
     }
-    st.pinned = atBottom;
-    if (el.jump) el.jump.hidden = st.pinned;
+    // The reader's scroll. Down (more than 1px, for a fractional scrollTop at zoom) while pinned, short of an end the
+    // stream moved further: keep following. Up, or an unknown direction: the bottom decides, as before.
+    const up = st.scrollSeen == null || t.scrollTop < st.scrollSeen - 1;
+    if (st.pinned && !atBottom && !up) {
+      applyPin();
+      if (el.jump) el.jump.hidden = true;
+    } else {
+      st.pinned = atBottom;
+      if (el.jump) el.jump.hidden = st.pinned;
+    }
+    st.scrollSeen = t.scrollTop;
   }
 
   function applyPin() {
@@ -8315,14 +7416,14 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     if (st.restoreTop != null && t.clientHeight > 0) {   // #958: a same-chat return, unpinned, once the page has a box
       const top = st.restoreTop;
       st.restoreTop = null;
-      if (!st.pinned) t.scrollTop = top;
+      if (!st.pinned) { t.scrollTop = top; st.scrollSeen = t.scrollTop; }
     }
     if (st.pinned) {
       // Only when the bottom has actually moved away. flush() runs this on EVERY
       // rAF of a stream, and an unconditional write re-snapped the scrollport on
       // each one — which is what turned a growing answer into a twitch.
       const max = t.scrollHeight - t.clientHeight;
-      if (max > 0 && t.scrollTop < max) { t.scrollTop = t.scrollHeight; st.pinWrite = t.scrollTop; }
+      if (max > 0 && t.scrollTop < max) { t.scrollTop = t.scrollHeight; st.pinWrite = t.scrollTop; st.scrollSeen = t.scrollTop; }
     }
     if (el.jump) el.jump.hidden = st.pinned;
   }
@@ -8338,6 +7439,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     change();
     const moved = control.getBoundingClientRect().top - before;
     if (moved) t.scrollTop += moved;
+    st.scrollSeen = t.scrollTop;   // the toggle's geometry is a fresh baseline, moved or not
     st.pinWrite = null;
     st.pinned = t.scrollHeight - t.scrollTop - t.clientHeight < 24;
     if (el.jump) el.jump.hidden = st.pinned;
@@ -8348,7 +7450,50 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     st.restoreTop = null;
     el.transcript.scrollTop = el.transcript.scrollHeight;
     st.pinWrite = el.transcript.scrollTop;
+    st.scrollSeen = st.pinWrite;
     if (el.jump) el.jump.hidden = true;
+  }
+
+  // ---- the moment track (chat/moments.mjs) ----------------------------------
+  /** The chat's rows, for moments.mjs to read its moments from (one per message you sent). The Chat page's own thread
+   *  only: none in the side column, on the home or in a design's chat. */
+  function momentRows() {
+    if (st.host !== 'page' || el.page.dataset.view !== 'thread' || st.designThread || !st.model || !st.rowEls) return [];
+    return st.model.messages();
+  }
+  /** A row's or a card's element while it is on the page; else null, and the track counts it absent. */
+  const onPage = (n) => (n && n.isConnected ? n : null);
+
+  const MOMENT_HIT_MS = 1400;
+  function clearMomentHit() {
+    if (!st.momentHit) return;
+    clearTimeout(st.momentHit.timer);
+    st.momentHit.el.classList.remove('chat-moment-hit');
+    st.momentHit = null;
+  }
+  /** A jump to the message in `row`: it lands 24px under the top of the view (its scroll-margin-top), and the reader
+   *  leaves the bottom, so a stream cannot pull them back. Where it lands decides that: a message of the last screenful,
+   *  or a chat that fits the view, can only land at the bottom, so the reader stays at the latest (no scroll would come
+   *  to pin them again). Its bubble takes the focus and a ring; a message with no bubble (only a quote) takes them on
+   *  the row. */
+  function revealMoment(row) {
+    const t = el.transcript;
+    const max = Math.max(0, t.scrollHeight - t.clientHeight);
+    const margin = parseFloat(win.getComputedStyle(row).scrollMarginTop) || 0;
+    const to = Math.min(max, Math.max(0, row.getBoundingClientRect().top - t.getBoundingClientRect().top + t.scrollTop - margin));
+    st.pinned = max - to < 24;                       // updatePinFromScroll's "at the bottom"
+    st.pinWrite = null;
+    st.restoreTop = null;
+    noteScrollIntent();                              // the scroll is the reader's own
+    if (el.jump) el.jump.hidden = st.pinned;
+    const target = row.querySelector(':scope > .ask-user-bubble') || row;
+    if (!target.hasAttribute('tabindex') && target.tabIndex < 0) target.setAttribute('tabindex', '-1');
+    target.focus({ preventScroll: true });
+    row.scrollIntoView({ block: 'start', behavior: motionOk() ? 'smooth' : 'auto' });
+    clearMomentHit();
+    void target.offsetWidth;                         // the same message again: restart the fade
+    target.classList.add('chat-moment-hit');
+    st.momentHit = { el: target, timer: setTimeout(clearMomentHit, MOMENT_HIT_MS) };
   }
 
   // ---- composer add-ons (worca Chat CONTRACT §2) ----------------------------
@@ -8374,6 +7519,40 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     setPlaceholder: (text) => { st.basePlaceholder = typeof text === 'string' && text ? text : INPUT_PLACEHOLDER; updateSuggestion(); },
     focus: () => focusComposer(),
     announce: (text) => announce(text),
+    /** The bottom row's slot for an add-on's own buttons (after the model, before the voice control and Send). */
+    get endEl() { return el.addonEndSlot; },
+    /** An add-on put a control in the bar or took one out: the end slot shows only while it holds a node, its titled
+     *  buttons (a node, or a child of it) take the row's styled tip, and the bar fits again. The add-on owns its nodes,
+     *  so no title is given back. */
+    refit: () => {
+      const end = el.addonEndSlot;
+      end.hidden = !end.childElementCount;
+      for (const node of end.children) {
+        for (const btn of [node, ...node.children]) {
+          const title = btn.tagName === 'BUTTON' ? btn.getAttribute('title') : null;
+          if (title) setTip(btn, title);
+        }
+      }
+      if (el.fitBar) el.fitBar();
+    },
+    attachedFiles: () => st.pendingFiles.length,     // how many files the composer holds
+    /** The composer's files as a fresh array of { name, dataBase64 }: an add-on that takes the send hands them on (a new
+     *  design keeps them for its first message). */
+    attachedFileData: () => st.pendingFiles.map(({ name, dataBase64 }) => ({ name, dataBase64 })),
+    /** The add-on's send went through: the files it took (the `attachedFileData` it read) left with it, so their chips go; a file
+     *  attached while the send was in flight stays. A failed or canceled send keeps them all. Without a list, every file goes. */
+    clearAttachedFiles: (sent) => {
+      if (!st.pendingFiles.length) return;
+      if (Array.isArray(sent)) {
+        const left = [...st.pendingFiles];
+        for (const f of sent) {
+          const i = left.findIndex((p) => p.name === f.name && p.dataBase64 === f.dataBase64);
+          if (i >= 0) left.splice(i, 1);
+        }
+        st.pendingFiles = left;
+      } else st.pendingFiles = [];
+      renderChips();
+    },
   };
   function mountAddons() {
     for (const addon of composerAddons()) {
@@ -8444,7 +7623,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   // MCP registry §9.4: in Auto the page is the scope, so a route change re-previews the picker.
   const onHashChange = () => { onPageChange(); if (!st.scope.pinned) scheduleMcpRefresh(); };
   win.addEventListener('hashchange', onHashChange);
-  // The rail, the history column and the run panel change the conversation column's width with no window
+  win.addEventListener('pagehide', saveDraft);      // a reload or a closed tab keeps the last keys
+  // The rail, the history column and the widgets column change the conversation column's width with no window
   // resize; observe the column itself (guarded: jsdom has no ResizeObserver — P5's idiom). The transcript column
   // too: a card that grows after the flush that pinned it (a graph laying out, P3's card answering the run store)
   // must not leave a pinned transcript short of the bottom.
@@ -8471,6 +7651,41 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     }
   }
 
+  // The moment track sits beside the scroller, never in it: it stays put, and renderTranscript's cleanup of the column
+  // cannot take it. Mounted after the panel's own observers: it watches the conversation too, with its own.
+  st.moments = mountMomentTrack({ doc, win, host: el.convo, scroller: el.transcript, column: el.transcriptCol, dock: el.chatDock,
+    rows: momentRows, rowEl: (id) => onPage(st.rowEls?.get(id)?.el), cardEl: (id) => onPage(st.cardEls?.get(id)?.el),
+    live: () => st.model?.live() || null, busy: () => !!st.model?.inFlight(), reveal: revealMoment, now, raf });
+  // The track lies over the transcript's gutter but outside the scroller: a wheel there scrolls the transcript too.
+  st.moments.el.addEventListener('wheel', (e) => {
+    if (e.ctrlKey) return;                           // a pinch zoom
+    noteScrollIntent();
+    el.transcript.scrollTop += e.deltaY * (e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.transcript.clientHeight : 1);
+  }, { passive: true });
+
+  // The chat's widgets (plan 02 C7, C8): app.js's host paints the aside; the panel tells it the chat, the view and every
+  // change of the page's width; the chip's slot, the head's slot and the scrim are the sheet's (02-3).
+  const widgetsCtx = {
+    doc, win,
+    threadId: () => threadIdNow(),
+    view: () => el.page.dataset.view,
+    host: () => st.host,
+    chatsPushWidth: () => (historyOpen() && !overlayMode() ? el.history.getBoundingClientRect().width : 0),
+    watch: (fn) => watch(fn),
+    announce: (text) => announce(text),
+    attachment: (id) => {
+      const a = (st.model ? st.model.attachments() : []).find((x) => x && x.id === id);
+      return a ? { id: a.id, name: a.name, bytes: a.bytes, kind: a.kind, mime: a.mime } : null;
+    },
+    revealCard: (cardId) => revealCard(cardId),
+    revealQuestion: (ref) => revealQuestion(ref),   // chat flow C12: a run card's Answer
+    revealNode: (node) => revealNode(node),         // the agents line's jump to a run's anchor
+    closeChats: () => { if (historyOverlayOpen()) setHistoryOpen(false, { persist: false }); },   // the sheet opens alone
+  };
+  st.widgets = chatWidgets ? chatWidgets.mount({ page: el.page, column: el.widgets, scrim: el.widgetsScrim || null,
+    chip: el.widgetsChip || null, head: el.widgetsHead || null, strip: el.liveStrip || null, live: el.headLive || null,
+    agents: el.agentsLine || null }, widgetsCtx) : null;
+
   function destroy() {
     if (st.destroyed) return;
     st.destroyed = true;
@@ -8493,11 +7708,15 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     win.removeEventListener('blur', onScrollRelease);
     win.removeEventListener('resize', onWinResize);
     win.removeEventListener('hashchange', onHashChange);
+    win.removeEventListener('pagehide', saveDraft);
+    if (st.moments) st.moments.destroy();
+    clearMomentHit();
+    st.widgets?.destroy();
+    st.widgets = null;
     if (dockRo) { dockRo.disconnect(); dockRo = null; }
     if (clearRo) { clearRo.disconnect(); clearRo = null; }
     if (el.scopeRo) { el.scopeRo.disconnect(); el.scopeRo = null; }
     if (st.runTick) { clearInterval(st.runTick); st.runTick = null; }
-    if (st.runUnsub) { try { st.runUnsub(); } catch { /* ignore */ } st.runUnsub = null; }
     refChips.destroy();
     fileLinks.destroy();
     pruneCardEls();                                  // every card graph mount and its ResizeObserver goes with the sheet
@@ -8555,16 +7774,30 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     scope: () => ({ pinned: !!st.scope?.pinned, projectKey: st.scope?.projectKey || null, workspaceId: st.scope?.workspaceId || null }),
     setHistoryOpen: (open, opts) => setHistoryOpen(open, opts),
     unreadThreadId: () => (st.unread ? st.unreadThread : null),
-    contextChanged: () => onHashChange(),           // P4: the run panel's run changed with no hashchange (replaceState)
+    contextChanged: () => onHashChange(),           // the page context changed with no hashchange (replaceState)
     pageChanged: () => onPageChange(),              // Ask worca beside the page: a Details tab or a Diff file changed (no hashchange)
-    startDesign,                                    // #chat/new/design: a new design chat
-    /** The chat `threadId` got a design (start_design) or lost it (a delete): its design mounts or goes. */
+    /** The chat `threadId`'s active design changed (start_design, a switch, a delete): with none left its design goes
+     *  at once; else the chat is read again and its active design shows (refreshDesign). */
     setDesign(threadId, designId) {
       if (st.destroyed || !threadId || st.threadId !== threadId) return;
-      syncDesign({ id: threadId, designId: typeof designId === 'string' && designId ? designId : null });
+      if (typeof designId === 'string' && designId) { void refreshDesign(threadId); return; }
+      ++st.designGen;   // a refresh read before the delete never brings the design back
+      // No design left: its Design tabs close (app.js designTabs.sync); the flag off mounts and asks nothing.
+      if (designChat && designChat.enabled?.() !== false) { try { designChat.syncTabs?.(threadId, [], { cleared: true }); } catch { /* the page's own trouble */ } }
+      syncDesign({ id: threadId, designId: null });
     },
+    /** Make design `designId` chat `threadId`'s active one (the Design tab in front): focusDesign. */
+    focusDesign: (threadId, designId) => focusDesign(threadId, designId),
+    /** Read chat `threadId` again and show its active design (a delete in this tab, a frame). */
+    refreshDesign: (threadId) => refreshDesign(threadId),
+    /** Chat `id` is not the chat on screen yet (it loads) and its chats-list row has a design. The chat on screen
+     *  answers through its mounted design (app.js designStudio). */
+    designChatLoading: (id) => typeof id === 'string' && !!id && st.threadId !== id && !!chatsCol && chatsCol.hasDesign(id),
+    /** The design flag flipped: a stored Designs view reads as All while it is off (chats-column.mjs refreshFlags). */
+    refreshChatFlags() { chatsCol?.refreshFlags(); },
     setHost,                                        // Ask worca beside the page: 'page' (the Chat section) or 'dock' (the side column)
     host: () => st.host,
+    runsChanged: () => { if (chatsCol) chatsCol.runsChanged(); },   // a run moved: the runs under the chats repaint
     appendToComposer,
     addFiles: (files) => addFiles(files),           // Pick element (issue 1064 slice 3): files the "+" checks take, as chips
     setQuote,
@@ -8572,9 +7805,11 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     pushServerFrame,
     refreshCommandCards,
     refreshAnswers: () => rerenderAnswers(),      // the chat links setting changed: answers render again
+    pickAddedModel,                               // a model added from the picker's More harnesses becomes the pick
     onHello,
     ownsKey,
     setScope: (scope) => setScopeFromApi(scope),
+    revealCard,                                     // plan 05 (C11): a card of the open chat, scrolled to and focused; false when not on screen
     optionsChanged: () => { st.cardOptions = null; },   // projects-changed / workspaces-changed: the next read refetches
     contextSnapshot,                                // the tool panel Overview (issue 1064): its Context, Environment and Background
     contextActions,

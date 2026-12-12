@@ -75,8 +75,7 @@ export async function decideAsk(q, env) {
         rationale: r.decision === 'retry' ? `retry ${attempts + 1} of ${RECOVERY_MAX_AUTO_ATTEMPTS} after a pause` : `the step failed ${attempts + 1} times; worca does not retry further while you are away`, reversible: true, meta: { cls } } };
     }
     case 'plan': {
-      // On a Shaper run every stop is answered the way a person may; elsewhere the rule is unchanged (planRule).
-      const r = planRule(q, { shaped: env.shaped === true });
+      const r = planRule(q);
       if (!r) return null;
       return { payload: r.payload, record: { choice: r.payload.decision, strategy: 'rule', confidence: null, flagged: r.flagged, rationale: r.reason,
         reversible: r.payload.decision !== 'approve', ...(r.questions ? { questions: r.questions } : {}), meta: { ask: r.ask } } };

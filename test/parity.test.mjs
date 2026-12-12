@@ -2,14 +2,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, readFileSync, writeFileSync, existsSync, cpSync, symlinkSync, rmSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { encodePNG } from '../assets/promo-kit/tools/analyze.mjs';
 import { packJsonPaths } from '../tools/check-pack.mjs';
 import { parseArgs, main, compareDirs } from '../tools/parity.mjs';
 import { chromePath } from '../tools/parity/flows.mjs';
 import { EXPECTED_SHOTS, FLOW_NAMES } from '../tools/parity/compare.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const ROOT = resolve(new URL('..', import.meta.url).pathname);
 
@@ -52,7 +52,7 @@ test('crawl: --workers defaults to 4; --b-screens adds a screen-level target', (
 });
 
 test('compareDirs: one changed colour is a visual difference with a diff PNG and fails', () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-cmp-'));
+  const out = tmpDir('parity-cmp-');
   fakeSnapshotDir(join(out, 'a'), 0); fakeSnapshotDir(join(out, 'b'), 200);
   const r = compareDirs(join(out, 'a'), join(out, 'b'), out);
   assert.equal(r.visualDiffs.length, 1);
@@ -61,7 +61,7 @@ test('compareDirs: one changed colour is a visual difference with a diff PNG and
 });
 
 test('compareDirs: a shot missing on either side is reported, not thrown', () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-cmp-'));
+  const out = tmpDir('parity-cmp-');
   fakeSnapshotDir(join(out, 'a'), 0); fakeSnapshotDir(join(out, 'b'), 0);
   rmSync(join(out, 'a', 'shots', '0.png'));
   const snapB = JSON.parse(readFileSync(join(out, 'b', 'snapshot.json'), 'utf8'));
@@ -74,7 +74,7 @@ test('compareDirs: a shot missing on either side is reported, not thrown', () =>
 });
 
 test('compareDirs: shots are read from the snapshot dir, so a copied snapshot with a shot removed reports it missing', () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-cmp-'));
+  const out = tmpDir('parity-cmp-');
   fakeSnapshotDir(join(out, 'a'), 0); fakeSnapshotDir(join(out, 'b'), 0);
   cpSync(join(out, 'a'), join(out, 'copy'), { recursive: true });
   rmSync(join(out, 'copy', 'shots', '1.png'));
@@ -83,7 +83,7 @@ test('compareDirs: shots are read from the snapshot dir, so a copied snapshot wi
 });
 
 test('main compare: identical snapshots exit 0; 5 samples with B 30% slower exit 1 (timing gate wired end to end)', async () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-cmp-'));
+  const out = tmpDir('parity-cmp-');
   fakeSnapshotDir(join(out, 'a'), 0, { bootMs: [1000, 1000, 1000, 1000, 1000] });
   fakeSnapshotDir(join(out, 'b'), 0, { bootMs: [1000, 1000, 1000, 1000, 1000] });
   fakeSnapshotDir(join(out, 'slow'), 0, { bootMs: [1300, 1300, 1300, 1300, 1300] });
@@ -101,7 +101,7 @@ test('npm pack ships no harness file and no flaky register', () => {
 
 // A child process: only an exiting CLI proves that no server child (or browser) was left alive to hold its event loop.
 test('run with a missing Chrome stops every started target and exits 1 instead of hanging', { timeout: 180_000 }, () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-nochrome-'));
+  const out = tmpDir('parity-nochrome-');
   const r = spawnSync(process.execPath, ['--disable-warning=ExperimentalWarning', join(ROOT, 'tools', 'parity.mjs'),
     'run', '--a', 'tree:.', '--b', 'tree:.', '--out', out, '--quick'],
   { cwd: ROOT, env: { ...process.env, CHROME_BIN: join(out, 'no-chrome') }, encoding: 'utf8', timeout: 150_000, killSignal: 'SIGKILL' });
@@ -114,7 +114,7 @@ const e2e = process.env.WORCA_PARITY_E2E === '1' && chrome;
 const skip = !e2e && 'set WORCA_PARITY_E2E=1 (and have Chrome) to run the browser self-run';
 
 test('dev against itself: 0 route, visual and flow differences; 18 shots; signed-out complete; no leaked values', { skip, timeout: 900_000 }, async () => {
-  const out = mkdtempSync(join(tmpdir(), 'parity-out-'));
+  const out = tmpDir('parity-out-');
   const code = await main(['run', '--a', 'tree:.', '--b', 'tree:.', '--out', out, '--quick'], { log: () => {} });
   const r = JSON.parse(readFileSync(join(out, 'report.json'), 'utf8'));
   assert.deepEqual([r.routeDiffs.length, r.visualDiffs.length, r.failedFlows.length, r.signedOutProblems.length, r.problems.length], [0, 0, 0, 0, 0]);
@@ -132,7 +132,7 @@ test('dev against itself: 0 route, visual and flow differences; 18 shots; signed
 
 /** A copy of this tree (node_modules linked) with one edit; `edit(copyRoot)` changes one file. */
 function mutatedCopy(edit) {
-  const copy = mkdtempSync(join(tmpdir(), 'parity-mut-'));
+  const copy = tmpDir('parity-mut-');
   cpSync(ROOT, copy, { recursive: true, filter: (src) => !/\/(node_modules|\.git)(\/|$)/.test(src) });
   symlinkSync(join(ROOT, 'node_modules'), join(copy, 'node_modules'), 'dir');
   edit(copy);
@@ -140,7 +140,7 @@ function mutatedCopy(edit) {
 }
 const edit = (file, fn) => { const s = readFileSync(file, 'utf8'); const t = fn(s); assert.notEqual(t, s, `${file} edited`); writeFileSync(file, t); };
 async function runAgainst(copy) {
-  const out = mkdtempSync(join(tmpdir(), 'parity-out-'));
+  const out = tmpDir('parity-out-');
   const code = await main(['run', '--a', 'tree:.', '--b', `tree:${copy}`, '--out', out, '--quick'], { log: () => {} });
   return { code, r: JSON.parse(readFileSync(join(out, 'report.json'), 'utf8')) };
 }
@@ -160,14 +160,14 @@ test('route only: a copy tree with one route renamed reports only-in-a and only-
   assert.deepEqual([r.visualDiffs.length, r.failedFlows.length], [0, 0]);
 });
 
-test('visual only: one colour on one element (the run status word) is a visual difference on History and the live run only, exit 1', { skip, timeout: 900_000 }, async () => {
+test('visual only: one colour on one element (the run state word) is a visual difference on History and the live run only, exit 1', { skip, timeout: 900_000 }, async () => {
   const copy = mutatedCopy((c) => edit(join(c, 'ui', 'public', 'style.css'),
-    (s) => `${s}\n.run-status-word{color:#ff0000 !important}\n`));
+    (s) => `${s}\n.run-state-word{color:#ff0000 !important}\n`));
   const { code, r } = await runAgainst(copy);
   assert.equal(code, 1);
   assert.equal(r.routeDiffs.length, 0);
   assert.ok(r.visualDiffs.length > 0);
-  assert.deepEqual([...new Set(r.visualDiffs.map((v) => v.page))].sort(), ['history', 'live-run']);   // both show the run status card
+  assert.deepEqual([...new Set(r.visualDiffs.map((v) => v.page))].sort(), ['history', 'live-run']);   // both show the run's state line
   assert.ok(r.visualDiffs.every((v) => v.pixels > 0 && v.pixels < 1280 * 800 * 0.01), 'a small region, not the whole page');
 });
 
@@ -184,7 +184,7 @@ test('CI-image parity is its own workflow: docker:A (branch) vs docker:B (split 
   assert.match(wf, /fetch-depth: 0/, 'readiness split clones HEAD with git clone --shared');
   assert.match(wf, /tools\/readiness\.mjs split --rev HEAD --splitter-rev HEAD --out "\$RUNNER_TEMP\/split"/);
   assert.match(wf, /WORCA_TARBALL=docker\/\.pack\/worca-app-split\.tgz/);
-  assert.ok(wf.includes('npm run parity -- run --a docker:ghcr.io/sinishadjukic/worca:ci --b docker:ghcr.io/sinishadjukic/worca:ci-split --out "$RUNNER_TEMP/parity-docker" --no-timing-gate'));
+  assert.ok(wf.includes('npm run parity -- run --a docker:ghcr.io/worca-org/worca:ci --b docker:ghcr.io/worca-org/worca:ci-split --out "$RUNNER_TEMP/parity-docker" --no-timing-gate'));
   assert.ok(wf.includes('npm run parity -- run --a tree:. --b package:. --out "$RUNNER_TEMP/parity-pkg" --no-timing-gate'));
   assert.doesNotMatch(wf, /--a tree:\S+ --b docker:/, 'the host tree is never compared with a container: the environments differ');
   assert.doesNotMatch(wf, /continue-on-error/);

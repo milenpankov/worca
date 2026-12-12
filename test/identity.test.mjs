@@ -3,7 +3,8 @@
 // header, then the operator's name, then 'local'. Nothing is ever guessed.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { resolveIdentity, startedByOf, prAttributionFooter } from '../src/core/identity.mjs';
+import * as identity from '../src/core/identity.mjs';
+import { resolveIdentity, startedByOf } from '../src/core/identity.mjs';
 
 const req = ({ user, headers = {} } = {}) => ({ worcaUser: user, headers });
 
@@ -32,9 +33,8 @@ test('values that could break a line or markup are refused, not cleaned up', () 
   assert.equal(resolveIdentity(req({ headers: { 'x-user': ['one@example.com', 'two@example.com'] } }), { WORCA_IDENTITY_HEADER: 'X-User' }).name, 'one@example.com');
 });
 
-test('the PR footer names the person, and nobody for local or unknown', () => {
-  assert.equal(prAttributionFooter('ada@example.com'), '\n\n---\nStarted by ada@example.com via worca');
-  for (const none of ['local', null, undefined, '', 'a\nb']) assert.equal(prAttributionFooter(none), '');
+test('no PR footer helper: PR bodies name nobody', () => {
+  assert.equal('prAttributionFooter' in identity, false);
 });
 
 test('actorOf, isSharedIdentity and chatActor', async () => {
@@ -59,4 +59,17 @@ test('actorLabel / byActor: the name an audit line shows, nothing for local or j
     assert.equal(actorLabel(none), '');
     assert.equal(byActor(none), '');
   }
+});
+
+test('startOrigin: a request, an in-process start, a fired ticket and Run now each name their own starter and source', () => {
+  const r = req({ user: { email: 'ada@example.com' } });
+  const none = { startedBy: null, startedBySource: null };
+  assert.deepEqual(identity.startOrigin(r, {}, {}), { startedBy: 'ada@example.com', startedBySource: 'access' });
+  assert.deepEqual(identity.startOrigin({ headers: {}, _startedBy: 'bob@example.com', _startedBySource: 'header' }, {}, {}), { startedBy: 'bob@example.com', startedBySource: 'header' });
+  assert.deepEqual(identity.startOrigin({ headers: {}, _startedBy: 'pr-watch' }, {}, {}), { startedBy: 'pr-watch', startedBySource: null });
+  const stored = { startedBy: 'cy@example.com', startedBySource: 'header' };
+  assert.deepEqual(identity.startOrigin(r, { internal: {}, stored }, {}), stored, 'a timer firing credits the scheduler');
+  assert.deepEqual(identity.startOrigin(r, { internal: { runNowBy: 'di@example.com' }, stored }, {}), { startedBy: 'di@example.com', startedBySource: null }, 'never the other person\'s source');
+  assert.deepEqual(identity.startOrigin(r, { internal: {}, stored: {} }, {}), none);
+  assert.deepEqual(identity.startOrigin(r, { internal: {}, stored: { ...stored, startedBySource: 'bogus' } }, {}), { startedBy: 'cy@example.com', startedBySource: null });
 });

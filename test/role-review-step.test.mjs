@@ -12,8 +12,8 @@ import {
   isRequirementConcern,
 } from '../src/shared/graph/role-review-step.mjs';
 import { dispositionsBlock } from '../src/shared/review/findings.mjs';
-import { PERSPECTIVE_ROLE_CHECKLIST } from '../src/shared/shape/role-review.mjs';
-import { PERSPECTIVES } from '../src/shared/shape/perspectives.mjs';
+import { PERSPECTIVE_ROLE_CHECKLIST } from '../src/shared/review/role-review.mjs';
+import { PERSPECTIVES } from '../src/shared/review/perspectives.mjs';
 
 const CS = [{ key: 'correctness', label: 'Correctness' }, { key: 'security', label: 'Security', model: 'claude-haiku-4-5' }];
 const SPEC = { roles: CS, source: 'declared', target: 'plan', sink: 'refiner' };
@@ -150,9 +150,8 @@ test('findingsMarkdown names what each target reviewed with its reviewedHead', (
   }
 });
 
-test('the role-review bind, finish and revise-target bodies read the target table, never a literal plan or a target compare', () => {
+test('the role-review bind and finish bodies read the target table, never a literal plan or a target compare', () => {
   const orch = readFileSync(new URL('../src/core/orchestrator.mjs', import.meta.url), 'utf8');
-  const sched = readFileSync(new URL('../src/core/graph/scheduler.mjs', import.meta.url), 'utf8');
   const method = (src, re) => {
     const m = re.exec(src);
     assert.ok(m, `found ${re}`);
@@ -163,7 +162,6 @@ test('the role-review bind, finish and revise-target bodies read the target tabl
   const bodies = {
     _rolePlanBinding: method(orch, /\n {2}_rolePlanBinding\(/),
     _finishRoleReview: method(orch, /\n {2}async _finishRoleReview\(/),
-    reviseTargetOf: method(sched, /\n {2}function reviseTargetOf\(/),
   };
   for (const [name, b] of Object.entries(bodies)) {
     assert.doesNotMatch(b, /target ===/, `${name}: no target compare`);
@@ -275,4 +273,36 @@ test('secondOpinion: names a declared role (or a provider role); normalized only
   const picked = { source: 'picked', target: 'plan', checklist: 'perspectives', sink: 'refiner' };
   assert.equal(roleReviewOf({ roleReview: { ...picked, secondOpinion: 'product' } }).secondOpinion, 'product', 'a provider role');
   assert.match(roleReviewIssues({ roleReview: { ...picked, secondOpinion: 'nobody' } })[0], /^roleReview\.secondOpinion "nobody" names no role of this review \(roles: product, /);
+});
+
+// Small runs B3 (D5): a picked role the node does not declare still runs when the provider names it.
+// The requirements review's node config as the old wf_shape_req had it (its constant left in plan 08, 08-12a).
+test('runningRoles: a requirements review runs a picked Compliance; without it, or without pickedRole, as today', () => {
+  const spec = roleReviewOf({ roleReview: { source: 'picked', target: 'requirements', checklist: 'requirements', sink: 'refiner' } });
+  assert.deepEqual(runningRoles(spec, ['product', 'compliance']).map((r) => [r.key, r.label]), [['product', 'Product'], ['compliance', 'Compliance']]);
+  assert.deepEqual(runningRoles(spec, ['product']).map((r) => r.key), ['product']);
+  assert.equal(typeof ROLE_CHECKLISTS.requirements.pickedRole, 'function');
+  // A provider without pickedRole (the coverage checklist) and no provider at all: the declared roles only, as today.
+  assert.equal(ROLE_CHECKLISTS.coverage.pickedRole, undefined);
+  const declared = { roles: [{ key: 'product', label: 'Product' }], source: 'picked', target: 'requirements', sink: 'refiner' };
+  assert.deepEqual(runningRoles(declared, ['product', 'compliance']).map((r) => r.key), ['product'], 'no provider: declared roles only');
+});
+
+test('C4 (D9): roleRecord keeps `proposed` only with a kept requirement, clipped to 300', () => {
+  const r = roleRecord(CS[0], 1, { issues: [
+    { severity: 'major', title: 'a', fix: 'f', requirement: 'R-po-1', proposed: `  ${'x'.repeat(320)}  ` },
+    { severity: 'major', title: 'b', fix: 'f', requirement: 'R-zz-9', proposed: 'y' },
+    { severity: 'major', title: 'c', fix: 'f', proposed: 'z' },
+    { severity: 'major', title: 'd', fix: 'f', requirement: 'R-po-1', proposed: '   ' }] }, [], AGREED);
+  assert.equal(r.findings[0].proposed, 'x'.repeat(300));
+  assert.equal('proposed' in r.findings[1], false);
+  assert.equal('proposed' in r.findings[2], false);
+  assert.equal('proposed' in r.findings[3], false);
+  const ml = roleRecord(CS[0], 1, { issues: [{ severity: 'major', title: 'e', fix: 'f', requirement: 'R-po-1', proposed: 'a\n- R-po-9: b\r\n\nc' }] }, [], AGREED);
+  assert.equal(ml.findings[0].proposed, 'a - R-po-9: b c', 'one line');
+});
+
+test('roleReviewOf keeps a role\'s engine', () => {
+  const rr = roleReviewOf({ roleReview: { roles: [{ key: 'qa', label: 'QA', model: 'gpt-5.5', engine: 'codex' }], source: 'declared', target: 'plan', sink: 'refiner' } });
+  assert.deepEqual(rr.roles[0], { key: 'qa', label: 'QA', model: 'gpt-5.5', engine: 'codex' });
 });

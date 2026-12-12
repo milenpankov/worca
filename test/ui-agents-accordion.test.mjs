@@ -5,9 +5,11 @@
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { readFileSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { useDomRelease } from './helpers/jsdom-release.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { lastToast } from './helpers/feedback.mjs';
 import { readIndexHtml } from '../src/core/read-index-html.mjs';
 
 // Release each booted window after its test (see test/helpers/jsdom-release.mjs).
@@ -286,6 +288,31 @@ test('Save-as-defaults PATCHes every row\'s effective config onto the workflow, 
   assert.ok(sink.some((c) => c.method === 'DELETE' && c.url.includes('/api/config/workflow')), 'overrides not cleared');
 });
 
+test('Save-as-defaults with a version in use: the draft gets the defaults, the project keeps its picks, and the hint says so', async () => {
+  const sink = [];
+  const config = { workflows: { wf_t: { nodes: { n0: { model: 'claude-haiku-4-5', effort: 'high' } }, feedbacks: {} } } };
+  // GET /api/workflows/:id?use=live carries versionNo once a version is in use (flag workflowTests on).
+  const { window } = await boot({ fetchHandler: apiFetch({ config, sink, workflow: { ...WF_TUNED, versionNo: 2 } }) });
+  await openTuned(window);
+  window.document.querySelector('#agentsPromote').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await tick(); await tick(); await tick();
+  assert.ok(sink.some((c) => c.method === 'PATCH' && /\/defaults$/.test(c.url)), 'the defaults still go into the draft');
+  assert.equal(sink.some((c) => c.method === 'DELETE' && c.url.includes('/api/config/workflow')), false,
+    'the project picks are kept: new runs use the version in use, which does not have these defaults');
+  assert.equal(lastToast(window.document)?.title, 'Saved to your draft. New runs keep these picks until you use a new version.');
+});
+
+test('Save-as-defaults without a version in use (versionNo null): exactly as before, the picks are cleared and no hint', async () => {
+  const sink = [];
+  const config = { workflows: { wf_t: { nodes: { n0: { model: 'claude-haiku-4-5', effort: 'high' } }, feedbacks: {} } } };
+  const { window } = await boot({ fetchHandler: apiFetch({ config, sink, workflow: { ...WF_TUNED, versionNo: null } }) });
+  await openTuned(window);
+  window.document.querySelector('#agentsPromote').dispatchEvent(new window.Event('click', { bubbles: true }));
+  await tick(); await tick(); await tick();
+  assert.ok(sink.some((c) => c.method === 'DELETE' && c.url.includes('/api/config/workflow')), 'overrides cleared');
+  assert.equal(lastToast(window.document), null);
+});
+
 test('the built-in Default workflow cannot promote defaults (it has no row to store them)', async () => {
   const config = { steps: { planner: { model: 'claude-opus-4-8' } } };
   const { window } = await boot({ fetchHandler: apiFetch({ config }) });
@@ -505,19 +532,21 @@ test('resolveNodeTunables is the ONE resolution rule shared by the v1 and v2 row
 
 test('buildRoleRows: one row per declared role of a role-review node, labelled by node and role; none on Default', async () => {
   const { buildNodeConfigRows, buildRoleRows } = await import('../ui/public/node-tunables.mjs');
-  const { GRAPH_SHAPE_WORKFLOW, GRAPH_DEFAULT_WORKFLOW } = await import('../src/core/graph/builtin-workflows.mjs');
+  const { GRAPH_DEFAULT_WORKFLOW } = await import('../src/core/graph/builtin-workflows.mjs');
+  // The old wf_shape graph as data (its constant left in plan 08, 08-12a): a picked plan role review and three code roles.
+  const PLAN_ROLES = JSON.parse(readFileSync(new URL('./fixtures/plan-roles-workflow.json', import.meta.url), 'utf8'));
   const { loadAgentRegistry } = await import('../src/core/agent-registry.mjs');
-  const { PERSPECTIVES } = await import('../src/shared/shape/perspectives.mjs');
+  const { PERSPECTIVES } = await import('../src/shared/review/perspectives.mjs');
   const reg = loadAgentRegistry(undefined, { userAgentsDir: null });
   const runConfig = { nodes: { n_roles: { roles: { security: { model: 'claude-haiku-4-5', effort: 'high' }, qa: { effort: 'max' } } } } };
-  const rows = buildRoleRows(GRAPH_SHAPE_WORKFLOW, buildNodeConfigRows(GRAPH_SHAPE_WORKFLOW, reg, runConfig), runConfig);
+  const rows = buildRoleRows(PLAN_ROLES, buildNodeConfigRows(PLAN_ROLES, reg, runConfig), runConfig);
   assert.equal(rows.length, PERSPECTIVES.length + 3, 'every declared role, ticked or not, plus the three code roles (#990 slice 4)');
   assert.deepEqual(rows.map((r) => r.label), [...PERSPECTIVES.map((p) => `Plan Review · ${p.label}`),
     'Review Implementation · Correctness', 'Review Implementation · Security', 'Review Implementation · Project fit']);
   assert.deepEqual(rows.map((r) => r.nodeId), [...PERSPECTIVES.map(() => 'n_roles'), 'n_review', 'n_review', 'n_review']);
   const by = Object.fromEntries(rows.filter((r) => r.nodeId === 'n_roles').map((r) => [r.roleKey, r]));
   assert.deepEqual(by.architect, { nodeId: 'n_roles', roleKey: 'architect', label: 'Plan Review · Architect', model: '', effort: '', def: { model: '', effort: '' } }, "'' = the node's setting");
-  assert.deepEqual(by.product.def, { model: '', effort: '' }, 'the built-in pins no role model: its second opinion is a factory default');
+  assert.deepEqual(by.product.def, { model: '', effort: '' }, 'the graph pins no role model: its second opinion is a factory default');
   assert.deepEqual(by.security.def, { model: 'claude-haiku-4-5', effort: 'high' }, 'the project layer wins');
   assert.deepEqual(by.qa.def, { model: '', effort: 'max' }, 'an effort-only project pick');
   const def = buildRoleRows(GRAPH_DEFAULT_WORKFLOW, buildNodeConfigRows(GRAPH_DEFAULT_WORKFLOW, reg, { nodes: {} }), { nodes: {} });

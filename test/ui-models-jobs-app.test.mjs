@@ -345,8 +345,8 @@ test('7: flags repaint rows: Requirements re-reads the settings; Run naming and 
   await settle();
   assert.ok(count(calls, 'GET /api/settings') > reads, 'the flag re-reads the settings (its default comes only while on)');
   assert.equal(jobRow(doc, interview).querySelector('.mdl-job-name').textContent, 'Requirements interview');
-  assert.equal(rowText(doc, interview), 'Opus 5.5 (default)');
-  assert.equal(rowEffort(doc, interview), ' · medium (default)');
+  assert.equal(rowText(doc, interview), 'The default model');
+  assert.equal(rowEffort(doc, interview), '', 'it follows Everyday tasks: no per-job default effort shown');
   const before = count(calls, 'GET /api/settings');
   applyFlags({ smartRunNaming: true }, doc);
   await settle(2);
@@ -514,7 +514,7 @@ test('14: Command summaries sits under Helper jobs while its flag is on, with it
   applyFlags({ commandSummaries: true }, doc);
   await settle();
   assert.equal(jobRow(doc, id).querySelector('.mdl-job-name').textContent, 'Command summaries');
-  assert.equal(rowText(doc, id), 'Opus 5.5 (default)', 'the cheapest ready Claude model');
+  assert.equal(rowText(doc, id), 'The default model', 'it follows Quick jobs: no per-job built-in');
   assert.equal(rowEffort(doc, id), '', 'it inherits the model only');
 });
 
@@ -769,4 +769,17 @@ test('23: Discard leaves a settings load error on the Jobs line', async () => {
   await settle(2);
   assert.equal(bar(doc).hidden, true);
   assert.equal(msg.textContent, 'Could not load settings: disk full', 'still true: it stays');
+});
+
+test('#1450: picking "Let Claude Code decide" on a role tile saves { cliDecides: true }', async () => {
+  const roleDefaults = { claude: { deep: { model: 'claude-opus-5-5' }, everyday: { model: 'claude-opus-5' }, quick: { model: 'claude-haiku-4-5' } },
+    codex: { deep: { model: 'gpt-6.1-sol' }, everyday: { model: 'gpt-6.1-sol' }, quick: { model: 'gpt-6.1-sol' } } };
+  const { window, doc, posts } = await boot({ settings: { ...clone(SETTINGS), modelRoles: {}, roleDefaults, claudeAuth: 'signed-in' } });
+  assert.equal(tileText(doc, 'claude', 'deep'), 'Worca default · Opus 5.5');
+  press(window, tile(doc, 'claude', 'deep'));
+  await pick(window, doc, 'Let Claude Code decide');
+  assert.equal(tileText(doc, 'claude', 'deep'), 'Let Claude Code decide');
+  press(window, bar(doc).querySelector('.mdl-save'));
+  await settle();
+  assert.deepEqual(settingsPosts(posts).map((p) => p.body), [{ modelRoles: { claude: { deep: { cliDecides: true } } } }]);
 });

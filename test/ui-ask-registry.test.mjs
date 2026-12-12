@@ -40,3 +40,9 @@ test('register/lookup: last wins, missing members are filled, junk is ignored', 
   assert.equal(askRendererFor('zz-bad'), null, 'no render function, no registration');
   assert.equal(askRendererFor('nope'), null);
 });
+
+test('askKindOf: the old Shaper kinds (care, prototype) have no renderer of their own (plan 08, 08-6)', () => {
+  assert.equal(askKindOf({ kind: 'care' }), 'clarify');
+  assert.equal(askKindOf({ kind: 'prototype' }), 'clarify');
+  assert.equal(askKindOf({ kind: 'care', issues: [] }), 'gate', 'an issues array is a gate again');
+});

@@ -21,8 +21,9 @@ async function bootLive({ fetchHandler } = {}) {
   const dom = trackDom(new JSDOM(readIndexHtml(), { url: 'http://localhost:4317/' }));
   const { window } = dom;
   window.Element.prototype.scrollIntoView = function () {};
+  const wsBox = { ws: null };
   window.WebSocket = class {
-    constructor() { this.readyState = 1; this._listeners = {}; }
+    constructor() { this.readyState = 1; this._listeners = {}; wsBox.ws = this; }
     send() {} close() {}
     addEventListener(t, fn) { (this._listeners[t] ||= []).push(fn); }
   };
@@ -48,7 +49,9 @@ async function bootLive({ fetchHandler } = {}) {
   // The card no longer expands — open the run's DETAIL screen (#history/<key>/<id>).
   const showDetail = (key, id) => { window.location.hash = `history/${key}/${id}`; window.dispatchEvent(new window.Event('hashchange')); };
   const settle = async (n = 3) => { for (let i = 0; i < n; i++) await new Promise((r) => setTimeout(r, 0)); };
-  return { window, fetchCalls, showHistory, showDetail, settle };
+  // One server frame, as the socket delivers it.
+  const dispatch = (msg) => (wsBox.ws._listeners.message || []).forEach((fn) => fn({ data: JSON.stringify(msg) }));
+  return { window, fetchCalls, showHistory, showDetail, settle, dispatch };
 }
 
 // MOST-SPECIFIC FIRST: the keyed detail URL has the list URL as a prefix.
@@ -277,4 +280,77 @@ test('#1090: the start reply\'s late starting does not undo a running the socket
   // A run the page meets first through its own start still begins as Starting.
   const fresh = np.upsertRun({ runId: 'r2', title: 'u', projectDir: PROJECT, status: 'starting', local: true });
   assert.equal(fresh.status, 'starting');
+});
+
+// ── The paused run's Resume, saved and live (plan 08, 08-7b: the Shaper's held resumes, its "Resume after run N" and its
+// turn words left with the old Shaper; these are the rows of today's words that stay) ───────────────────────────────
+const answer = (body, status = 200) => ({ ok: status < 300, status, json: async () => body });
+/** Boot with run 6 paused. `box.resume`, when set, answers POST /api/resume. */
+async function bootSix() {
+  const box = { resume: null };
+  const history = historyArms({ id: 'p6', title: 't', status: 'paused', projectKey: 'k' });
+  const ctx = await bootLive({ fetchHandler: (url) => (url.includes('/api/resume') && box.resume ? box.resume : history(url)) });
+  return { ...ctx, box };
+}
+/** Open run 6's saved page → its Resume button and what it reads. */
+async function savedSix(ctx) {
+  ctx.showHistory();
+  await ctx.settle();
+  ctx.showDetail('k', 'p6');
+  await ctx.settle(8);
+  const btn = ctx.window.document.querySelector('#hist-detail .hd-resume');
+  assert.ok(btn && !btn.hidden, 'the saved paused run offers Resume');
+  return { btn, label: () => btn.textContent.trim() };
+}
+/** Open run 6's live page, its run in this tab with `status` → the .rd-pause button and what it reads. */
+async function liveSix(ctx, status = 'paused') {
+  ctx.window.__np.upsertRun({ runId: 'r6', pipelineId: 'p6', title: 't', projectDir: PROJECT, status });
+  ctx.window.location.hash = 'running/r6';
+  ctx.window.dispatchEvent(new ctx.window.Event('hashchange'));
+  await ctx.settle(8);
+  const btn = ctx.window.document.querySelector('#run-detail .rd-pause');
+  assert.ok(btn, 'the live run page has its Pause/Resume button');
+  return { btn, label: () => btn.textContent.trim() };
+}
+const MENU = { saved: '#hist-detail .hd-resume-menu .resume-on-saved small', live: '#run-detail .rd-resume-menu .resume-on-saved small' };
+const SIX_PAGES = [['saved', savedSix], ['live', liveSix]];
+
+test('a paused run\'s Resume reads "Resume" on the saved and the live page, and More ways to resume "Where it left off"', async () => {
+  for (const [page, open] of SIX_PAGES) {
+    const ctx = await bootSix();
+    const { label } = await open(ctx);
+    assert.equal(label(), 'Resume', page);
+    assert.equal(ctx.window.document.querySelector(MENU[page]).textContent, 'Where it left off', page);
+  }
+});
+
+/** The toasts on screen, as {tone, title, detail, action}. */
+const toasts = (ctx) => [...ctx.window.document.querySelectorAll('#toasts .toast')].map((t) => ({
+  tone: ['info', 'ok', 'warn', 'err'].find((c) => t.classList.contains(c)),
+  title: t.querySelector('.tt')?.textContent ?? '', detail: t.querySelector('.td')?.textContent ?? '',
+  action: t.querySelector('.toast-act')?.textContent ?? null,
+}));
+
+test('a press refused on cost keeps today\'s toast, with Retry, on the saved and the live page', async () => {
+  for (const [page, open] of SIX_PAGES) {
+    const ctx = await bootSix();
+    const { btn } = await open(ctx);
+    ctx.box.resume = Promise.resolve(answer({ error: 'total cost limit reached', budget: { blocked: true } }, 403));
+    btn.click();
+    await ctx.settle(8);
+    assert.equal(ctx.fetchCalls.filter((c) => c.url.includes('/api/resume')).length, 1, 'one press, one POST');
+    assert.deepEqual(toasts(ctx), [{ tone: 'err', title: 'Could not resume the run', detail: 'total cost limit reached', action: 'Retry' }], page);
+  }
+});
+
+test('project page Runs card: a running run counts once, as running now, never also as paused', async () => {
+  const { window } = await bootLive();
+  const { projectRunsLine } = window.__np;
+  // The history row of a run that is going now (status running / starting, or flagged live) is the same run the
+  // live count names: it must not also read "1 paused".
+  assert.equal(projectRunsLine([{ status: 'running' }], 1), '1 running now');
+  assert.equal(projectRunsLine([{ status: 'starting' }], 1), '1 running now');
+  assert.equal(projectRunsLine([{ status: 'paused', live: true }], 0), '1 paused');
+  assert.equal(projectRunsLine([{ status: 'done' }, { status: 'running' }, { status: 'paused' }], 1), '1 done · 1 paused · 1 running now');
+  assert.equal(projectRunsLine([{ status: 'failed' }, { status: 'aborted' }], 0), '1 stopped · 1 error');
 });

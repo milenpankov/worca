@@ -1,10 +1,9 @@
 // test/ask-api-chat-engine.test.mjs — the engine lock over HTTP (cascading-settings-design.md D12).
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { useTempHome } from './helpers/temp-home.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
 let sandboxHome, srv, base, store, mod;
@@ -12,7 +11,7 @@ const prevEnv = {};
 const send = async (method, p, b) => { const r = await fetch(`${base}${p}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b ?? {}) }); return { status: r.status, body: await r.json() }; };
 
 before(async () => {
-  sandboxHome = await mkdtemp(join(tmpdir(), 'worca-ask-lock-home-'));
+  sandboxHome = tmpDir('worca-ask-lock-home-');
   for (const k of ['HOME', 'USERPROFILE', 'WORCA_TEST_ALLOW_HOME_FALLBACK', 'WORCA_MOCK']) prevEnv[k] = process.env[k];
   process.env.HOME = sandboxHome; process.env.USERPROFILE = sandboxHome;
   process.env.WORCA_TEST_ALLOW_HOME_FALLBACK = '1';
@@ -160,6 +159,8 @@ test('POST …/engine switches in one step; the next turn starts a fresh session
   const r = await SWITCH(id, { engine: 'claude', model: 'claude-opus-5-5', effort: 'high', dropTurns: 0 });
   assert.equal(r.status, 200, JSON.stringify(r.body));
   assert.deepEqual(r.body.engineSwitch, { engine: 'claude', model: 'claude-opus-5-5', effort: 'high' });
+  assert.equal(r.body.thread.id, id);
+  assert.equal(Object.hasOwn(r.body.thread, 'readOutside'), false, 'chat flow C4: the browser never learns the chat read outside text');
   const t = store.getThread(id);
   assert.equal(t.id, id);
   assert.deepEqual([t.engine, t.model, t.effort, t.sessionId], ['claude', 'claude-opus-5-5', 'high', null]);

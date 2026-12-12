@@ -27,6 +27,8 @@ export function createClaudeNormalizer({ rootParentId = null } = {}) {
     const out = [];
     const calls = [];
     for (const c of content) {
+      if (c?.type === 'thinking' && typeof c.thinking === 'string' && c.thinking.trim()) out.push(defined({ type: 'thinking', text: c.thinking, parentId, messageId }));
+      else if (c?.type === 'redacted_thinking') out.push(defined({ type: 'thinking', text: '', parentId, messageId, redacted: true }));
       if (c?.type !== 'tool_use' || typeof c.name !== 'string') continue;
       calls.push({ name: c.name, input: c.input, toolUseId: c.id });
       if (parentId === null && AGENT_TOOLS.has(c.name) && c.id && !agents.has(c.id)) {
@@ -140,6 +142,7 @@ export function createClaudeNormalizer({ rootParentId = null } = {}) {
       sessionId: str(raw.session_id),
       errors: Array.isArray(raw.errors) ? raw.errors.map(String) : undefined,
       modelUsage: raw.modelUsage && typeof raw.modelUsage === 'object' ? raw.modelUsage : undefined,
+      relay: e.relay && typeof e.relay === 'object' ? e.relay : undefined,   // a remote spawn: what worca's relay measured
     })];
   }
 

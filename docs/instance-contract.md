@@ -16,7 +16,7 @@ One instance is three containers. Two of them come from the same image.
 
 | Container | Image | Start command | Listens on | Reached by |
 | --- | --- | --- | --- | --- |
-| `worca` | the instance image published by this repo, for example `ghcr.io/sinishadjukic/worca:<version>` | the image's own (`ENTRYPOINT tini -s -e 143 -- worca-entrypoint`, `CMD worca ui`) | `4317` (UI and API) | `cloudflared` only |
+| `worca` | the instance image published by this repo, for example `ghcr.io/worca-org/worca:<version>` | the image's own (`ENTRYPOINT tini -s -e 143 -- worca-entrypoint`, `CMD worca ui`) | `4317` (UI and API) | `cloudflared` only |
 | `broker` | the same image and tag as `worca` | `worca-entrypoint worca broker` | `8080` (private API), `8081` (key page) | `8080`: `worca` only. `8081`: `cloudflared` only |
 | `cloudflared` | `cloudflare/cloudflared:<pinned version>` | `cloudflared tunnel --no-autoupdate run` | nothing | (dials out to Cloudflare) |
 
@@ -102,6 +102,7 @@ Git credentials, when the instance's owners configure them in your interface (al
 | `GH_TOKEN` | A GitHub token instead of an App. |
 | `WORCA_ADO_TOKEN` | Azure DevOps token. |
 | `WORCA_BB_TOKEN`, `WORCA_BB_EMAIL` | Bitbucket token, and the Atlassian account email for an API token. |
+| `WORCA_BB_SERVER_HOSTS`, `WORCA_BB_SERVER_TOKEN` | Self-hosted Bitbucket Server: the comma-separated host allowlist and the HTTP access token for clone, fetch, push and pull requests. `WORCA_BB_SERVER_READ_TOKEN` / `WORCA_BB_SERVER_WRITE_TOKEN` split read from write. |
 | `GIT_AUTHOR_NAME`, `GIT_AUTHOR_EMAIL`, `GIT_COMMITTER_NAME`, `GIT_COMMITTER_EMAIL` | Commit identity. Leave them unset rather than empty: git refuses an empty name. |
 | `WORCA_CLONE_ALLOW` | Comma-separated patterns Worca may clone from, such as `github.com/acme/*`. Unset: any. |
 | `WORCA_GH_AS_PERSON` | `prefer` or `required`: pushes and pull requests go out as the person who acted ([Push as me](credential-broker.md#push-as-me)). |

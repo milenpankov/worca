@@ -30,7 +30,7 @@ export function paintStatusDot(el, m) {
   }
   // QA 6: a PR-driven Needs you is a plain dot, but the list shows no state word beside it, so it keeps its name.
   // A chat's icon says what the chat did ("Started a run"), which no word beside it says: `dotLabel` names it.
-  if (m.symbol || m.state === 'needs-you' || m.dotLabel) {
+  if (m.symbol || (m.state === 'needs-you' && m.dot === 'amber') || m.dotLabel) {
     el.setAttribute('role', 'img');
     el.setAttribute('aria-label', m.dotLabel || m.word);
     el.removeAttribute('aria-hidden');
@@ -42,6 +42,10 @@ export function paintStatusDot(el, m) {
   if (m.dotLabel) el.title = m.dotLabel;
   else el.removeAttribute('title');
 }
+
+/** Chat widgets (plan 02 C3): done on a row where no word follows the mark. A 16px green check, role img, named "Done";
+ *  the glyph is dark (--on-signal, `.status-sym > g`), as the "?" and "!" are. */
+export const DONE_CHECK = Object.freeze({ state: 'ready', dot: 'done-check', pulse: false, symbol: 'check', word: 'Done' });
 
 /** A new dot for a model. */
 export function renderStatusDot(doc, m) {

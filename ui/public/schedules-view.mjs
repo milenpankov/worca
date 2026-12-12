@@ -18,6 +18,7 @@ import { openScheduleSheet, browserTimeZone } from './schedule-sheet.mjs';
 import { splitMessage } from './feedback.mjs';
 import { actionError, httpError } from './action-errors.mjs';
 import { prRowText } from './pr-auto-view.mjs';
+import { setRunButton } from './icons.mjs';
 
 const ICON = {
   clock: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><circle cx="12" cy="12" r="8.5"></circle><path d="M12 7.5V12l3 2"></path></svg>',
@@ -34,6 +35,7 @@ const KIND = {
   automation_started: ['Started', 'blue'], automation_skipped: ['Skipped', 'grey'], automation_queued: ['Queued', 'grey'],
   'automation_awaiting-approval': ['Approve?', 'amber'], automation_done: ['Done', 'green'], automation_failed: ['Failed', 'red'],
   pr_auto: ['Pull request', 'amber'],   // "Create a PR when a run finishes": a PR it could not open
+  sequence_stopped: ['Stopped', 'red'],   // plan 04 C10: a run sequence stopped at a member; Open goes to its group page
 };
 const RESULT_WORD = { completed: 'completed', error: 'ended with an error', failed: 'could not start', missed: 'missed', skipped: 'skipped', paused: 'paused', stopped: 'stopped' };
 const RESULT_FAMILY = { completed: 'green', error: 'red', failed: 'red', missed: 'amber', skipped: 'grey', paused: 'amber', stopped: 'grey' };
@@ -91,7 +93,7 @@ const PAUSED_WHY = Object.freeze({ drain: 'worca was stopping', 'usage limit': '
   'cost pipeline': 'its cost limit was reached', 'cost total': 'the total budget was reached',
   'cost pipeline policy': 'the team cost cap was reached', 'cost total policy': 'the team cost cap was reached',
   'night guardrail': 'an Away mode limit was reached', error: 'it hit an error', recoverable: 'it hit an error' });
-const RESUME_ON = /\s*—?\s*resume on (.+?) to continue now\.$/;
+const RESUME_ON = /\s*[;—]?\s*resume on (.+?) to continue now\.$/;
 
 /** A feed message as plain words ("paused · worca was stopping") and its raw detail, for the row's tooltip. The server's
  *  stored text is unchanged (src/core/scheduler.mjs recordOutcome), so rows written before this read the same way. */
@@ -146,6 +148,19 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
     await load();
   }
 
+  // #1482: one click, one run or one skip. A series whose Run now or Skip next request is in flight keeps
+  // both buttons disabled until the request and the reload after it finish — across repaints too (the
+  // server's schedules-changed event reloads the list mid-request) — and a click meanwhile is ignored.
+  // A local server finishes before a double click's second click lands, so that click (`detail` 2+, the
+  // browser's count of a double click's clicks) is ignored as well.
+  const busy = new Set();
+  async function holdSeries(e, id, run) {
+    if (e.detail > 1 || busy.has(id)) return;
+    busy.add(id);
+    paintList();
+    try { await run(); } finally { busy.delete(id); paintList(); }
+  }
+
   // ── rows ───────────────────────────────────────────────────────────────────
   // Who made / last changed it (step 2's display rule lives in app.js: deps.personLabel/personShown
   // return '' unless the deployment has per-person sign-ins; 'you' for the viewer).
@@ -180,7 +195,7 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
       row('Created by', shown(item.createdBy)),
       shown(item.updatedBy) && shown(item.updatedBy) !== shown(item.createdBy) ? row('Changed by', shown(item.updatedBy)) : null,
       item.after ? row('After', `${(item.after.title || item.after.id.slice(0, 8))} · ${afterWord(item.after, { waiting: item.status === 'scheduled' })}`) : null,
-      item.after ? row('If it fails', item.after.policy === 'any' ? 'Start anyway' : 'Do not start') : null,
+      item.after ? row('If it fails', item.after.policy === 'any' ? 'Start anyway' : item.after.policy === 'hold' ? 'Wait for its run sequence' : 'Do not start') : null,
       git && item.sourceFromPrevious ? row('Source branch', 'the run before it') : null,
       git ? row('Feature branch', item.summary.sameAsSource ? 'none (commits onto the source branch)'
         : (item.summary.featureBranch ? (item.kind === 'recurring' ? `${item.summary.featureBranch}-<date>` : item.summary.featureBranch) : '')) : null,
@@ -212,6 +227,9 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
     const missed = t.status === 'missed';
     const firing = t.status === 'firing';
     const chained = !!t.after;
+    // Plan 04 Δ6: a run sequence's member waits under `hold`; the server refuses its Run now, change and cancel
+    // (SEQUENCE_TICKET_REFUSAL), so it offers none: the sequence is answered from its group page.
+    const member = chained && t.after.policy === 'hold';
     const resumeTarget = !t.scheduleId && t.resumePipelineId
       ? (typeof deps.labelResumeTarget === 'function' ? deps.labelResumeTarget(t.resumePipelineId) : null)
       : null;
@@ -223,8 +241,9 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
       ? `After ${afterName(t.after)} · ${afterWord(t.after, { waiting: !missed })}`
       : (missed ? `was due ${when(t.runAt)}` : `${when(t.runAt)}${countdown(t.runAt) ? ` · in ${countdown(t.runAt)}` : ''}`);
     const acts = h('div', { class: 'sched-acts' });
-    if (!firing) {
-      const runNow = h('button', { type: 'button', class: 'btn btn-sm', text: resumeTarget ? 'Resume now' : 'Run now' });
+    if (!firing && !member) {
+      const runNow = h('button', { type: 'button', class: 'btn btn-sm', text: resumeTarget ? 'Resume now' : null });
+      if (!resumeTarget) setRunButton(runNow, 'Run now');   // resuming continues a run: no run icon
       runNow.addEventListener('click', () => act(async () => {
         const out = await api('POST', `/api/schedules/${t.id}/run-now`);
         if (out.status === 'failed') throw new Error(out.failReason || 'The run could not be started.');
@@ -299,14 +318,16 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
 
     const acts = h('div', { class: 'sched-acts' });
     if (!ended) {
-      const runNow = h('button', { type: 'button', class: 'btn btn-sm', text: 'Run now', title: 'Start one extra run now. The schedule itself does not shift' });
-      runNow.addEventListener('click', () => act(async () => {
+      const held = busy.has(s.id);
+      const runNow = h('button', { type: 'button', class: 'btn btn-sm', title: 'Start one extra run now. The schedule itself does not shift', disabled: held });
+      setRunButton(runNow, 'Run now');
+      runNow.addEventListener('click', (e) => holdSeries(e, s.id, () => act(async () => {
         const out = await api('POST', `/api/schedules/${s.id}/run-now`);
         if (out.status === 'failed') throw new Error(out.failReason || 'The run could not be started.');
         if (out.status === 'fired' && deps.openRun) deps.openRun({ runId: out.runId });
-      }, 'Run started', 'start the run now'));
-      const skip = h('button', { type: 'button', class: 'btn btn-sm', text: 'Skip next', hidden: paused });
-      skip.addEventListener('click', () => act(() => api('POST', `/api/schedules/${s.id}/skip-next`), 'Next run skipped'));
+      }, 'Run started', 'start the run now')));
+      const skip = h('button', { type: 'button', class: 'btn btn-sm', text: 'Skip next', hidden: paused, disabled: held });
+      skip.addEventListener('click', (e) => holdSeries(e, s.id, () => act(() => api('POST', `/api/schedules/${s.id}/skip-next`), 'Next run skipped')));
       const edit = h('button', { type: 'button', class: 'btn btn-sm', text: 'Edit' });
       edit.addEventListener('click', async () => {
         const res = await openScheduleSheet({ mode: 'series', runTitle: s.title || '', defaults: model.defaults, initial: { rule: s.rule, overlap: s.overlap, maxFailures: s.maxFailures, ifMissed: s.ifMissed, graceMin: s.graceMin } });
@@ -393,6 +414,8 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
   function resolvedNote(n) {
     const next = n.ticketId ? model.feed.find((x) => x.kind === 'started' && x.ticketId === n.ticketId) : null;
     if (next) return `Resolved · ${humanMessage(next)}`;
+    // Plan 04 C10: a verb answered the stop; its run did not start after all.
+    if (n.kind === 'sequence_stopped') return 'Resolved.';
     return n.pipelineId ? 'Resolved · the run started after all.' : 'Resolved.';
   }
 
@@ -406,7 +429,8 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
     const series = n.scheduleId ? model.schedules.find((s) => s.id === n.scheduleId) : null;
     const acts = [];
     if (!n.resolvedAt && n.kind === 'missed' && ticket && ticket.status === 'missed') {
-      const b = h('button', { type: 'button', class: 'btn btn-sm', text: 'Run now' });
+      const b = h('button', { type: 'button', class: 'btn btn-sm' });
+      setRunButton(b, 'Run now');
       b.addEventListener('click', () => act(() => api('POST', `/api/schedules/${ticket.id}/run-now`), 'Run started', 'start the run now'));
       acts.push(b);
     }
@@ -415,7 +439,13 @@ export function createSchedulesView({ tabsHost = null, feedHost, onceHost, repea
       b.addEventListener('click', () => act(() => api('POST', `/api/schedules/${series.id}/resume`), 'Resumed'));
       acts.push(b);
     }
-    if (n.pipelineId && deps.openRun) {
+    // Plan 04 C10: a stopped run sequence opens its group page, when app.js knows the group; never its run.
+    const groupHref = n.kind === 'sequence_stopped' && typeof deps.groupHrefOf === 'function' ? deps.groupHrefOf(n) : null;
+    if (groupHref) {
+      const b = h('button', { type: 'button', class: 'btn btn-sm sched-feed-open', text: 'Open' });
+      b.addEventListener('click', () => { location.hash = groupHref; });
+      acts.push(b);
+    } else if (n.pipelineId && deps.openRun && n.kind !== 'sequence_stopped') {
       const b = h('button', { type: 'button', class: 'btn btn-sm sched-feed-open', text: 'Open run' });
       b.addEventListener('click', () => deps.openRun({ pipelineId: n.pipelineId, projectDir: n.projectDir }));
       acts.push(b);

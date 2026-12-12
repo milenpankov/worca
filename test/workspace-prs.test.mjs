@@ -2,7 +2,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  changedFileCount, workspaceMembers, memberPrTarget, rollupMemberPrs,
+  changedFileCount, workspaceMembers, memberPrTarget, rollupMemberPrs, liveFeature,
   relatedPrsBlock, withRelatedPrsBlock, RELATED_PRS_START,
 } from '../src/core/workspace-prs.mjs';
 
@@ -31,6 +31,18 @@ test('workspaceMembers joins projects x branches in projects order', () => {
   assert.deepEqual(workspaceMembers({}), []);
 });
 
+test('a branch dropped as unchanged (07-3 C14) names no feature: liveFeature, workspaceMembers, memberPrTarget', () => {
+  const dropped = { source: 'main', feature: 'worca-cc/gone', branchKept: false, branchDeleted: { reason: 'unchanged', at: 'x' } };
+  assert.equal(liveFeature(dropped), null);
+  assert.equal(liveFeature({ source: 'main', feature: 'worca-cc/kept' }), 'worca-cc/kept');
+  assert.equal(liveFeature(null), null);
+  assert.equal(liveFeature({ feature: '' }), null);
+  const state = { ...STATE, branches: { ...STATE.branches, 'web-00000002': dropped } };
+  assert.deepEqual(workspaceMembers(state).map((m) => [m.memberKey, m.feature]),
+    [['api-00000001', 'worca-cc/feat-api'], ['web-00000002', null]]);
+  assert.equal(memberPrTarget(state, 'web-00000002').target.feature, null, 'a PR route never pushes a reused name');
+});
+
 test('memberPrTarget requires a known memberKey', () => {
   assert.deepEqual(memberPrTarget(STATE, ''), { ok: false, error: 'memberKey is required for a workspace run' });
   assert.equal(memberPrTarget(STATE, 'nope-00000009').ok, false);
@@ -49,8 +61,8 @@ test('rollupMemberPrs: MERGED as soon as any member is merged, else OPEN; null w
 
 test('withRelatedPrsBlock appends once, replaces on rerun, keeps human text', () => {
   const block1 = relatedPrsBlock({ workspaceName: 'Team', siblings: [{ name: 'web', url: 'https://g/o/web/pull/2', state: 'OPEN' }] });
-  const once = withRelatedPrsBlock('Title\n\n---\nStarted by ada via worca', block1);
-  assert.ok(once.startsWith('Title\n\n---\nStarted by ada via worca\n\n' + RELATED_PRS_START));
+  const once = withRelatedPrsBlock('Title\n\nSome text', block1);
+  assert.ok(once.startsWith('Title\n\nSome text\n\n' + RELATED_PRS_START));
   assert.equal(withRelatedPrsBlock(once, block1), once, 'idempotent');
   const block2 = relatedPrsBlock({ workspaceName: 'Team', siblings: [
     { name: 'web', url: 'https://g/o/web/pull/2', state: 'MERGED' }, { name: 'docs', url: 'https://g/o/docs/pull/9', state: 'OPEN' }] });

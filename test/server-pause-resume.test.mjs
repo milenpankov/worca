@@ -5,13 +5,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { appServer } from './helpers/app-server.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { _resetForTests, getDb } from '../src/core/db.mjs';
 import { addProject } from '../src/core/projects.mjs';
 import { seedPipeline } from './helpers/db-seed.mjs';
 import { graphResumePoint } from './helpers/graph-templates.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 let homeDir, srv, base, prevHome, doneId, pausedNoWtId, app, runs, _testing;
 let resumableId, liveWt;
@@ -19,16 +18,16 @@ let resumableId, liveWt;
 
 
 before(async () => {
-  homeDir = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-'));
+  homeDir = tmpDir('worca-cc-pauseapi-');
   prevHome = process.env.WORCA_HOME;
   process.env.WORCA_HOME = homeDir;
   _resetForTests();
 
-  const projA = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-projA-'));
+  const projA = tmpDir('worca-cc-pauseapi-projA-');
   ({ id: doneId } = await seedPipeline(projA, { title: 'done run', status: 'done' }));
 
-  const projB = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-projB-'));
-  const goneWt = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-wt-'));
+  const projB = tmpDir('worca-cc-pauseapi-projB-');
+  const goneWt = tmpDir('worca-cc-pauseapi-wt-');
   await rm(goneWt, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }); // worktree no longer exists
   ({ id: pausedNoWtId } = await seedPipeline(projB, {
     title: 'paused run', status: 'paused',
@@ -40,8 +39,8 @@ before(async () => {
 
   // A RESUMABLE fixture: paused, worktree still on disk, project onboarded — so the
   // guard chain runs to completion and /api/resume answers its full wire payload.
-  const projC = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-projC-'));
-  liveWt = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-livewt-'));
+  const projC = tmpDir('worca-cc-pauseapi-projC-');
+  liveWt = tmpDir('worca-cc-pauseapi-livewt-');
   await addProject({ name: 'pauseapi-projC', path: projC });
   ({ id: resumableId } = await seedPipeline(projC, {
     title: 'resumable run', status: 'paused',
@@ -144,8 +143,8 @@ test('/api/resume still answers { ok, runId, pipelineId }', async () => {
 // runId and reach a terminal status through a fresh follower.
 test('resumeRun re-attaches the Ask follower of a linked paused run: link moves to the new runId and reaches a terminal status', async () => {
   const { createThread, linkRun, listRunLinks, listMessages } = await import('../src/core/ask/store.mjs');
-  const projD = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-projD-'));
-  const wtD = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-livewtD-'));
+  const projD = tmpDir('worca-cc-pauseapi-projD-');
+  const wtD = tmpDir('worca-cc-pauseapi-livewtD-');
   await addProject({ name: 'pauseapi-projD', path: projD });
   const { id } = await seedPipeline(projD, {
     title: 'linked paused run', status: 'paused',
@@ -194,7 +193,7 @@ test('resumeRun re-attaches the Ask follower of a linked paused run: link moves 
 // ENGINE_RETIRED), never replayed on an engine that no longer exists.
 // (Without this test the guard is dead weight — removing it was measured GREEN.)
 test('POST /api/resume: a v1 resume point is refused with 409 ENGINE_RETIRED', async () => {
-  const projE = await mkdtemp(join(tmpdir(), 'worca-cc-pauseapi-projE-'));
+  const projE = tmpDir('worca-cc-pauseapi-projE-');
   const { id } = await seedPipeline(projE, {
     title: 'v1 point', status: 'paused',
     resumePoint: { version: 1, kind: 'boundary', pipelineDir: projE },
@@ -205,7 +204,45 @@ test('POST /api/resume: a v1 resume point is refused with 409 ENGINE_RETIRED', a
   assert.equal(res.status, 409);
   const body = await res.json();
   assert.equal(body.code, 'ENGINE_RETIRED');
-  assert.equal(body.error, 'paused on the v1 engine before the graph rework — not resumable');
+  assert.equal(body.error, 'paused on the v1 engine before the graph rework, so it is not resumable');
   assert.equal(getDb().prepare('SELECT status FROM pipelines WHERE id = ?').get(id).status, 'paused',
     'refusing does not mutate the run');
+});
+
+// #1450: "Continue on <model>" — POST /api/resume { confirmModel } answers a model_confirm pause, and only that one.
+const until = async (fn, ms = 8000) => {
+  const end = Date.now() + ms;
+  for (;;) { const v = await fn(); if (v) return v; if (Date.now() > end) return v; await new Promise((r) => setTimeout(r, 25)); }
+};
+test('POST /api/resume confirmModel: 409 when nothing waits, 400 on a mismatch or with a model; each refusal leaves resume_point byte-equal', async () => {
+  const projF = tmpDir('worca-cc-pauseapi-projF-');
+  const wt = tmpDir('worca-cc-pauseapi-wtF-');
+  await addProject({ name: 'pauseapi-projF', path: projF });
+  const FABLE = 'claude-fable-5-2';
+  const { id } = await seedPipeline(projF, {
+    title: 'confirm run', status: 'paused',
+    branch: { source: 'main', feature: 'f', worktreeDir: wt, reusedExisting: false },
+    resumePoint: { ...graphResumePoint({ pipelineDir: projF }), pauseReason: 'model_confirm', pauseDetail: `Paused before Plan: it would run on ${FABLE}, a premium model nobody chose.`,
+      modelConfirm: { nodeId: 'n_plan', stepKey: 'e1', model: FABLE, requested: FABLE, at: 'pre' } },
+  });
+  const rpOf = (pid) => getDb().prepare('SELECT resume_point FROM pipelines WHERE id = ?').get(pid).resume_point;
+  const before = rpOf(id);
+  const mismatch = await post('/api/resume', { pipelineId: id, confirmModel: 'claude-fable-5-1', mock: true });
+  assert.equal(mismatch.status, 400);
+  assert.deepEqual(await mismatch.json(), { code: 'confirm-mismatch', error: `The run is waiting to confirm ${FABLE}, not claude-fable-5-1.` });
+  const both = await post('/api/resume', { pipelineId: id, confirmModel: FABLE, model: 'claude-opus-5-5', mock: true });
+  assert.equal(both.status, 400);
+  assert.equal((await both.json()).code, 'confirm-and-switch');
+  const notPending = await post('/api/resume', { pipelineId: resumableId, confirmModel: FABLE, mock: true });
+  assert.equal(notPending.status, 409);
+  assert.deepEqual(await notPending.json(), { code: 'confirm-not-pending', error: 'This run is not waiting for a model confirmation.' });
+  assert.equal(rpOf(id), before, 'a refused confirm changes nothing');
+  assert.equal(getDb().prepare('SELECT status FROM pipelines WHERE id = ?').get(id).status, 'paused');
+
+  const ok = await post('/api/resume', { pipelineId: id, confirmModel: FABLE, mock: true });
+  assert.equal(ok.status, 200, await ok.clone().text());
+  const line = await until(() => getDb().prepare('SELECT text FROM pipeline_events WHERE pipeline_id = ?').all(id)
+    .map((r) => r.text).find((t) => t.startsWith('Pipeline **resumed**: continued on Fable 5.2 (premium)')));
+  assert.ok(line, 'the confirmation is audited: ' + JSON.stringify(getDb().prepare('SELECT text FROM pipeline_events WHERE pipeline_id = ?').all(id)));
+  await rm(wt, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });

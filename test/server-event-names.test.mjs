@@ -68,6 +68,18 @@ test("wireRun forwards 'stepskills' and 'stepgraphify' verbatim (MCP labels + ov
         runs.delete(entry.id);
       }
     } },
+    { name: "M5 wireRun: the old Shaper's 'shape-prototype' and 'shape-care-saved' are no longer forwarded (nothing emits them)", run: () => {
+      const entry = makeEntry({ id: 'uuid-PR1' });
+      runs.set(entry.id, entry);
+      try {
+        _testing.wireRun(entry);
+        entry.orch.emit('shape-prototype', { pipelineId: 'p-pb', state: 'reviewing' });
+        entry.orch.emit('shape-care-saved', { pipelineId: 'p-care' });
+        assert.deepEqual(entry.events.filter((e) => e.type === 'shape-prototype' || e.type === 'shape-care-saved'), []);
+      } finally {
+        runs.delete(entry.id);
+      }
+    } },
     { name: '§7.1/§7.3 stepskills carries three-part MCP labels and the overflow sentinel verbatim', run: () => {
       const entry = makeEntry({ id: 'uuid-SK2' });
       runs.set(entry.id, entry);

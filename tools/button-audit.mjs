@@ -9,20 +9,23 @@ export const BUTTON_SPEC = Object.freeze({
   fontSizes: { 'btn-sm': '12px', '': '13px', 'btn-lg': '13px' },
   corners: ['6px', '0px'],                              // 0 for the joined halves of a split button
   // One control size on the run page bar: its made .btn-sm actions (syncActions, shared with the chat run card) are
-  // medium there (style.css `:is(.rd-bar,.hd-bar) .rd-bar-end > …`).
-  mediumIn: ['.rd-bar-end'],
+  // medium there (style.css `:is(.rd-bar,.hd-bar) .rd-bar-end > …`). The chat head's tool icons are the same joined
+  // group (chat/chat-shell.css `.chat-head > .chat-tool-icons > .tool-icon`).
+  mediumIn: ['.rd-bar-end', '.chat-tool-icons'],
   // D10: controls, not §1.2 buttons. They still obey the radius tokens (test/ui-design-language.test.mjs).
   controls: ['.nav button', '.seg button', '.tab', '[role="tab"]', '[role="menuitem"]', '[role="menuitemradio"]',
     '[role="menuitemcheckbox"]', '[role="option"]', '[role="radio"]', '[role="switch"]', '.switch', '.link-btn',
     '.info-tip', '.act-tile', '.ob-door', '.seg-btn', '.btn-split-menu button', '.rd-tab', '.hd-tab', '.pd-tab', '.tp-tab', '.md-tab', '.af-tab',
-    '.wfl-tab', '.chat-home-tab', '.hd-cmt-tab', 'button.rd-srow', 'button.tl-tile', 'button.af-gal-card',
+    '.wfl-tab', '.chat-feat-tab', '.hd-cmt-tab', 'button.rd-srow', 'button.tl-tile', 'button.af-gal-card',
     'button.pd-ov-card', 'button.wd-member', 'button.ask-activity-head', 'button.act-srow-name', 'button.runs-sec-head',
-    'button.gp-row', 'button.rd-fact-act', '.dz-dots button','button.agent-row-head', 'button.hd-tree-file', 'button.hd-tree-dir', 'button.ask-filescard-thumb', 'button.ask-filescard-name', 'button.chat-home-act',
-    'button.chat-home-wf', 'button.chat-home-chat', 'button.chat-home-plan-open', 'button.release-row-edit',
+    'button.gp-row', 'button.rd-fact-act', '.dz-dots button','button.agent-row-head', 'button.hd-tree-file', 'button.hd-tree-dir', 'button.ask-filescard-thumb', 'button.ask-filescard-name', 'button.chat-feat-card',
+    'button.chat-home-plan-open', 'button.release-row-edit',
     '.row-btn', 'button.xtoggle', 'button.gs-tile', 'button.mk-tile', 'button.mk-facet', 'button.mk-name',
-    '.mk-upd > button.mk-disc', 'button.mdl-hx-t', 'button.mdl-tile', 'button.mdl-pick',
-    '.cost-bd-btn', 'button.chat-head-meter', '.linkish', '.hd-dl-more-btn', '.plan-fold', '.plan-persp-edit', '.qopt', '.afb-main',
-    '.afb-folder', '.acct', '.sn-btn', '[class*="chip"]'],
+    '.mk-upd > button.mk-disc', 'button.mdl-hx-t', 'button.mdl-tile', 'button.mdl-pick', 'button.mdl-cols-inherit',
+    '.cost-bd-btn', 'button.chat-head-meter', 'button.chat-widget-fold', 'button.chat-run-fold', '.linkish', '.hd-dl-more-btn', '.plan-fold', '.plan-persp-edit', '.qopt', '.afb-main',
+    '.afb-folder', '.acct', '.sn-btn', '[class*="chip"]',
+    // The cards beside a chat (docs/design-system.md › Chat widgets): their buttons are 40px pills in the cards' own look.
+    '.chat-widget-btns > .btn', '.chat-run-acts > .chat-run-act'],
   // .btn labels that still type "+" instead of icon(doc, 'plus'), exactly as shown; slice 3 emptied this
   // (docs/design-system.md › Button). The static twin is DEBT.typedPlus in test/fixtures/design-debt.json.
   plusDebt: [],
@@ -92,12 +95,11 @@ export function auditButtons(root, spec, env) {
 export const SURFACE_SPEC = Object.freeze({
   heights: [28, 32, 40],
   infoMin: 28,
-  controls: ['.tab', '.seg', '.wfl-folder', '.chat-home-preset', '.filter-chip'],
-  tiles: { sel: '.chat-home-act:not(.btn)', min: 56, max: 64 },   // a tile wearing .btn.btn-lg is a 40px control, checked with the heights
-  cards: ['.ask-card', '.chat-rc', '.shape-feature', '.rd-sheet', '.card'],
+  controls: ['.tab', '.seg', '.wfl-folder', '.chat-home-preset', '.chat-feat-tab', '.filter-chip'],
+  cards: ['.ask-card', '.chat-rc', '.rd-sheet', '.card', '.rov-card'],
   fields: '.file, .ta-hl-back',   // input-like boxes (the file drop zone, a textarea's highlight backdrop) keep their borders
   floating: '[role="menu"], [role="dialog"], [role="listbox"], [role="tooltip"], .confirm-modal, .info-bubble, .tsearch-list',
-  bars: ['.runs-row-prog > i', '.run-prog-fill', '.run-prog > i'],
+  bars: ['.run-prog-fill', '.run-prog > i'],
   blue: ['rgb(91, 166, 204)'],
 });
 
@@ -114,9 +116,6 @@ export function auditSurface(root, spec, env) {
   const h = (el) => Math.round(rect(el).height);
   for (const el of root.querySelectorAll(spec.controls.join(','))) {
     if (visible(el) && !spec.heights.includes(h(el))) bad(el, 'control-height', `${h(el)}px`);
-  }
-  for (const el of root.querySelectorAll(spec.tiles.sel)) {
-    if (visible(el) && (h(el) < spec.tiles.min || h(el) > spec.tiles.max)) bad(el, 'control-height', `${h(el)}px`);
   }
   // QA 1: a badge never truncates (its text wider than its box).
   const size = (env && env.size) || ((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
@@ -198,7 +197,7 @@ export function auditSizes(root, spec, env) {
 /** Type scale (docs/design-system.md › Type): every visible element with its own text renders at a step. The graph
  *  canvases, SVG and the terminal are skipped (D23). One entry per element signature. */
 export const TYPE_SPEC = Object.freeze({
-  sizes: [11, 12, 13, 15, 18, 22, 26, 32],               // 32 = --fs-hero, the Chat home hero only
+  sizes: [11, 12, 13, 15, 18, 22, 26, 28, 32],           // 28 = --fs-display, the run page's headline and numerals; 32 = --fs-hero, the Chat home hero
   skip: 'svg, .run-flow, .gv-world, .xterm',
 });
 
@@ -230,7 +229,8 @@ export const STRAY_SPEC = Object.freeze({
   allow: ['.tab', '[role="tab"]', '.seg button', '.seg-btn', '.filter-chip', '.switch', '[role="switch"]', '[role^="menuitem"]',
     '[role="option"]', '[role="radio"]', '.info-tip', '.row-btn', 'div.wfl-main', 'button.gs-tile',
     'button.ob-door', 'button.wfc-chip-btn', 'button.mk-tile', 'button.mk-facet', 'button.mk-name', '.mk-upd > button.mk-disc',
-    'button.rd-fact-act', '.dz-dots button', 'button.mdl-hx-t', 'button.mdl-tile', 'button.mdl-pick'],
+    'button.rd-fact-act', '.dz-dots button', 'button.mdl-hx-t', 'button.mdl-tile', 'button.mdl-pick', 'button.mdl-cols-inherit',
+    'button.chat-widget-fold', 'button.chat-run-fold', 'button.chat-widgets-chip-open'],
   skip: '#wfv-canvas',
 });
 export function auditStray(root, spec, env) {

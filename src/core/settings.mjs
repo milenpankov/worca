@@ -43,8 +43,9 @@
 // bootstrap value or a plain scalar toggle, so a table would buy nothing.
 //
 // IMPORTANT: this module imports NOTHING from the core graph (Node builtins
-// plus the zero-import model-env.mjs and night/config.mjs leaves and the
-// web-allowlist.mjs leaf, which imports only node:net and node:url). projects.mjs imports it, so
+// plus the zero-import model-env.mjs and night/config.mjs leaves, the
+// web-allowlist.mjs leaf, which imports only node:net and node:url, and the
+// secrets/settings-resolver.mjs leaf, which imports only node:fs and refs.mjs). projects.mjs imports it, so
 // importing projects.mjs back would make worcaHome() -> getWorcaRoot() ->
 // projects.mjs an infinite cycle.
 //
@@ -52,12 +53,15 @@
 // is deliberately no in-module cache: worcaHome() is read fresh per operation,
 // so a saved root takes effect for new runs/listing without a server restart.
 
-import { isAnswererLead, ANSWERER_LEAD_KEYS } from '../shared/answerer.mjs';
+import { isAnswererLead, answererLeadKeys } from '../shared/answerer.mjs';
+import { CHAT_SOURCE_BRANCH_MODES, SOURCE_BRANCH_TEXT, isFixedBranchName } from '../shared/chat-source-branch.mjs';
+import { RUN_START_MODES } from '../shared/chat-run-start.mjs';
 import { mkdir, writeFile, rename } from 'node:fs/promises';
-import { suggestModelHandle } from '../shared/connections.mjs';
+import { suggestModelHandle, runsOn, effortsOn } from '../shared/connections.mjs';
 export { suggestModelHandle };
-import { readFileSync, existsSync, statSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readFileSync, existsSync, statSync, mkdirSync, chmodSync, readdirSync } from 'node:fs';
+import { writeJsonAtomic } from './json-atomic.mjs';
+import { join, resolve, dirname } from 'node:path';
 import { homedir, availableParallelism } from 'node:os';
 import { randomBytes } from 'node:crypto';
 import {
@@ -65,15 +69,21 @@ import {
   OPENCODE_ZEN_RE,
   assertModelUpstream, upstreamEnvConflict, modelEnvRef, codexUpstreamProblem,
   UPSTREAM_PROVIDERS, COPILOT_ACCOUNT_TYPES, DEFAULT_PROVIDER_CONCURRENCY, MAX_PROVIDER_CONCURRENCY,
-  isUpstreamBaseUrl, REASONING_EFFORT_LEVELS, OPENROUTER_SORTS,
+  isUpstreamBaseUrl, REASONING_EFFORT_LEVELS, OPENROUTER_SORTS, isReadableModelEnvKey, maskModelEnvValue,
 } from './model-env.mjs';
+import { isVaultRef } from './secrets/refs.mjs';
+import { refsDropped, resolveSettingsSecretSync, settingsSecretField, settingsSecretRefs, settingsSecretSlots } from './secrets/settings-resolver.mjs';
 import { MODEL_ROLES } from '../shared/model-roles.mjs';
 import { GHE_COM_ACCOUNT_TYPE, normalizeGheHost, copilotBlockHost } from './ghe-host.mjs';
 import { CODEX_PRICES, listPriceFor } from './list-prices.mjs';
-import { engineLabel } from '../shared/engine-switch.mjs';
+import { engineLabel, ENGINE_NAMES, pinsSubagentModel } from '../shared/engine-switch.mjs';
 import { validateNightPatch, NIGHT_TOGGLES } from './night/config.mjs';
 import { normalizeDomainList, normalizeDomainPattern, domainError, DOMAIN_LIST_MAX, RESERVED_KEY_VAR } from './web-allowlist.mjs';
 import { normaliseDimensions } from '../shared/tag-dimensions.mjs';
+import { isGuideAreaId } from '../shared/how-it-works/areas.mjs';
+import { isExecEnvName, execEnvNames } from './exec-env/index.mjs';
+import { DEFAULT_E2B_MAX_SANDBOXES, DEFAULT_E2B_MAX_WAIT_MIN } from './exec-env/e2b-config.mjs';
+import { DEFAULT_DOCKER_MAX_SANDBOXES, DEFAULT_DOCKER_MAX_WAIT_MIN, sandboxResources } from './exec-env/backends/docker.mjs';
 import { normalizePins, storedPins } from '../shared/home-pins.mjs';
 import { DEFAULT_PATTERN, DEFAULT_TYPES, TYPE_RE, patternProblem } from '../shared/naming/pattern.mjs';
 import { IMAGE_SERVICES, IMAGE_SHAPES, originOf } from '../shared/image-services.mjs';
@@ -121,7 +131,7 @@ export function runRootMode() {
   const cfg = readSettings().runRootMode;
   const raw = (env && env.trim()) || (typeof cfg === 'string' && cfg.trim()) || DEFAULT_RUN_ROOT_MODE;
   if (raw === 'detached' || raw === 'legacy') return raw;
-  console.warn(`[worca] invalid run-root mode ${JSON.stringify(raw)} — using ${DEFAULT_RUN_ROOT_MODE}`);
+  console.warn(`[worca] invalid run-root mode ${JSON.stringify(raw)}; using ${DEFAULT_RUN_ROOT_MODE}`);
   return DEFAULT_RUN_ROOT_MODE;
 }
 
@@ -139,13 +149,78 @@ function expandTilde(p) {
  * The body is synchronous on purpose: a setter that awaits nothing between its
  * readSettings() and this call reads, merges and commits in one run of the event
  * loop, so two setters saved at the same moment can never drop each other's change.
+ * `beforeRename` is writeJsonAtomic's last check (a swap's stale-file check); `release: false` skips the release of
+ * dropped references (export's restore: the vault and its entries go as a whole).
  */
-async function persistSettings(settings) {
+async function persistSettings(settings, { beforeRename, release = true } = {}) {
+  // The vault references the file holds now, read synchronously (still nothing awaited before the write). Parsed only
+  // when the text holds one, so a file without references costs one read and no parse.
+  let before = [];
+  try {
+    const old = readFileSync(settingsFile(), 'utf8');
+    if (release && old.includes('worca:vault:v1:')) before = settingsSecretRefs(JSON.parse(old));
+  } catch { /* none (ENOENT), or unreadable: nothing to release */ }
   mkdirSync(join(defaultRoot(), '.worca-cc'), { recursive: true }); // bootstrap dir
+  writeJsonAtomic(settingsFile(), settings, { mode: 0o600, beforeRename });   // owner-only: it holds provider keys
+  if (before.length) await releaseDroppedSettingsRefs(refsDropped(before, settingsSecretRefs(settings)));
+}
+
+/**
+ * After a settings write landed: release the vault entries of the references it dropped (a cleared key, a deleted
+ * model, a key replaced by `${VAR}`), while the vault is in use (on, or a vault file left). Never rejects: a setter's write stands, and a
+ * failed release leaves an orphan entry (store-vault.mjs logs it).
+ */
+async function releaseDroppedSettingsRefs(dropped) {
+  if (!dropped.length) return;
+  try {
+    const { vaultInUse } = await import('./secrets/flag.mjs');
+    if (!vaultInUse()) return;
+    const { releaseStoreRefs, LOCKLESS_GRACE_MS } = await import('./secrets/store-vault.mjs');
+    // A strict re-read: a file that cannot be read or parsed throws, and the release keeps every entry.
+    const held = () => new Set(settingsSecretRefs(JSON.parse(readFileSync(settingsFile(), 'utf8'))).map((r) => r.ref));
+    await releaseStoreRefs('settings', dropped, { stillReferenced: (ref) => held().has(ref), graceMs: LOCKLESS_GRACE_MS,
+      scope: () => true });
+  } catch { /* never fails the setter */ }
+}
+
+// A temp copy persistSettings (writeJsonAtomic) leaves behind when the process dies mid-write.
+const SETTINGS_TMP_RE = /^settings\.json\.[0-9a-f]{8}\.tmp$/;
+
+/**
+ * Make an existing settings.json, and any leftover temp copy beside it, owner-only (0600) when a group or other
+ * bit is set: files written before persistSettings wrote 0600. Called at CLI and server start. A no-op on Windows
+ * (the profile's own permissions are relied on). A missing settings.json answers `missing`, its temp copies tightened
+ * all the same. Never throws: an fs error prints
+ * one warning line naming its code. `chmod` and `stat` are test injections.
+ * @returns {{ changed: boolean, reason?: 'windows'|'missing'|'already'|'error', code?: string }}
+ */
+export function tightenSettingsFileMode({ platform = process.platform, chmod = chmodSync, stat = statSync } = {}) {
+  if (platform === 'win32') return { changed: false, reason: 'windows' };
+  if (homeGuarded()) return { changed: false, reason: 'missing' };
   const file = settingsFile();
-  const tmp = `${file}.${randomBytes(4).toString('hex')}.tmp`;
-  writeFileSync(tmp, JSON.stringify(settings, null, 2) + '\n', 'utf8');
-  renameSync(tmp, file);
+  let changed = false;
+  const tighten = (p) => { if (stat(p).mode & 0o077) { chmod(p, 0o600); changed = true; } };
+  let missing = false;
+  try {
+    try { tighten(file); } catch (err) {
+      if (err?.code !== 'ENOENT') throw err;
+      missing = true;
+    }
+    const dir = dirname(file);
+    let names = [];
+    try { names = readdirSync(dir); } catch (err) { if (err?.code !== 'ENOENT') throw err; }
+    // The temp copies too, even with settings.json missing: a copy left by a crash mid-write still holds the keys.
+    for (const name of names) {
+      if (!SETTINGS_TMP_RE.test(name)) continue;
+      try { tighten(join(dir, name)); } catch (err) { if (err?.code !== 'ENOENT') throw err; }   // renamed meanwhile: fine
+    }
+    if (missing) return { changed: false, reason: 'missing' };
+  } catch (err) {
+    const code = err?.code || 'error';
+    console.warn(`[worca] could not make settings.json owner-only (${code}); run chmod 600 on it or fix its owner`);
+    return { changed: false, reason: 'error', code };
+  }
+  return changed ? { changed: true } : { changed: false, reason: 'already' };
 }
 
 /** Setup apply (D20): set or delete whole top-level keys in ONE read and ONE persistSettings. `undefined` deletes. */
@@ -161,30 +236,56 @@ export async function writeSettingsKeys(values) {
  * to default). A non-empty value is resolved to an absolute path and validated:
  * it must not be an existing non-directory, and <base>/.worca-cc must be
  * creatable (this both validates writability and pre-creates the dir). Atomic
- * temp+rename. Returns { root, default } describing the resulting state.
+ * temp+rename. Returns { root, default } describing the resulting state. A change of folder is refused (code
+ * VAULT_ROOT_KEYS) while the current folder's vault holds a key settings.json names, or cannot be opened to tell.
  * @throws {Error} when the path cannot be used as a root.
  */
 export async function setWorcaRoot(input) {
   const raw = typeof input === 'string' ? input.trim() : '';
-  const settings = readSettings();
+  const base = raw ? resolve(expandTilde(raw)) : '';   // '' resets to the default
 
-  if (!raw) {
-    delete settings.root; // reset to default
-  } else {
-    const base = resolve(expandTilde(raw));
+  if (base) {
     if (existsSync(base) && !statSync(base).isDirectory()) {
       throw new Error('path is not a directory');
     }
+  }
+  (await rootGuard(base))(readSettings());   // before the mkdir: a refusal leaves no folder behind
+
+  if (base) {
     try {
       await mkdir(join(base, '.worca-cc'), { recursive: true });
     } catch (err) {
       throw new Error(`cannot use this folder as the Worca CC root: ${err.message}`);
     }
-    settings.root = base;
   }
 
+  const assertKept = await rootGuard(base);
+  // Read after the last await: the check and the write see the same file.
+  const settings = readSettings();
+  assertKept(settings);
+  if (base) settings.root = base; else delete settings.root;
   await persistSettings(settings);
   return { root: settings.root || '', default: defaultRoot() };
+}
+
+const ROOT_REFUSALS = Object.freeze({
+  held: 'saved keys are in the secret vault of the current folder. Stop Worca, run `worca secrets export` in a terminal, '
+    + 'start Worca, change the folder, then turn the vault on again.',
+  unknown: 'Worca cannot open the secret vault of the current folder to check whether saved keys are in it. Unlock the '
+    + 'OS key store (`worca secrets status` says why), then try again.',
+});
+
+// setWorcaRoot's refusal as a sync check of a settings object (settings-vault.mjs rootChangeCheck). A file with no
+// reference never loads the vault modules.
+async function rootGuard(base) {
+  if (!settingsSecretRefs(readSettings()).length) return () => {};
+  const { rootChangeCheck } = await import('./secrets/settings-vault.mjs');
+  const check = await rootChangeCheck(getWorcaRoot(), base);
+  return (settings) => {
+    let why;
+    try { why = check.strands(settings); } finally { check.done(); }
+    if (why) throw Object.assign(new Error(`The Worca root was not changed: ${ROOT_REFUSALS[why]}`), { code: 'VAULT_ROOT_KEYS' });
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -326,7 +427,7 @@ function readByteCap(key, fallback) {
   const v = readSettings()[key];
   if (v === undefined) return fallback;
   if (isByteCap(v)) return v;
-  console.warn(`[worca] invalid ${key} ${JSON.stringify(v)} — using ${fallback}`);
+  console.warn(`[worca] invalid ${key} ${JSON.stringify(v)}; using ${fallback}`);
   return fallback;
 }
 
@@ -364,7 +465,7 @@ function readMemoryCap(key, fallback) {
   const v = memoryBlock()[key];
   if (v === undefined) return fallback;
   if (isByteCap(v)) return v;
-  console.warn(`[worca] invalid memory.${key} ${JSON.stringify(v)} — using ${fallback}`);
+  console.warn(`[worca] invalid memory.${key} ${JSON.stringify(v)}; using ${fallback}`);
   return fallback;
 }
 let warnedDefragBlock = false;   // module-level: the reader runs once per threshold key, the block is one mistake
@@ -376,14 +477,14 @@ function readDefragThreshold(key, fallback, { pct = false } = {}) {
   if (d !== undefined && !isBlock) {
     if (!warnedDefragBlock) {
       warnedDefragBlock = true;
-      console.warn(`[worca] invalid memory.defrag ${JSON.stringify(d)} — using the defaults`);
+      console.warn(`[worca] invalid memory.defrag ${JSON.stringify(d)}; using the defaults`);
     }
     return fallback;
   }
   const v = isBlock ? d[key] : undefined;
   if (v === undefined) return fallback;
   if (isByteCap(v) && (!pct || v <= 100)) return v;
-  console.warn(`[worca] invalid memory.defrag.${key} ${JSON.stringify(v)} — using ${fallback}`);
+  console.warn(`[worca] invalid memory.defrag.${key} ${JSON.stringify(v)}; using ${fallback}`);
   return fallback;
 }
 
@@ -433,7 +534,7 @@ function warnDefragModelOnce(key, value, tail) {
   const id = `${key}:${JSON.stringify(value)}`;
   if (warnedDefragModel.has(id)) return;
   warnedDefragModel.add(id);
-  console.warn(`[worca] invalid memory.defrag.${key} ${JSON.stringify(value)} — ${tail}`);
+  console.warn(`[worca] invalid memory.defrag.${key} ${JSON.stringify(value)}; ${tail}`);
 }
 
 /** The STORED pair: `{ model, effort }`, both null when unset (= the workflow default). Sync and
@@ -477,7 +578,7 @@ function assertModelPairInput(key, input, models) {
   if (typeof input !== 'object' || Array.isArray(input)) throw new Error(`${key} must be { model, effort } or null`);
   const blank = (v) => v === null || v === undefined || (typeof v === 'string' && !v.trim());
   if (blank(input.model)) {
-    if (!blank(input.effort)) throw new Error(`${key}.effort needs a model — an effort without a model means nothing`);
+    if (!blank(input.effort)) throw new Error(`${key}.effort needs a model; an effort without a model means nothing`);
     return null;
   }
   if (typeof input.model !== 'string' || !input.model.trim() || input.model.length > DEFRAG_MODEL_MAX_LEN) {
@@ -491,7 +592,7 @@ function assertModelPairInput(key, input, models) {
   const effort = blank(effortIn) ? null : effortIn;
   if (Array.isArray(models)) {
     const hit = models.find((m) => m && typeof m.id === 'string' && m.id.toLowerCase() === model.toLowerCase());
-    if (!hit) throw new Error(`unknown model "${model}" — add it to the catalog first`);
+    if (!hit) throw new Error(`unknown model "${model}"; add it to the catalog first`);
     model = hit.id;
     if (effort && !(Array.isArray(hit.efforts) && hit.efforts.includes(effort))) {
       throw new Error(`${model} does not offer effort "${effort}"`);
@@ -539,52 +640,82 @@ export function workspaceScanModels() {
     const id = JSON.stringify(raw);
     if (!warnedWorkspaceScan.has(id)) {
       warnedWorkspaceScan.add(id);
-      console.warn(`[worca] invalid workspaces.scan ${id} — ${err.message}; scans use the default models`);
+      console.warn(`[worca] invalid workspaces.scan ${id}; ${err.message}; scans use the default models`);
     }
     return null;
   }
 }
 
 /**
- * Validate `{ scanModel, scanEffort, agentModel, agentEffort }`, or null / '' to clear. The scan
- * model is a catalog id — with `models` it must name an entry (catalog casing back) that offers
- * scanEffort; a blank scanEffort means the model's default. The project agents' model is a
- * sub-agent alias: the Task tool takes aliases only (model-env.mjs SUBAGENT_MODELS).
- * @returns {{scanModel:string, scanEffort:(string|null), agentModel:string, agentEffort:string}|null}
- * @throws {Error} on any malformed field, an unknown model or an effort the model does not offer
+ * Validate `{ engine?, scanModel, scanEffort, agentModel, agentEffort, allowUnguardedEngine? }`, or null / '' to clear.
+ * The scan model is a catalog id — with `models` it must name an entry (catalog casing back) that the engine runs and
+ * that offers scanEffort on it; a blank scanEffort means the model's default. On Claude the project agents' model is a
+ * sub-agent alias (the Task tool takes aliases only, model-env.mjs SUBAGENT_MODELS); on every other engine project agents
+ * run on the scan model, so both agent fields must be empty and come back null. `engine` is kept only when given (a pick
+ * without one is a legacy Claude pick); `allowUnguardedEngine` is kept only as `true` on a non-Claude engine.
+ * @returns {{scanModel:string, scanEffort:(string|null), agentModel:(string|null), agentEffort:(string|null), engine?:string, allowUnguardedEngine?:true}|null}
+ * @throws {Error} on any malformed field, an unknown model, a model the engine does not run or an effort it does not offer
  */
-export function assertWorkspaceScanInput(input, models = null) {
+export function assertWorkspaceScanInput(input, models = null, { allowNullScan = false } = {}) {
   if (input === '' || input === null || input === undefined) return null;
   if (typeof input !== 'object' || Array.isArray(input)) {
-    throw new Error('workspaceScan must be { scanModel, scanEffort, agentModel, agentEffort } or null');
+    throw new Error('workspaceScan must be { engine?, scanModel, scanEffort, agentModel, agentEffort } or null');
   }
   const s = (v) => (typeof v === 'string' ? v.trim() : '');
+  const engineRaw = input.engine === null || input.engine === undefined ? '' : input.engine;
+  if (typeof engineRaw !== 'string' || (engineRaw.trim() && !ENGINE_NAMES.includes(engineRaw.trim())) || engineRaw.trim() === 'mock') {
+    throw new Error(`workspaceScan.engine must be one of ${ENGINE_NAMES.join(' | ')}`);
+  }
+  const engine = engineRaw.trim();
+  const E = engine || 'claude';
   let scanModel = s(input.scanModel);
   const scanEffort = s(input.scanEffort) || null;
   const agentModel = s(input.agentModel);
   const agentEffort = s(input.agentEffort);
-  if (!scanModel || scanModel.length > DEFRAG_MODEL_MAX_LEN) throw new Error('workspaceScan.scanModel must be a catalog model id');
-  if (scanEffort && !EFFORTS.includes(scanEffort)) throw new Error(`workspaceScan.scanEffort must be one of ${EFFORTS.join(' | ')}`);
-  if (!SUBAGENT_MODELS.includes(agentModel)) throw new Error(`workspaceScan.agentModel must be one of ${SUBAGENT_MODELS.join(' | ')}`);
-  if (!EFFORTS.includes(agentEffort)) throw new Error(`workspaceScan.agentEffort must be one of ${EFFORTS.join(' | ')}`);
-  if (Array.isArray(models)) {
+  // A null scan model only for the resolved defaults (model-roles.mjs jobScanModels under "Let Claude Code decide"):
+  // no model flag. A stored body always names one.
+  if (allowNullScan && (input.scanModel === null || input.scanModel === undefined)) scanModel = null;
+  else if (!scanModel || scanModel.length > DEFRAG_MODEL_MAX_LEN) throw new Error('workspaceScan.scanModel must be a catalog model id');
+  if (!Array.isArray(models) && scanEffort) {
+    const list = effortsForEngine(E);
+    if (!list.includes(scanEffort)) throw new Error(`workspaceScan.scanEffort must be one of ${list.join(' | ')}`);
+  }
+  let outAgentModel = null;
+  let outAgentEffort = null;
+  if (pinsSubagentModel(E)) {
+    if (!SUBAGENT_MODELS.includes(agentModel)) throw new Error(`workspaceScan.agentModel must be one of ${SUBAGENT_MODELS.join(' | ')}`);
+    if (!EFFORTS.includes(agentEffort)) throw new Error(`workspaceScan.agentEffort must be one of ${EFFORTS.join(' | ')}`);
+    outAgentModel = agentModel; outAgentEffort = agentEffort;
+  } else {
+    if (agentModel && (!scanModel || agentModel.toLowerCase() !== scanModel.toLowerCase())) {
+      throw new Error(`workspaceScan.agentModel: project agents on ${engineLabel(E)} run on the scan model; leave it empty`);
+    }
+    if (agentEffort) throw new Error(`workspaceScan.agentEffort: project agents on ${engineLabel(E)} run on the scan model; leave it empty`);
+  }
+  if (Array.isArray(models) && scanModel) {
     const hit = models.find((m) => m && typeof m.id === 'string' && m.id.toLowerCase() === scanModel.toLowerCase());
-    if (!hit) throw new Error(`unknown model "${scanModel}" — add it to the catalog first`);
+    if (!hit) throw new Error(`unknown model "${scanModel}"; add it to the catalog first`);
     scanModel = hit.id;
-    if (scanEffort && !(Array.isArray(hit.efforts) && hit.efforts.includes(scanEffort))) {
-      throw new Error(`${scanModel} does not offer effort "${scanEffort}"`);
+    if (!runsOn(hit, E)) throw new Error(`${scanModel} does not run on ${engineLabel(E)}; pick a model that engine runs`);
+    const offered = E === 'claude' ? hit.efforts : effortsOn(hit, E);
+    if (scanEffort && !(Array.isArray(offered) && offered.includes(scanEffort))) {
+      throw new Error(`${scanModel} does not offer effort "${scanEffort}" on ${engineLabel(E)}`);
     }
   }
-  return { scanModel, scanEffort, agentModel, agentEffort };
+  const c = input.allowUnguardedEngine;
+  if (c !== undefined && c !== null && typeof c !== 'boolean') throw new Error('workspaceScan.allowUnguardedEngine must be true or absent');
+  const consent = c === true && E !== 'claude';
+  return { scanModel, scanEffort, agentModel: outAgentModel, agentEffort: outAgentEffort, ...(engine ? { engine } : {}), ...(consent ? { allowUnguardedEngine: true } : {}) };
 }
 
 /** Store (or, on null, clear) the pick — read-modify-write of the `workspaces` block. */
 export async function setWorkspaceScanModels(input, { models = null } = {}) {
-  const pick = assertWorkspaceScanInput(input, models);
+  const checked = assertWorkspaceScanInput(input, models);
+  const { allowUnguardedEngine: _consent, ...pick } = checked || {};   // Settings never stores consent (D8)
   const settings = readSettings();
   const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
   const ws = isObj(settings.workspaces) ? { ...settings.workspaces } : {};
-  if (pick) ws.scan = pick; else delete ws.scan;
+  if (checked) ws.scan = pick; else delete ws.scan;
   if (Object.keys(ws).length) settings.workspaces = ws; else delete settings.workspaces;
   await persistSettings(settings);
   return { workspaceScan: workspaceScanModels() };
@@ -603,7 +734,7 @@ export function skillMount(scope) {
   const v = readSettings().skillMount;
   if (v === undefined) return DEFAULT_SKILL_MOUNT;
   if (SKILL_MOUNTS.includes(v)) return v;
-  console.warn(`[worca] invalid skillMount ${JSON.stringify(v)} — using ${DEFAULT_SKILL_MOUNT}`);
+  console.warn(`[worca] invalid skillMount ${JSON.stringify(v)}; using ${DEFAULT_SKILL_MOUNT}`);
   return DEFAULT_SKILL_MOUNT;
 }
 
@@ -658,7 +789,7 @@ function readUsdCap(key) {
   const v = readSettings()[key];
   if (v === undefined) return null;
   if (isUsdCap(v)) return v;
-  console.warn(`[worca] invalid ${key} ${JSON.stringify(v)} — treating as unset (no limit)`);
+  console.warn(`[worca] invalid ${key} ${JSON.stringify(v)}; treating as unset (no limit)`);
   return null;
 }
 
@@ -679,7 +810,7 @@ export function costLimitResetPeriod() {
   const v = readSettings().costLimitResetPeriod;
   if (v === undefined) return DEFAULT_COST_RESET_PERIOD;
   if (COST_RESET_PERIODS.includes(v)) return v;
-  console.warn(`[worca] invalid costLimitResetPeriod ${JSON.stringify(v)} — using ${DEFAULT_COST_RESET_PERIOD}`);
+  console.warn(`[worca] invalid costLimitResetPeriod ${JSON.stringify(v)}; using ${DEFAULT_COST_RESET_PERIOD}`);
   return DEFAULT_COST_RESET_PERIOD;
 }
 
@@ -738,7 +869,7 @@ export function askMaxTurns(scope) {
   const v = readSettings().askMaxTurns;
   if (v === undefined) return DEFAULT_ASK_MAX_TURNS;
   if (isAskMaxTurns(v)) return v;
-  console.warn(`[worca] invalid askMaxTurns ${JSON.stringify(v)} — using the default (${DEFAULT_ASK_MAX_TURNS})`);
+  console.warn(`[worca] invalid askMaxTurns ${JSON.stringify(v)}; using the default (${DEFAULT_ASK_MAX_TURNS})`);
   return DEFAULT_ASK_MAX_TURNS;
 }
 
@@ -749,7 +880,7 @@ export function askMaxBudgetUsd(scope) {
   if (v === undefined) return DEFAULT_ASK_MAX_BUDGET_USD;
   if (v === null) return null;
   if (isAskMaxBudget(v)) return v;
-  console.warn(`[worca] invalid askMaxBudgetUsd ${JSON.stringify(v)} — using the default (${DEFAULT_ASK_MAX_BUDGET_USD ?? 'no cap'})`);
+  console.warn(`[worca] invalid askMaxBudgetUsd ${JSON.stringify(v)}; using the default (${DEFAULT_ASK_MAX_BUDGET_USD ?? 'no cap'})`);
   return DEFAULT_ASK_MAX_BUDGET_USD;
 }
 
@@ -808,7 +939,7 @@ function normalizeAskWebSearch(s) {
   if (url.length > 500) throw new Error('askWeb.search.url is longer than 500 characters');
   const key = typeof s.key === 'string' ? s.key.trim() : '';
   const keyVar = key ? modelEnvRef(key) : null;
-  if (key && !keyVar) throw new Error('askWeb.search.key must be a ${VAR} reference — worca never stores a search API key in settings.json');
+  if (key && !keyVar) throw new Error('askWeb.search.key must be a ${VAR} reference; worca never stores a search API key in settings.json');
   if (keyVar && RESERVED_KEY_VAR.test(keyVar)) throw new Error(`askWeb.search.key: ${keyVar} is a reserved variable name`);
   const keyHeader = typeof s.keyHeader === 'string' ? s.keyHeader.trim() : '';
   if (keyHeader && !/^[A-Za-z0-9-]{1,64}$/.test(keyHeader)) throw new Error('askWeb.search.keyHeader must be an HTTP header name');
@@ -840,7 +971,7 @@ export function askWeb(scope) {
   try { return assertAskWebInput(isObj(raw) ? { enabled: raw.enabled, anyHost: raw.anyHost ?? false, allowedDomains: raw.allowedDomains ?? [], search: raw.search ?? null } : raw); }
   catch (err) {
     // Read on every turn and settings view: warn once per distinct problem, not on every read.
-    if (err.message !== askWebWarned) { askWebWarned = err.message; console.warn(`[worca] invalid askWeb setting (${err.message}) — web access stays off`); }
+    if (err.message !== askWebWarned) { askWebWarned = err.message; console.warn(`[worca] invalid askWeb setting (${err.message}); web access stays off`); }
     return off;
   }
 }
@@ -1105,8 +1236,11 @@ const CHAT_NOTIFY_EVENTS = ['done', 'error', 'question', 'paused', 'away', 'prWa
  * chat's "Create and run scripts" switch and defaults ON, so only a stored false ever
  * takes save_script / test_script away. `suggestions` is Ask Worca's next-prompt ghost text after
  * each reply (one cheap model call per reply), default ON as well. `summariseCommands` (#911, flag
- * commandSummaries) shows chat commands as one-line rows, default ON too.
- * @returns {{notify: Record<string, boolean>, channels: Record<string, {enabled: boolean}>, scriptTools: boolean, suggestions: boolean, summariseCommands: boolean}}
+ * commandSummaries) shows chat commands as one-line rows, default ON too. `replyToRuns` (plan 06 C16) lets the chat
+ * reply by itself when a run it started asks or ends, default ON; only a stored false turns the whole wake off.
+ * `runStart` (chat flow C1, "Start runs without asking") is 'auto' unless 'ask' is stored: Worca starts a proposal the
+ * chat made in the person's own turn by itself; 'ask' always posts its card.
+ * @returns {{notify: Record<string, boolean>, channels: Record<string, {enabled: boolean}>, scriptTools: boolean, suggestions: boolean, summariseCommands: boolean, replyToRuns: boolean, runStart: 'auto'|'ask'}}
  */
 export function chatPrefs() {
   const raw = readSettings().chat;
@@ -1120,15 +1254,27 @@ export function chatPrefs() {
   // `suggestions`: Ask Worca's next-prompt ghost text after each reply — default ON, only a stored false stops it.
   // `summariseCommands` (#911, flag commandSummaries): chat commands as one-line rows — default ON.
   return { notify, channels, scriptTools: chat.scriptTools !== false, suggestions: chat.suggestions !== false,
-    summariseCommands: chat.summariseCommands !== false };
+    summariseCommands: chat.summariseCommands !== false, replyToRuns: chat.replyToRuns !== false,
+    runStart: chat.runStart === 'ask' ? 'ask' : 'auto' };
+}
+
+/** "Chat runs: source branch" input for a project: one of the modes, or null (no own value). Throws the shared sentence. */
+export function assertChatSourceBranchInput(value, fixedName = undefined) {
+  if (value !== null && !CHAT_SOURCE_BRANCH_MODES.includes(value)) throw new Error(SOURCE_BRANCH_TEXT.invalid);
+  if (value === 'fixed') {
+    if (fixedName === undefined || fixedName === null || fixedName === '') throw new Error(SOURCE_BRANCH_TEXT.fixedNeedsName);
+    if (!isFixedBranchName(fixedName)) throw new Error(SOURCE_BRANCH_TEXT.fixedBadName);
+  }
+  return value;
 }
 
 /**
  * Merge-patch the chat prefs: {notify?: {done?, error?, question?, paused?, away?},
  * channels?: {"<plugin>/<id>"?: {enabled: boolean}}, scriptTools?: boolean, suggestions?: boolean,
- * summariseCommands?: boolean}.
- * Unknown notify keys and a non-boolean scriptTools / suggestions / summariseCommands are rejected (400 at the API layer);
- * channels merge per key.
+ * summariseCommands?: boolean, replyToRuns?: boolean, runStart?: 'auto' | 'ask'}.
+ * Unknown notify keys and a non-boolean scriptTools / suggestions / summariseCommands / replyToRuns are rejected (400 at the API layer),
+ * and so is a runStart other than "auto" or "ask" (the first string key);
+ * channels merge per key. A sourceBranch key is refused whatever its value: that setting is per project.
  */
 export async function setChatPrefs(patch = {}) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('chat prefs must be an object');
@@ -1141,6 +1287,11 @@ export async function setChatPrefs(patch = {}) {
   if (hasSuggestions && typeof patch.suggestions !== 'boolean') throw new Error('chat suggestions must be true or false');
   const hasSummaries = Object.prototype.hasOwnProperty.call(patch, 'summariseCommands');
   if (hasSummaries && typeof patch.summariseCommands !== 'boolean') throw new Error('chat summariseCommands must be true or false');
+  const hasReplyToRuns = Object.prototype.hasOwnProperty.call(patch, 'replyToRuns');
+  if (hasReplyToRuns && typeof patch.replyToRuns !== 'boolean') throw new Error('chat replyToRuns must be true or false');
+  const hasRunStart = Object.prototype.hasOwnProperty.call(patch, 'runStart');
+  if (hasRunStart && !RUN_START_MODES.includes(patch.runStart)) throw new Error('chat runStart must be "auto" or "ask"');
+  if (Object.prototype.hasOwnProperty.call(patch, 'sourceBranch') || Object.prototype.hasOwnProperty.call(patch, 'sourceBranchFixed')) throw new Error(SOURCE_BRANCH_TEXT.perProject);
   const settings = readSettings();
   const cur = settings.chat && typeof settings.chat === 'object' ? settings.chat : {};
   settings.chat = {
@@ -1155,6 +1306,8 @@ export async function setChatPrefs(patch = {}) {
     ...(hasScriptTools ? { scriptTools: patch.scriptTools } : {}),
     ...(hasSuggestions ? { suggestions: patch.suggestions } : {}),
     ...(hasSummaries ? { summariseCommands: patch.summariseCommands } : {}),
+    ...(hasReplyToRuns ? { replyToRuns: patch.replyToRuns } : {}),
+    ...(hasRunStart ? { runStart: patch.runStart } : {}),
   };
   await persistSettings(settings);
   return chatPrefs();
@@ -1188,7 +1341,7 @@ export function pythonPath() {
   const v = readSettings().pythonPath;
   if (v === undefined) return null;
   if (isPythonPath(v)) return v.trim();
-  console.warn(`[worca] invalid pythonPath ${JSON.stringify(v)} — probing the platform defaults`);
+  console.warn(`[worca] invalid pythonPath ${JSON.stringify(v)}; probing the platform defaults`);
   return null;
 }
 
@@ -1311,11 +1464,18 @@ export const SETTINGS_POST_KEYS = Object.freeze([
   'runEngine', 'stepModels', 'utilityModels',
   'modelRoles',                              // Models › Jobs › Roles: { <engine>: { deep|everyday|quick: { model, effort } } }
   'requirementsInterview',                  // Models › Jobs › Helper jobs: the requirements interview { model, effort }
+  'execEnv', 'e2bMaxSandboxes', 'e2bMaxWaitMin', // the execution environment (docs/e2b.md)
+  'dockerMaxSandboxes', 'dockerMaxWaitMin', 'dockerSandbox', // the Local sandbox (Docker) backend (docs/local-sandbox.md)
   'askEngine', 'askModels',                  // Chat's engine for new chats and its model per engine (user-only, D17)
   'designModels',                            // Models › Jobs › Design: { <engine>: { lead|builder: { model, effort } } }
   'tagDimensions',                           // Settings › Tags › Tag dimensions [{ key, label, values, required, default? }]
   'enforceTags',                             // Settings › Tags › Require mandatory tags to start a run
 ]);
+
+// Keys a stale tab or an older client may still POST, read by nothing now. The route counts them as known, so a body
+// naming only one is ignored instead of becoming the legacy root-clearing body (plan 08: `guideModel`, the old Shaper's
+// Guide). A key is moved here, never just dropped from SETTINGS_POST_KEYS.
+export const RETIRED_SETTINGS_KEYS = Object.freeze(['guideModel']);
 
 let projectLayerReader = null;
 export function setProjectLayerReader(fn) { projectLayerReader = typeof fn === 'function' ? fn : null; }
@@ -1466,6 +1626,111 @@ export async function setRunEngineSetting(input) {
   await persistSettings(settings);
   return { runEngine: runEngineSetting() ?? null };
 }
+
+// ── Execution environment (plans/e2b-execution-design.md §12) ────────────────
+// `execEnv` is the user default of the `run.execEnv` cascade (local | a registered backend); the two integers
+// size the e2b mode: sandboxes at once (the capacity queue) and the wait for an answer.
+export function execEnvSetting() {
+  if (homeGuarded()) return undefined;
+  const value = readSettings().execEnv;
+  return value === null ? undefined : value;
+}
+export function assertExecEnvInput(input) {
+  if (isClearInput(input)) return null;
+  if (!isExecEnvName(input)) throw new Error(`execEnv must be one of ${execEnvNames().join(' | ')}`);
+  return input;
+}
+export async function setExecEnvSetting(input) {
+  const value = assertExecEnvInput(input);
+  const settings = readSettings();
+  if (value === null) delete settings.execEnv; else settings.execEnv = value;
+  await persistSettings(settings);
+  return { execEnv: execEnvSetting() ?? null };
+}
+
+const E2B_INTS = {
+  e2bMaxSandboxes: { valid: (v) => Number.isSafeInteger(v) && v >= 1 && v <= 64, range: '1–64', def: DEFAULT_E2B_MAX_SANDBOXES },
+  e2bMaxWaitMin: { valid: (v) => Number.isSafeInteger(v) && v >= 5 && v <= 1440, range: '5–1440', def: DEFAULT_E2B_MAX_WAIT_MIN },
+  // The Local sandbox (Docker) backend's limitSettings (docs/local-sandbox.md): settings.json only.
+  dockerMaxSandboxes: { valid: (v) => Number.isSafeInteger(v) && v >= 1 && v <= 64, range: '1–64', def: DEFAULT_DOCKER_MAX_SANDBOXES },
+  dockerMaxWaitMin: { valid: (v) => Number.isSafeInteger(v) && v >= 5 && v <= 1440, range: '5–1440', def: DEFAULT_DOCKER_MAX_WAIT_MIN },
+};
+/** The stored value or null (GET: an unset field stays empty and shows the default as its placeholder). */
+export function e2bIntSettingRaw(key) {
+  if (homeGuarded()) return null;
+  const v = readSettings()[key];
+  return E2B_INTS[key].valid(v) ? v : null;
+}
+/** The effective value (runtime). An invalid stored value warns and falls back to the default. */
+function e2bInt(key) {
+  const { valid, def } = E2B_INTS[key];
+  if (homeGuarded()) return def;
+  const v = readSettings()[key];
+  if (v === undefined || v === null) return def;
+  if (!valid(v)) { console.warn(`[worca] settings: ignoring invalid ${key} ${JSON.stringify(v)}; using ${def}`); return def; }
+  return v;
+}
+export const e2bMaxSandboxes = () => e2bInt('e2bMaxSandboxes');
+export const e2bMaxWaitMin = () => e2bInt('e2bMaxWaitMin');
+/** A backend's integer limit by its settings key (exec-env backend `limitSettings`); undefined for a
+ *  key this build has no setting for, so the backend's own capability default applies. */
+export function execEnvLimitSetting(key) { return Object.hasOwn(E2B_INTS, key) ? e2bInt(key) : undefined; }
+/** maxConcurrent | maxWaitMin of an exec-env backend: its user setting, else its capability default. */
+export function execEnvLimit(backend, which) {
+  const key = backend.limitSettings?.[which];
+  const v = key ? execEnvLimitSetting(key) : undefined;
+  return v ?? (which === 'maxConcurrent' ? backend.capabilities.defaultMaxConcurrent : backend.capabilities.defaultMaxWaitMin);
+}
+export function assertE2bIntInput(key, input) {
+  if (isClearInput(input)) return null;
+  if (!E2B_INTS[key].valid(input)) throw new Error(`${key} must be a whole number in ${E2B_INTS[key].range}`);
+  return input;
+}
+export async function setE2bIntSetting(key, input) {
+  const value = assertE2bIntInput(key, input);
+  const settings = readSettings();
+  if (value === null) delete settings[key]; else settings[key] = value;
+  await persistSettings(settings);
+  return { [key]: e2bIntSettingRaw(key) };
+}
+// The Local sandbox (Docker) container's limits (docs/local-sandbox.md): { memory, cpus, pids, runtime }, each optional.
+// sandboxResources (backends/docker.mjs) is the one check; here an invalid field is refused instead of falling back.
+const DOCKER_SANDBOX_KEYS = ['memory', 'cpus', 'pids', 'runtime'];
+const DOCKER_SANDBOX_LABELS = { memory: 'Memory per sandbox', cpus: 'CPUs per sandbox', pids: 'Processes per sandbox', runtime: 'Container runtime' };
+/** The stored dockerSandbox (only the fields set), or null. */
+export function dockerSandboxSettingRaw() {
+  if (homeGuarded()) return null;
+  const v = readSettings().dockerSandbox;
+  if (!isObj(v)) return null;
+  const out = Object.fromEntries(DOCKER_SANDBOX_KEYS.filter((k) => v[k] !== undefined && v[k] !== null && v[k] !== '').map((k) => [k, v[k]]));
+  return Object.keys(out).length ? out : null;
+}
+export function assertDockerSandboxInput(input) {
+  if (isClearInput(input)) return null;
+  if (!isObj(input)) throw new Error('dockerSandbox must be { memory, cpus, pids, runtime }');
+  const unknown = Object.keys(input).filter((k) => !DOCKER_SANDBOX_KEYS.includes(k));
+  if (unknown.length) throw new Error(`dockerSandbox: unknown field ${unknown[0]} (known: ${DOCKER_SANDBOX_KEYS.join(', ')})`);
+  const out = Object.fromEntries(DOCKER_SANDBOX_KEYS.filter((k) => !isClearInput(input[k])).map((k) => [k, input[k]]));
+  const { warnings } = sandboxResources(out);
+  const m = warnings.length ? /dockerSandbox\.(\w+): (.*?); using/.exec(warnings[0]) : null;
+  if (m) throw new Error(`${DOCKER_SANDBOX_LABELS[m[1]] || m[1]} ${m[2]}`);
+  return Object.keys(out).length ? out : null;
+}
+export async function setDockerSandboxSetting(input) {
+  const value = assertDockerSandboxInput(input);
+  const settings = readSettings();
+  if (value === null) delete settings.dockerSandbox; else settings.dockerSandbox = value;
+  await persistSettings(settings);
+  return { dockerSandbox: dockerSandboxSettingRaw() };
+}
+/** The execution environment's PATCH /api/config keys beside execEnv: the backends' limits and the Docker container's. */
+export const EXEC_ENV_SETTING_KEYS = Object.freeze([...Object.keys(E2B_INTS), 'dockerSandbox']);
+export function assertExecEnvSettingInput(key, input) {
+  return key === 'dockerSandbox' ? assertDockerSandboxInput(input) : assertE2bIntInput(key, input);
+}
+export function setExecEnvSettingKey(key, input) {
+  return key === 'dockerSandbox' ? setDockerSandboxSetting(input) : setE2bIntSetting(key, input);
+}
 const ROLE_KEY_RE = /^[A-Za-z0-9_-]{1,64}$/;
 export function assertStepModelsInput(input) {
   if (!isObj(input)) throw new Error('stepModels must be { <engine>: { <role>: { model, effort } | null } }');
@@ -1502,6 +1767,11 @@ export function modelRolesSetting() {
 export function normalizeRolePair(input, label = 'role') {
   if (input === null || input === undefined || input === '') return null;
   if (!isObj(input)) throw new Error(`${label} must be { model, effort } or null`);
+  // "Let <tool> decide" (#1450): exactly { cliDecides: true }, distinct from an empty role.
+  if (input.cliDecides === true) {
+    if (Object.keys(input).length !== 1) throw new Error(`${label}: cliDecides takes no model or effort`);
+    return { cliDecides: true };
+  }
   for (const key of Object.keys(input)) if (key !== 'model' && key !== 'effort') throw new Error(`${label}: unknown field "${key}"`);
   const model = typeof input.model === 'string' ? input.model.trim() : '';
   const effort = typeof input.effort === 'string' ? input.effort.trim() : '';
@@ -1546,7 +1816,7 @@ export function assertUtilityModelsInput(input) {
   const out = {};
   for (const [engine, jobs] of Object.entries(input)) {
     if (engine === 'claude') throw new Error("utilityModels.claude: Claude's helper models are the titleModel, autoWorkflowModel, prDescriptionModel and memoryDefrag settings");
-    if (MODEL_ENGINES.includes(engine) && !HELPER_ENGINES.includes(engine)) throw new Error(`utilityModels.${engine}: ${engineLabel(engine)} runs no helper jobs — on a ${engineLabel(engine)} run they run on Claude (titleModel, autoWorkflowModel, prDescriptionModel)`);
+    if (MODEL_ENGINES.includes(engine) && !HELPER_ENGINES.includes(engine)) throw new Error(`utilityModels.${engine}: ${engineLabel(engine)} runs no helper jobs; on a ${engineLabel(engine)} run they run on Claude (titleModel, autoWorkflowModel, prDescriptionModel)`);
     if (!MODEL_ENGINES.includes(engine)) throw new Error(`utilityModels: unknown engine "${engine}"`);
     if (!isObj(jobs)) throw new Error(`utilityModels.${engine} must be an object of job → { model, effort } | null`);
     out[engine] = {};
@@ -1571,6 +1841,11 @@ export async function setUtilityModels(input) {
 export function normalizeModelPair(engine, input, label = 'model') {
   if (input === null || input === undefined || input === '') return null;
   if (!isObj(input)) throw new Error(`${label} must be { model, effort } or null`);
+  // "Let <tool> decide" (#1450): exactly { cliDecides: true }, distinct from an empty role.
+  if (input.cliDecides === true) {
+    if (Object.keys(input).length !== 1) throw new Error(`${label}: cliDecides takes no model or effort`);
+    return { cliDecides: true };
+  }
   for (const key of Object.keys(input)) if (key !== 'model' && key !== 'effort') throw new Error(`${label}: unknown field "${key}"`);
   const model = input.model == null ? '' : (typeof input.model === 'string' ? input.model.trim() : null);
   if (model === null || model.length > MODEL_PAIR_MAX_LEN) throw new Error(`${label}.model must be a model id`);
@@ -1592,6 +1867,7 @@ export const SETTING_CHECKS = Object.freeze({
   stringArray: (value) => Array.isArray(value) && value.every((item) => typeof item === 'string'),
   toolMap: (value) => !!value && typeof value === 'object' && !Array.isArray(value)
     && Object.values(value).every((v) => v === 'used' || v === 'unused'),
+  execEnv: (value) => isExecEnvName(value),
 });
 /** Check ids the project's readiness report skips (project layer only — no user inheritance). Unknown ids are kept. */
 export function readinessIgnore(scope) {
@@ -1622,7 +1898,7 @@ export function titleModel() {
   const v = readSettings().titleModel;
   if (v === undefined) return null;
   if (isTitleModelId(v)) return v.trim();
-  console.warn(`[worca] invalid titleModel ${JSON.stringify(v)} — titles use the run's model`);
+  console.warn(`[worca] invalid titleModel ${JSON.stringify(v)}; titles use the run's model`);
   return null;
 }
 
@@ -1646,7 +1922,7 @@ export function hideBuiltinModels() {
   const v = readSettings().hideBuiltinModels;
   if (v === undefined) return DEFAULT_HIDE_BUILTIN_MODELS;
   if (typeof v === 'boolean') return v;
-  console.warn(`[worca] invalid hideBuiltinModels ${JSON.stringify(v)} — using the default (${DEFAULT_HIDE_BUILTIN_MODELS})`);
+  console.warn(`[worca] invalid hideBuiltinModels ${JSON.stringify(v)}; using the default (${DEFAULT_HIDE_BUILTIN_MODELS})`);
   return DEFAULT_HIDE_BUILTIN_MODELS;
 }
 
@@ -1683,7 +1959,7 @@ export function hideBuiltinEngines() {
   if (v === undefined) return {};
   const hidden = storedHideEngines(v);
   if (hidden) return hidden;
-  console.warn(`[worca] invalid hideBuiltinEngines ${JSON.stringify(v)} — no harness hides its built-ins`);
+  console.warn(`[worca] invalid hideBuiltinEngines ${JSON.stringify(v)}; no harness hides its built-ins`);
   return {};
 }
 
@@ -1724,7 +2000,7 @@ export function theme() {
   const v = readSettings().theme;
   if (v === undefined) return DEFAULT_THEME;
   if (isThemeMode(v)) return v;
-  console.warn(`[worca] invalid theme ${JSON.stringify(v)} — using the default (${DEFAULT_THEME})`);
+  console.warn(`[worca] invalid theme ${JSON.stringify(v)}; using the default (${DEFAULT_THEME})`);
   return DEFAULT_THEME;
 }
 
@@ -1756,16 +2032,16 @@ export function screensaverSettings(settings = readSettings()) {
   const out = { ...DEFAULT_SCREENSAVER };
   if (v === undefined) return out;
   if (!isObj(v)) {
-    console.warn(`[worca] invalid screensaver ${JSON.stringify(v)} — using the defaults`);
+    console.warn(`[worca] invalid screensaver ${JSON.stringify(v)}; using the defaults`);
     return out;
   }
   if ('enabled' in v) {
     if (isBool(v.enabled)) out.enabled = v.enabled;
-    else console.warn(`[worca] invalid screensaver.enabled ${JSON.stringify(v.enabled)} — using the default (${DEFAULT_SCREENSAVER.enabled})`);
+    else console.warn(`[worca] invalid screensaver.enabled ${JSON.stringify(v.enabled)}; using the default (${DEFAULT_SCREENSAVER.enabled})`);
   }
   if ('idleMinutes' in v) {
     if (SCREENSAVER_IDLE_MINUTES.includes(v.idleMinutes)) out.idleMinutes = v.idleMinutes;
-    else console.warn(`[worca] invalid screensaver.idleMinutes ${JSON.stringify(v.idleMinutes)} — using the default (${DEFAULT_SCREENSAVER.idleMinutes})`);
+    else console.warn(`[worca] invalid screensaver.idleMinutes ${JSON.stringify(v.idleMinutes)}; using the default (${DEFAULT_SCREENSAVER.idleMinutes})`);
   }
   return out;
 }
@@ -1820,7 +2096,7 @@ export function assertAutoWorkflowModelInput(input, models = null) {
   const id = input.trim();
   if (!Array.isArray(models)) return id;
   const hit = models.find((m) => m && typeof m.id === 'string' && m.id.toLowerCase() === id.toLowerCase());
-  if (!hit) throw new Error(`unknown model "${id}" — add it to the catalog first`);
+  if (!hit) throw new Error(`unknown model "${id}"; add it to the catalog first`);
   return hit.id;
 }
 
@@ -1855,7 +2131,7 @@ export function assertPrDescriptionModelInput(input, models = null) {
   const id = input.trim();
   if (!Array.isArray(models)) return id;
   const hit = models.find((m) => m && typeof m.id === 'string' && m.id.toLowerCase() === id.toLowerCase());
-  if (!hit) throw new Error(`unknown model "${id}" — add it to the catalog first`);
+  if (!hit) throw new Error(`unknown model "${id}"; add it to the catalog first`);
   return hit.id;
 }
 
@@ -1885,7 +2161,7 @@ export function agentGenModel() {
     const id = JSON.stringify(what);
     if (warnedAgentGenModel.has(id)) return;
     warnedAgentGenModel.add(id);
-    console.warn(`[worca] invalid agentGenModel ${id} — ${tail}`);
+    console.warn(`[worca] invalid agentGenModel ${id}; ${tail}`);
   };
   const m = isObj(v) ? v.model : undefined;
   if (typeof m !== 'string' || !m.trim() || m.length > DEFRAG_MODEL_MAX_LEN) {
@@ -1934,7 +2210,7 @@ export function namingModel() {
     const id = JSON.stringify(what);
     if (warnedNamingModel.has(id)) return;
     warnedNamingModel.add(id);
-    console.warn(`[worca] invalid namingModel ${id} — ${tail}`);
+    console.warn(`[worca] invalid namingModel ${id}; ${tail}`);
   };
   const m = isObj(v) ? v.model : undefined;
   if (typeof m !== 'string' || !m.trim() || m.length > DEFRAG_MODEL_MAX_LEN) {
@@ -1975,7 +2251,7 @@ export function commandSummaryModel() {
     const id = JSON.stringify(what);
     if (warnedCommandSummaryModel.has(id)) return;
     warnedCommandSummaryModel.add(id);
-    console.warn(`[worca] invalid commandSummaryModel ${id} — ${tail}`);
+    console.warn(`[worca] invalid commandSummaryModel ${id}; ${tail}`);
   };
   const m = isObj(v) ? v.model : undefined;
   if (typeof m !== 'string' || !m.trim() || m.length > DEFRAG_MODEL_MAX_LEN) {
@@ -2001,8 +2277,8 @@ export async function setCommandSummaryModel(input, { models = null } = {}) {
 }
 
 // ── Second-opinion reviewer (Models › Jobs › Helper jobs › Second-opinion reviewer) ───
-// `secondOpinionModel`: the { model, effort } pair of the one role a role review names as `secondOpinion` (Shaper's
-// Product reviewer), so it judges on another model than its step. User-level only and no model role: mapped to a
+// `secondOpinionModel`: the { model, effort } pair of the one role a role review names as `secondOpinion`, so
+// it judges on another model than its step. User-level only and no model role: mapped to a
 // role it would land on its step's model again. Codex's is `utilityModels.codex.secondOpinion`. Unset = Worca's factory
 // default (factory-models.mjs).
 
@@ -2051,7 +2327,7 @@ export function debugSpawnEnabled() {
   const v = readSettings().debugSpawnEnabled;
   if (v === undefined) return DEFAULT_DEBUG_SPAWN_ENABLED;
   if (isBool(v)) return v;
-  console.warn(`[worca] invalid debugSpawnEnabled ${JSON.stringify(v)} — using the default (${DEFAULT_DEBUG_SPAWN_ENABLED})`);
+  console.warn(`[worca] invalid debugSpawnEnabled ${JSON.stringify(v)}; using the default (${DEFAULT_DEBUG_SPAWN_ENABLED})`);
   return DEFAULT_DEBUG_SPAWN_ENABLED;
 }
 
@@ -2131,6 +2407,60 @@ export async function migrateKeepAwakeFlag() {
   try { await persistSettings(r.settings); return true; } catch { return false; }   // keepAwakeEnabled still reads the flag
 }
 
+// ── The secret vault (docs/secrets.md) ──────────────────────────────────────
+// Default ON; only `secretVault.enabled: false` is stored (`worca secrets export` sets it; the Settings card's Turn on
+// removes it). It used to be the flag secretVault: migrateSecretVaultFlag moves a stored off here. Whether the vault
+// works also depends on where Worca runs (secrets/flag.mjs).
+const plainObject = (v) => (v && typeof v === 'object' && !Array.isArray(v) ? v : null);
+
+/** True unless secretVault.enabled is stored false. A leftover flags.secretVault false (a home the start migration
+ *  could not write) still counts while the setting is unset. */
+export function secretVaultSettingOn(settings = readSettings()) {
+  const s = plainObject(settings) ?? {};
+  const enabled = plainObject(s.secretVault)?.enabled;
+  if (isBool(enabled)) return enabled;
+  return !(s.flags && s.flags.secretVault === false);
+}
+
+/** `flags` without secretVault, removing an emptied `flags`. Changes `settings` in place. */
+function dropSecretVaultFlag(settings) {
+  const flags = plainObject(settings.flags);
+  if (!flags || !Object.prototype.hasOwnProperty.call(flags, 'secretVault')) return false;
+  const { secretVault: _was, ...rest } = flags;
+  if (Object.keys(rest).length) settings.flags = rest; else delete settings.flags;
+  return true;
+}
+
+/** @throws {Error} unless `input` is a boolean. */
+export async function setSecretVaultEnabled(input) {
+  if (!isBool(input)) throw new Error('secretVault.enabled must be true or false');
+  const settings = readSettings();
+  const { enabled: _enabled, ...rest } = plainObject(settings.secretVault) ?? {};
+  const next = input ? rest : { ...rest, enabled: false };
+  if (Object.keys(next).length) settings.secretVault = next; else delete settings.secretVault;
+  dropSecretVaultFlag(settings);   // an old false must not answer again after Turn on
+  await persistSettings(settings);
+  return { secretVaultEnabled: secretVaultSettingOn() };
+}
+
+/** The graduated flag secretVault becomes the secretVault.enabled setting. Pure: {changed, settings}. */
+export function migrateLegacySecretVaultFlag(settings) {
+  const s = plainObject(settings) ?? {};
+  const was = plainObject(s.flags)?.secretVault;
+  const next = { ...s };
+  if (!dropSecretVaultFlag(next)) return { changed: false, settings: s };
+  const own = plainObject(next.secretVault) ?? {};
+  if (was === false && !isBool(own.enabled)) next.secretVault = { ...own, enabled: false };
+  return { changed: true, settings: next };
+}
+
+/** Run once per process start (server boot, CLI main), before the secret migration. @returns {Promise<boolean>} wrote */
+export async function migrateSecretVaultFlag() {
+  const r = migrateLegacySecretVaultFlag(readSettings());
+  if (!r.changed) return false;
+  try { await persistSettings(r.settings); return true; } catch { return false; }   // secretVaultSettingOn still reads the flag
+}
+
 // ── Open chat links in the panel (issue 1064 §4) ──────────────────────────────
 // File paths and web links in the chat's answers open in tabs of the tool panel. Default ON; only `false` is stored.
 export const DEFAULT_CHAT_LINKS_IN_PANEL = true;
@@ -2163,7 +2493,7 @@ export function resumeAfterUsageLimit() {
   const v = readSettings().resumeAfterUsageLimit;
   if (v === undefined) return DEFAULT_RESUME_AFTER_USAGE_LIMIT;
   if (isBool(v)) return v;
-  console.warn(`[worca] invalid resumeAfterUsageLimit ${JSON.stringify(v)} — using the default (${DEFAULT_RESUME_AFTER_USAGE_LIMIT})`);
+  console.warn(`[worca] invalid resumeAfterUsageLimit ${JSON.stringify(v)}; using the default (${DEFAULT_RESUME_AFTER_USAGE_LIMIT})`);
   return DEFAULT_RESUME_AFTER_USAGE_LIMIT;
 }
 
@@ -2190,7 +2520,7 @@ export function autoGeneratePrDescription() {
   const v = readSettings().autoGeneratePrDescription;
   if (v === undefined) return DEFAULT_AUTO_GENERATE_PR_DESCRIPTION;
   if (isBool(v)) return v;
-  console.warn(`[worca] invalid autoGeneratePrDescription ${JSON.stringify(v)} — using the default (${DEFAULT_AUTO_GENERATE_PR_DESCRIPTION})`);
+  console.warn(`[worca] invalid autoGeneratePrDescription ${JSON.stringify(v)}; using the default (${DEFAULT_AUTO_GENERATE_PR_DESCRIPTION})`);
   return DEFAULT_AUTO_GENERATE_PR_DESCRIPTION;
 }
 
@@ -2223,7 +2553,7 @@ export function updateCheckEnabled() {
   const v = readSettings().updateCheck;
   if (v === undefined) return DEFAULT_UPDATE_CHECK;
   if (isBool(v)) return v;
-  console.warn(`[worca] invalid updateCheck ${JSON.stringify(v)} — using the default (${DEFAULT_UPDATE_CHECK})`);
+  console.warn(`[worca] invalid updateCheck ${JSON.stringify(v)}; using the default (${DEFAULT_UPDATE_CHECK})`);
   return DEFAULT_UPDATE_CHECK;
 }
 
@@ -2280,24 +2610,24 @@ function sanitizeGlobalModel(raw) {
   const cost = sanitizeModelCost(raw.cost, id);
   let upstream = sanitizeModelUpstream(raw.upstream, id);
   if (engine === 'codex') {
-    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)} — a codex model takes no routing env`); delete env[k]; }
+    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)}; a codex model takes no routing env`); delete env[k]; }
     const why = codexUpstreamProblem(upstream);
-    if (why) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream — ${why}`); upstream = undefined; }
+    if (why) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream; ${why}`); upstream = undefined; }
   }
   if (OWN_SIGNIN_ENGINES.includes(engine)) {
-    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)} — ${aModelOf(engine)} takes no routing env`); delete env[k]; }
-    if (upstream) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream — ${ownSignInNote(engine)}`); upstream = undefined; }
+    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)}; ${aModelOf(engine)} takes no routing env`); delete env[k]; }
+    if (upstream) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream; ${ownSignInNote(engine)}`); upstream = undefined; }
   }
   if (engine === 'copilot') {
-    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)} — a copilot model takes no routing env`); delete env[k]; }
-    if (upstream) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream — a copilot model runs through the Copilot CLI's own sign-in`); upstream = undefined; }
+    for (const k of Object.keys(env)) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(k)}; a copilot model takes no routing env`); delete env[k]; }
+    if (upstream) { console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping upstream; a copilot model runs through the Copilot CLI's own sign-in`); upstream = undefined; }
   }
   if (upstream) {
     // The bridge owns the routing keys (model-env.mjs BRIDGE_ROUTING_KEYS); a
     // hand-edited file carrying both is degraded, not rejected: the bridge wins.
     const clash = upstreamEnvConflict(env);
     if (clash) {
-      console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(clash)} — the bridge sets it for an upstream entry`);
+      console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping env key ${JSON.stringify(clash)}; the bridge sets it for an upstream entry`);
       for (const k of Object.keys(env)) if (upstreamEnvConflict({ [k]: env[k] })) delete env[k];
     }
   }
@@ -2322,7 +2652,7 @@ function sanitizeModelUpstream(raw, id) {
   try {
     return assertModelUpstream(raw);
   } catch (e) {
-    console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping invalid upstream — ${e.message}`);
+    console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping invalid upstream; ${e.message}`);
     return undefined;
   }
 }
@@ -2335,7 +2665,7 @@ function sanitizeModelCost(raw, id) {
   try {
     return assertModelCost(raw);
   } catch (e) {
-    console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping invalid cost — ${e.message}`);
+    console.warn(`[worca] models entry ${JSON.stringify(id)}: dropping invalid cost; ${e.message}`);
     return undefined;
   }
 }
@@ -2356,7 +2686,7 @@ export function listGlobalModels() {
   const raw = readSettings().models;
   if (raw === undefined) return [];
   if (!Array.isArray(raw)) {
-    console.warn(`[worca] invalid models ${JSON.stringify(raw)} — treating as empty`);
+    console.warn(`[worca] invalid models ${JSON.stringify(raw)}; treating as empty`);
     return [];
   }
   const out = [];
@@ -2364,12 +2694,12 @@ export function listGlobalModels() {
   for (const entry of raw) {
     const m = sanitizeGlobalModel(entry);
     if (!m) {
-      console.warn(`[worca] invalid models entry ${JSON.stringify(entry)} — ignored`);
+      console.warn(`[worca] invalid models entry ${JSON.stringify(entry)}; ignored`);
       continue;
     }
     const key = m.id.toLowerCase();
     if (seen.has(key)) {
-      console.warn(`[worca] duplicate models id ${JSON.stringify(m.id)} — keeping the first`);
+      console.warn(`[worca] duplicate models id ${JSON.stringify(m.id)}; keeping the first`);
       continue;
     }
     seen.add(key);
@@ -2392,7 +2722,7 @@ function assertEfforts(input, engine = 'claude') {
   if (!Array.isArray(input)) throw new Error(`efforts must be an array drawn from ${allowed.join(' | ')}`);
   if (!allowed.length) throw new Error(`${engineLabel(engine)} takes no effort`);
   for (const e of input) {
-    if (!allowed.includes(e)) throw new Error(`unknown effort ${JSON.stringify(e)} — must be one of ${allowed.join(' | ')}`);
+    if (!allowed.includes(e)) throw new Error(`unknown effort ${JSON.stringify(e)}; must be one of ${allowed.join(' | ')}`);
   }
   return orderEfforts(input, engine);
 }
@@ -2406,13 +2736,13 @@ function assertModelEngine(input) {
 function assertOwnSignInFields(engine, env, upstream) {
   if (!OWN_SIGNIN_ENGINES.includes(engine)) return;
   if (Object.keys(env || {}).length) throw new Error(`${aModelOf(engine)} takes no env`);
-  if (upstream) throw new Error(`${aModelOf(engine)} takes no upstream — ${ownSignInNote(engine)}`);
+  if (upstream) throw new Error(`${aModelOf(engine)} takes no upstream; ${ownSignInNote(engine)}`);
 }
 /** A Copilot model takes no routing env and no upstream: the Copilot CLI connects with its own sign-in. */
 function assertCopilotFields(engine, env, upstream) {
   if (engine !== 'copilot') return;
   if (Object.keys(env || {}).length) throw new Error('a copilot model takes no env');
-  if (upstream) throw new Error('a copilot model takes no upstream — the Copilot CLI connects with its own sign-in');
+  if (upstream) throw new Error('a copilot model takes no upstream; the Copilot CLI connects with its own sign-in');
 }
 /** A Codex model takes no routing env, and only an OpenAI-compatible Responses endpoint as its upstream (codexUpstreamProblem). */
 function assertCodexFields(engine, env, upstream) {
@@ -2429,15 +2759,15 @@ function handleHint(id, { upstream, env } = {}) {
 }
 
 function assertIdForEngine(id, engine, conn = {}) {
-  if (engine === 'codex' && CLAUDE_MODEL_ID_RE.test(id)) throw new Error(`"${id}" is a Claude model id${conn.upstream ? ` — ${handleHint(id, conn)}` : ''}`);
+  if (engine === 'codex' && CLAUDE_MODEL_ID_RE.test(id)) throw new Error(`"${id}" is a Claude model id${conn.upstream ? `; ${handleHint(id, conn)}` : ''}`);
   // A built-in id names a harness's own sign-in (ChatGPT for Codex's): an entry on another connection — a gateway, a
   // provider — that serves the same model takes an id of its own; the endpoint still gets the model's own id.
-  if (engine === 'claude' && CODEX_PRICES[id.toLowerCase()]) throw new Error(`"${id}" is the id of Codex's built-in ${id} (ChatGPT sign-in) — ${handleHint(id, conn)}`);
+  if (engine === 'claude' && CODEX_PRICES[id.toLowerCase()]) throw new Error(`"${id}" is the id of Codex's built-in ${id} (ChatGPT sign-in); ${handleHint(id, conn)}`);
   // A sign-in engine's own ids may look like Claude's (Cursor's sonnet-4.5): the catalog row decides the owner. Only a
   // built-in id is taken (a Claude built-in has a list price; settings.mjs cannot import config.mjs's PREDEFINED_MODELS).
-  if ((OWN_SIGNIN_ENGINES.includes(engine) || engine === 'copilot') && (CODEX_PRICES[id.toLowerCase()] || listPriceFor(id))) throw new Error(`"${id}" is a built-in model id${engine === 'copilot' ? ` — Copilot's own models are copilot/<id>, such as "copilot/${id}"` : ''}`);
+  if ((OWN_SIGNIN_ENGINES.includes(engine) || engine === 'copilot') && (CODEX_PRICES[id.toLowerCase()] || listPriceFor(id))) throw new Error(`"${id}" is a built-in model id${engine === 'copilot' ? `. Copilot's own models are copilot/<id>, such as "copilot/${id}"` : ''}`);
   // copilot/<id> names a Copilot built-in (model-env.mjs COPILOT_MODEL_PREFIX): only a Copilot row may take one.
-  if (engine !== 'copilot' && id.toLowerCase().startsWith('copilot/')) throw new Error(`"${id}" names a Copilot model — a copilot/ id is for the Copilot engine`);
+  if (engine !== 'copilot' && id.toLowerCase().startsWith('copilot/')) throw new Error(`"${id}" names a Copilot model; a copilot/ id is for the Copilot engine`);
   const why = modelIdProblem(engine, id);   // a Goose or OpenCode id is provider/model, so it never collides with a built-in
   if (why) throw new Error(why);
 }
@@ -2460,7 +2790,7 @@ function assertEnvPairs(env, { allowNull = false } = {}) {
 export function assertTestSettingsAccess() {
   if (process.env.NODE_TEST_CONTEXT && !process.env.WORCA_TEST_ALLOW_HOME_FALLBACK) {
     throw new Error(
-      'global model catalog write under the node:test runner — sandbox HOME/USERPROFILE ' +
+      'global model catalog write under the node:test runner; sandbox HOME/USERPROFILE ' +
       'and set WORCA_TEST_ALLOW_HOME_FALLBACK=1 (tests must never touch the real ~/.worca-cc)'
     );
   }
@@ -2484,7 +2814,7 @@ function assertUpstreamEnvCompatible(env, upstream) {
   if (!upstream) return;
   const clash = upstreamEnvConflict(env);
   if (clash) {
-    throw new Error(`env key ${JSON.stringify(clash)} cannot be set on a model with an upstream — the bridge sets it (remove it or drop the upstream)`);
+    throw new Error(`env key ${JSON.stringify(clash)} cannot be set on a model with an upstream; the bridge sets it (remove it or drop the upstream)`);
   }
 }
 
@@ -2505,11 +2835,13 @@ function rawModels(settings) {
  * subset of EFFORTS (empty/absent = all); `env` keys must not be reserved;
  * `cost` is an optional per-model override ({free} | {perMtok}, see assertModelCost).
  * `dryRun` validates exactly as a write would and returns the would-be entry
- * without persisting (Ask Worca's model card validates with it).
+ * without persisting (Ask Worca's model card validates with it). `copied` (the server's copy path only) names the
+ * values filled from the copied model, `{ env: [KEY…], apiKey: boolean }`: their vault references may be sealed into
+ * new entries of this model.
  * @returns {Promise<{id:string,label:string,efforts:string[],env?:object,cost?:object}>} the effective entry
  * @throws {Error} on invalid input or a case-insensitively duplicate id
  */
-export async function addGlobalModel({ id, label, efforts, env, cost, upstream, engine } = {}, { dryRun = false } = {}) {
+export async function addGlobalModel({ id, label, efforts, env, cost, upstream, engine } = {}, { dryRun = false, copied } = {}) {
   assertTestSettingsAccess();
   const vid = assertModelId(id);
   if (!isClearInput(label) && typeof label !== 'string') throw new Error('label must be a string');
@@ -2522,12 +2854,22 @@ export async function addGlobalModel({ id, label, efforts, env, cost, upstream, 
   assertOwnSignInFields(vengine, venv, vupstream);
   assertCopilotFields(vengine, venv, vupstream);
   assertUpstreamEnvCompatible(venv, vupstream);
+  const duplicate = (models) => { if (findModelIndex(models, vid) !== -1) throw new Error(`a model with id ${JSON.stringify(vid)} already exists`); };
+  let sealed = { env: venv, upstream: vupstream };
+  let recheck = NO_RECHECK;
+  if (!dryRun) {
+    const copiedEnv = new Set(copied?.env ?? []);
+    ({ patch: sealed, recheck } = await sealPatch(sealed, (path) => modelLeaf(path, undefined, {
+      env: (k) => copiedEnv.has(k), apiKey: !!copied?.apiKey,
+    }), { before: () => duplicate(rawModels(readSettings())) }));
+  }
   const settings = readSettings();
+  recheck(settings);
   const models = rawModels(settings);
-  if (findModelIndex(models, vid) !== -1) throw new Error(`a model with id ${JSON.stringify(vid)} already exists`);
+  duplicate(models);
   const vlabel = (typeof label === 'string' && label.trim()) || vid;
   if (dryRun) return sanitizeGlobalModel(storedModelShape(vid, vlabel, vefforts, venv, vcost, vupstream, vengine));
-  settings.models = [...models, storedModelShape(vid, vlabel, vefforts, venv, vcost, vupstream, vengine)];
+  settings.models = [...models, storedModelShape(vid, vlabel, vefforts, sealed.env, vcost, sealed.upstream, vengine)];
   await persistSettings(settings);
   return listGlobalModels().find((m) => m.id.toLowerCase() === vid.toLowerCase());
 }
@@ -2541,16 +2883,30 @@ export async function addGlobalModel({ id, label, efforts, env, cost, upstream, 
  * @returns {Promise<object>} the effective entry
  * @throws {Error} on an unknown id or invalid input
  */
-export async function updateGlobalModel(id, { label, efforts, env, cost, upstream, engine } = {}, { dryRun = false } = {}) {
+export async function updateGlobalModel(id, input = {}, { dryRun = false } = {}) {
+  if (dryRun) return applyGlobalModelUpdate(id, input, { dryRun });
+  assertTestSettingsAccess();
+  const vid = assertModelId(id);
+  const models = rawModels(readSettings());
+  const stored = models[findModelIndex(models, vid)];
+  const { patch, recheck } = await sealPatch({ env: input?.env, upstream: input?.upstream }, (path) => modelLeaf(path, stored), {
+    before: () => applyGlobalModelUpdate(id, input, { dryRun: true }),   // a refused patch vaults nothing
+  });
+  return applyGlobalModelUpdate(id, { ...input, env: patch.env, upstream: patch.upstream }, { recheck });
+}
+
+/** updateGlobalModel's validation, merge and write: synchronous from its readSettings() to its persistSettings(). */
+async function applyGlobalModelUpdate(id, { label, efforts, env, cost, upstream, engine } = {}, { dryRun = false, recheck = NO_RECHECK } = {}) {
   assertTestSettingsAccess();
   const vid = assertModelId(id);
   const settings = readSettings();
+  recheck(settings);
   const models = rawModels(settings);
   const idx = findModelIndex(models, vid);
   if (idx === -1) throw new Error(`unknown model id ${JSON.stringify(vid)}`);
   const current = sanitizeGlobalModel(models[idx]);
   const curEngine = MODEL_ENGINES.includes(current.engine) ? current.engine : 'claude';
-  if (engine !== undefined && assertModelEngine(engine) !== curEngine) throw new Error("a model's engine cannot change — delete it and add it again");
+  if (engine !== undefined && assertModelEngine(engine) !== curEngine) throw new Error("a model's engine cannot change; delete it and add it again");
 
   let nextLabel = current.label;
   if (label !== undefined) {
@@ -2637,7 +2993,7 @@ const PROVIDER_DEFAULT_BASE_URL = Object.freeze({ openai: 'https://api.openai.co
 function sanitizeProvider(name, raw) {
   const r = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   const out = {};
-  const warn = (k, why) => console.warn(`[worca] providers.${name}.${k}: ${why} — ignored`);
+  const warn = (k, why) => console.warn(`[worca] providers.${name}.${k}: ${why}; ignored`);
   for (const k of PROVIDER_SECRET_KEYS[name]) {
     if (r[k] === undefined) continue;
     if (typeof r[k] === 'string' && r[k].trim()) out[k] = r[k].trim();
@@ -2705,14 +3061,220 @@ export function providerSecretSet(name) {
 
 /**
  * The live value of a stored secret: a `${VAR}` ref is read from `sourceEnv`
- * (unset → ''), a literal is returned as is.
+ * (unset → ''), a Worca vault reference is resolved as settings field `field`
+ * (settings-resolver.mjs; '' when it does not resolve, and always '' for a
+ * `field` of null: a value the user just typed), a literal is returned as is.
+ * Every caller passes all three arguments (test/secrets-settings-resolver.test.mjs).
  */
-export function resolveProviderSecret(value, sourceEnv = process.env) {
+export function resolveProviderSecret(value, sourceEnv = process.env, field = null) {
   if (typeof value !== 'string' || !value) return '';
+  if (isVaultRef(value)) return field ? resolveSettingsSecretSync(value, field) : '';
   const ref = modelEnvRef(value);
   if (ref === null) return value;
   const v = sourceEnv ? sourceEnv[ref] : undefined;
   return typeof v === 'string' ? v.trim() : '';
+}
+
+/**
+ * A stored secret as the API shows it: `••••••` plus the last 4 characters of its value (maskModelEnvValue). A vault
+ * reference shows its resolved value's mask, or `••••••` alone when it does not resolve; never any part of the
+ * reference.
+ */
+export function maskStoredSecret(value, field) {
+  if (!isVaultRef(value)) return maskModelEnvValue(value);
+  const resolved = resolveSettingsSecretSync(value, field);
+  return resolved ? maskModelEnvValue(resolved) : '••••••';
+}
+
+const NO_RECHECK = () => {};
+
+/**
+ * Seal a setter's string leaves before its sync read-modify-write (src/core/secrets/settings-vault.mjs
+ * sealSettingsSecrets). With the vault off (or nothing to seal) the values come back unchanged and the
+ * settings vault is never imported. `before()` runs only with the vault on, before anything is vaulted (a setter's
+ * own validation that needs a fresh read). `recheck(settings)` runs inside the setter's sync section: after a plain
+ * fallback it refuses the write when a vault or a reference appeared meanwhile; after a seal, when the root changed so
+ * that the sealing folder no longer owns settings.json.
+ * @returns {Promise<{ values: any[], recheck: (settings: object) => void }>}
+ */
+export async function sealSecrets(items, { before } = {}) {
+  const values = items.map((it) => it.value);
+  if (!items.length) return { values, recheck: NO_RECHECK };
+  const { secretVaultEnabled } = await import('./secrets/flag.mjs');
+  if (!secretVaultEnabled()) return { values, recheck: NO_RECHECK };
+  if (before) await before();
+  const m = await import('./secrets/settings-vault.mjs');
+  const r = await m.sealSettingsSecrets(items);
+  let recheck = NO_RECHECK;
+  if (r.plainFallback) recheck = (settings) => m.assertNothingVaulted(settings, r.reason);
+  else if (r.sealed) recheck = () => m.assertSealedHomeOwnsSettings(r.home);
+  return { values: r.values, recheck };
+}
+
+/**
+ * Prime the settings vault (settings-vault.mjs) while the home's vault file exists: without one no reference can
+ * resolve, and saves and the migration prime for themselves. null otherwise (no store call; the file is watched, so a
+ * key vaulted later is still read).
+ * `settle: true` bounds the wait (settleSettingsVaultPrime): the store time limit plus 250 ms, then `locked`. A ready
+ * prime then settles the vault's dropped entries once per home (store-vault.mjs settleDroppedOnPrime).
+ */
+export async function primeSettingsVaultIfEnabled({ settle = false, ...rest } = {}) {
+  const { vaultFilePresent, watchForVault } = await import('./secrets/flag.mjs');
+  if (!vaultFilePresent({ home: rest.home })) {
+    watchForVault(rest);
+    return null;
+  }
+  const m = await import('./secrets/settings-vault.mjs');
+  const r = await (settle ? m.settleSettingsVaultPrime(rest) : m.primeSettingsVault(rest));
+  // Once per home: remove the dropped entries past their grace that no owner file holds (an owner deleted for good).
+  if (r?.state === 'ready') await (await import('./secrets/store-vault.mjs')).settleDroppedOnPrime(rest);
+  return r;
+}
+
+const valueAt = (o, path) => path.reduce((x, k) => (x && typeof x === 'object' ? x[k] : undefined), o);
+
+/**
+ * The file-stored secrets a settings object holds, for the one-time move into the vault (secrets/migrate.mjs):
+ * settingsSecretSlots holding a non-empty string that is neither a vault reference nor a whole-value `${VAR}`, and for
+ * a model env slot only a secret key (modelEnvField; a readable key such as ANTHROPIC_MODEL is not a secret). The value
+ * is kept exactly as stored (never trimmed). Pure.
+ * @returns {{ path: (string|number)[], field: string, value: string, modelId?: any }[]}
+ */
+export function settingsSecretLiterals(settings) {
+  const out = [];
+  for (const slot of settingsSecretSlots(settings)) {
+    const v = slot.value;
+    if (typeof v !== 'string' || !v || isVaultRef(v) || modelEnvRef(v) !== null) continue;
+    if (slot.path[2] === 'env' && modelEnvField(slot.path[3]) === null) continue;
+    out.push({ path: slot.path, field: slot.field, value: v, ...(slot.path[0] === 'models' ? { modelId: slot.modelId } : {}) });
+  }
+  return out;
+}
+
+/**
+ * Swap moved literals for their references in ONE synchronous re-read, compare and write. `swaps` =
+ * `[{ path, value, ref, modelId? }]`; a slot is swapped only while its raw value is still `value` (and, for a model
+ * slot, the model at that index still has `modelId`). `beforeWrite()` runs right before the write, only when one slot
+ * matched. The write is persistSettings, whose file write happens before this returns; `write` is its promise (no
+ * reference is dropped, so it releases nothing). Nothing matched: nothing is written. A file changed since the read is
+ * left as it is (D20): `{ adopted: [] }` with a resolved `write`.
+ * @returns {{ adopted: object[], write: Promise<void> }}
+ */
+export function swapSettingsSecretLiterals(swaps, { beforeWrite = () => {} } = {}) {
+  const raw = settingsRawText();
+  const settings = readSettings();
+  const adopted = [];
+  for (const sw of swaps) {
+    const parent = valueAt(settings, sw.path.slice(0, -1));
+    const key = sw.path[sw.path.length - 1];
+    if (!parent || typeof parent !== 'object' || parent[key] !== sw.value) continue;
+    if (sw.path[0] === 'models' && valueAt(settings, ['models', sw.path[1], 'id']) !== sw.modelId) continue;
+    parent[key] = sw.ref;
+    adopted.push(sw);
+  }
+  if (!adopted.length) return { adopted, write: Promise.resolve() };
+  beforeWrite();
+  const w = writeUnlessStale(settings, raw, { release: true });
+  return w.stale ? { adopted: [], write: w.write } : { adopted, write: w.write };
+}
+
+const STALE_SETTINGS = Symbol('stale settings');
+
+// settings.json's raw text, or null when it cannot be read.
+function settingsRawText() {
+  try { return readFileSync(settingsFile(), 'utf8'); } catch { return null; }
+}
+
+// persistSettings with a rename-time check (D20): the file is re-read right before the rename and the write is dropped
+// when its text is no longer `raw` (another writer landed since the read). `stale` is known synchronously: the write
+// happens in persistSettings' sync section. A stale write resolves; it never rejects.
+function writeUnlessStale(settings, raw, { release }) {
+  let stale = false;
+  const beforeRename = () => { if (settingsRawText() !== raw) { stale = true; throw STALE_SETTINGS; } };
+  const write = persistSettings(settings, { beforeRename, release }).catch((err) => { if (err !== STALE_SETTINGS) throw err; });
+  return { stale, write };
+}
+
+/**
+ * Export's restore (secrets/export.mjs): put literals back where references are, in ONE synchronous re-read and write.
+ * `swaps` = `[{ path, ref, value, modelId? }]`; a slot is restored only while its raw value is still `ref` (and, for a
+ * model slot, the model at that index still has `modelId`). `beforeWrite()` runs right before the write, only when one
+ * slot matched. The write is atomic at 0600, releases nothing, and is dropped when the file changed since the read
+ * (D20). Nothing matched, or stale: `{ restored: 0 }`.
+ * @returns {Promise<{ restored: number }>}
+ */
+export async function restoreSettingsSecretRefs(swaps, { beforeWrite = () => {} } = {}) {
+  const raw = settingsRawText();
+  const settings = readSettings();
+  let restored = 0;
+  for (const sw of swaps) {
+    const parent = valueAt(settings, sw.path.slice(0, -1));
+    const key = sw.path[sw.path.length - 1];
+    if (!parent || typeof parent !== 'object' || parent[key] !== sw.ref) continue;
+    if (sw.path[0] === 'models' && valueAt(settings, ['models', sw.path[1], 'id']) !== sw.modelId) continue;
+    parent[key] = sw.value;
+    restored++;
+  }
+  if (!restored) return { restored: 0 };
+  beforeWrite();
+  const w = writeUnlessStale(settings, raw, { release: false });
+  await w.write;
+  return { restored: w.stale ? 0 : restored };
+}
+
+/**
+ * Seal every string leaf of `patch`. `describe(path)` → `{ field, current, allowRef }`: `field` the owner field when
+ * the leaf is a vaulted secret (else null), `current` the leaf's stored value. Returns the patch with the sealed values
+ * (a copy when one changed) and the recheck.
+ */
+async function sealPatch(patch, describe, opts) {
+  const items = [];
+  const slots = [];
+  const walk = (v, path) => {
+    if (typeof v === 'string') {
+      const d = describe(path);
+      items.push({ value: v, current: d.current, field: d.field ?? null, vaulted: !!d.field, allowRef: !!d.allowRef });
+      slots.push(path);
+    } else if (v && typeof v === 'object') {
+      for (const [k, x] of Object.entries(v)) walk(x, [...path, k]);
+    }
+  };
+  walk(patch, []);
+  const { values, recheck } = await sealSecrets(items, opts);
+  if (values.every((v, i) => v === items[i].value)) return { patch, recheck };
+  const out = structuredClone(patch);
+  values.forEach((v, i) => {
+    const path = slots[i];
+    valueAt(out, path.slice(0, -1))[path[path.length - 1]] = v;
+  });
+  return { patch: out, recheck };
+}
+
+/**
+ * sealPatch's description of a model patch leaf (`env.KEY`, `upstream.apiKey`, any other upstream string): its owner
+ * field when it is a vaulted secret, its value in `stored` (the model entry as stored), and the copy marker.
+ */
+function modelLeaf(path, stored, copied = {}) {
+  const current = valueAt(stored, path);
+  if (path[0] === 'env' && path.length === 2) return { field: modelEnvField(path[1]), current, allowRef: !!copied.env?.(path[1]) };
+  if (path[0] === 'upstream' && path[1] === 'apiKey' && path.length === 2) {
+    return { field: settingsSecretField('models', 'upstream', 'apiKey'), current, allowRef: !!copied.apiKey };
+  }
+  return { field: null, current };
+}
+
+/** sealPatch for a flat providers block whose only secret is `apiKey` (images, sound, openrouter). */
+function sealProviderBlock(name, patch) {
+  const block = valueAt(readSettings(), ['providers', name]);
+  return sealPatch(patch, ([k]) => ({
+    field: k === 'apiKey' ? settingsSecretField('providers', name, k) : null, current: valueAt(block, [k]),
+  }));
+}
+
+/** The owner field of a model env key: a secret key (not isReadableModelEnvKey) with a valid name; else null. */
+function modelEnvField(key) {
+  if (isReadableModelEnvKey(key)) return null;
+  try { return settingsSecretField('models', 'env', key); } catch { return null; }
 }
 
 /** updateProvider's validation alone (it throws the same messages). */
@@ -2785,24 +3347,49 @@ export function nextProviders(currentProviders, name, patch) {
 }
 
 /**
+ * A Copilot write may drop only the sign-in its caller was told about: `agreed` is {host, login}, or null for none.
+ * Throws (code COPILOT_SIGN_IN_CHANGED) when `patch` would drop another one than that.
+ */
+function assertAgreedSignOut(providers, patch, agreed) {
+  const raw = isObj(providers) && isObj(providers.copilot) ? providers.copilot : {};
+  const seen = sanitizeProvider('copilot', raw);                                                  // as the caller was told it
+  if (!resolveProviderSecret(seen.githubToken, process.env, 'providers.copilot.githubToken')) return;   // signed out
+  if (mergeProviderBlock(providers, 'copilot', patch).githubToken === raw.githubToken) return;          // it stays
+  if (agreed && agreed.host === copilotBlockHost(seen) && agreed.login === (seen.login || '')) return;
+  throw Object.assign(new Error('GitHub Copilot is signed in with another account or host than the one you agreed to sign out. Nothing was changed.'), { code: 'COPILOT_SIGN_IN_CHANGED' });
+}
+
+/**
  * Patch a provider's stored block. Omitted keys are kept; null/'' deletes a
  * key. Validates the whole patch before writing. `dryRun` returns the
  * would-be effective config without persisting. `expectCopilotHost` (null =
  * github.com, else the tenant) refuses the write with code HOST_CHANGED when the
- * stored GitHub host differs.
+ * stored GitHub host differs. `agreedSignOut` (copilot; undefined = unguarded) is
+ * checked the same way, where the write is made (assertAgreedSignOut).
  * @returns {Promise<object>} the effective config
  * @throws {Error}
  */
-export async function updateProvider(name, patch = {}, { dryRun = false, expectCopilotHost } = {}) {
+export async function updateProvider(name, patch = {}, { dryRun = false, expectCopilotHost, agreedSignOut } = {}) {
   if (!UPSTREAM_PROVIDERS.includes(name)) throw new Error(`unknown provider ${JSON.stringify(name)}`);
   assertTestSettingsAccess();
   assertProviderPatch(name, patch);
-  const settings = readSettings();
-  if (expectCopilotHost !== undefined) {
+  const commitCheck = (settings) => {
+    if (name === 'copilot' && agreedSignOut !== undefined) assertAgreedSignOut(settings.providers, patch, agreedSignOut);
+    if (expectCopilotHost === undefined) return;
     // A device-flow sign-in commits its token here: refuse when the GitHub host moved since it began.
     const stored = isObj(settings.providers) && isObj(settings.providers.copilot) ? settings.providers.copilot : {};
-    if (copilotBlockHost(stored) !== (expectCopilotHost || 'github.com')) throw Object.assign(new Error('the Copilot GitHub host changed during the sign-in — start it again'), { code: 'HOST_CHANGED' });
+    if (copilotBlockHost(stored) !== (expectCopilotHost || 'github.com')) throw Object.assign(new Error('the Copilot GitHub host changed during the sign-in; start it again'), { code: 'HOST_CHANGED' });
+  };
+  let recheck = NO_RECHECK;
+  if (!dryRun) {
+    const block = valueAt(readSettings(), ['providers', name]);
+    ({ patch, recheck } = await sealPatch(patch, ([k]) => ({
+      field: PROVIDER_SECRET_KEYS[name].includes(k) ? settingsSecretField('providers', name, k) : null, current: valueAt(block, [k]),
+    }), { before: () => commitCheck(readSettings()) }));
   }
+  const settings = readSettings();
+  recheck(settings);
+  commitCheck(settings);
   if (dryRun) return { ...providerDefaults(name), ...sanitizeProvider(name, mergeProviderBlock(settings.providers, name, patch)) };
   const v = nextProviders(settings.providers, name, patch);
   if (v === undefined) delete settings.providers; else settings.providers = v;
@@ -2861,7 +3448,7 @@ function sanitizeSpeech(raw) {
     for (const k of SPEECH_FIELDS[kind]) {
       if (side[k] === undefined) continue;
       const why = speechFieldError(k, side[k], kind);
-      if (why) console.warn(`[worca] providers.speech.${kind}.${k}: ${why} — ignored`);
+      if (why) console.warn(`[worca] providers.speech.${kind}.${k}: ${why}; ignored`);
       else out[kind][k] = normSpeechField(k, side[k]);
     }
   }
@@ -2891,7 +3478,13 @@ export async function updateSpeech(patch = {}) {
       if (why) throw new Error(`${kind}: ${why}`);
     }
   }
+  const stored = valueAt(readSettings(), ['providers', 'speech']);
+  let recheck;
+  ({ patch, recheck } = await sealPatch(patch, ([kind, k]) => ({
+    field: k === 'apiKey' ? settingsSecretField('providers', 'speech', kind, k) : null, current: valueAt(stored, [kind, k]),
+  })));
   const settings = readSettings();
+  recheck(settings);
   const all = speechObj(settings.providers) ? settings.providers : {};
   const cur = speechObj(all.speech) ? { ...all.speech } : {};
   for (const [kind, side] of Object.entries(patch)) {
@@ -2946,7 +3539,7 @@ function sanitizeImages(raw, { quiet = false } = {}) {
     if (r[k] === undefined) continue;
     const why = imagesFieldError(k, r[k]);
     if (!why) out[k] = normImagesField(k, r[k]);
-    else if (!quiet) console.warn(`[worca] providers.images.${k}: ${why} — ignored`);
+    else if (!quiet) console.warn(`[worca] providers.images.${k}: ${why}; ignored`);
   }
   return out;
 }
@@ -2982,7 +3575,10 @@ export async function updateImages(patch = {}) {
     const why = imagesFieldError(k, v);
     if (why) throw new Error(why);
   }
+  let recheck;
+  ({ patch, recheck } = await sealProviderBlock('images', patch));
   const settings = readSettings();
+  recheck(settings);
   const all = isObj(settings.providers) ? settings.providers : {};
   const stored = isObj(all.images) ? all.images : {};
   const next = { ...stored };
@@ -3024,7 +3620,7 @@ function sanitizeSound(raw, { quiet = false } = {}) {
     if (r[k] === undefined) continue;
     const why = soundFieldError(k, r[k]);
     if (!why) out[k] = r[k].trim();
-    else if (!quiet) console.warn(`[worca] providers.sound.${k}: ${why} — ignored`);
+    else if (!quiet) console.warn(`[worca] providers.sound.${k}: ${why}; ignored`);
   }
   return out;
 }
@@ -3051,7 +3647,10 @@ export async function updateSound(patch = {}) {
     const why = soundFieldError(k, v);
     if (why) throw new Error(why);
   }
+  let recheck;
+  ({ patch, recheck } = await sealProviderBlock('sound', patch));
   const settings = readSettings();
+  recheck(settings);
   const all = isObj(settings.providers) ? settings.providers : {};
   const next = isObj(all.sound) ? { ...all.sound } : {};
   for (const [k, v] of Object.entries(patch)) {
@@ -3110,7 +3709,7 @@ function sanitizeOpenRouter(raw, { quiet = false } = {}) {
   for (const k of OPENROUTER_FIELDS) {
     if (r[k] === undefined) continue;
     const why = openRouterFieldError(k, r[k]);
-    if (why) { if (!quiet) console.warn(`[worca] providers.openrouter.${k}: ${why} — ignored`); continue; }
+    if (why) { if (!quiet) console.warn(`[worca] providers.openrouter.${k}: ${why}; ignored`); continue; }
     const v = openRouterStoredValue(k, r[k]);
     if (v !== undefined) out[k] = v;
   }
@@ -3144,7 +3743,10 @@ export async function updateOpenRouter(patch = {}, { dryRun = false } = {}) {
     const why = openRouterFieldError(k, v);
     if (why) throw new Error(why);
   }
+  let recheck = NO_RECHECK;
+  if (!dryRun) ({ patch, recheck } = await sealProviderBlock('openrouter', patch));
   const settings = readSettings();
+  recheck(settings);
   const all = isObj(settings.providers) ? settings.providers : {};
   const next = isObj(all.openrouter) ? { ...all.openrouter } : {};
   for (const [k, v] of Object.entries(patch)) {
@@ -3160,8 +3762,8 @@ export async function updateOpenRouter(patch = {}, { dryRun = false } = {}) {
 }
 
 /** Forget the Copilot sign-in (token + login). */
-export async function clearCopilotSignIn() {
-  return updateProvider('copilot', { githubToken: null, login: null });
+export async function clearCopilotSignIn({ agreedSignOut } = {}) {
+  return updateProvider('copilot', { githubToken: null, login: null }, { agreedSignOut });
 }
 
 // ── Interface mode (docs/ui-levels.md) ───────────────────────────────────────
@@ -3180,7 +3782,7 @@ export function uiLevel() {
   const v = readSettings().uiLevel;
   if (v === undefined) return null;
   if (isUiLevel(v)) return v;
-  console.warn(`[worca] invalid uiLevel ${JSON.stringify(v)} — using the default`);
+  console.warn(`[worca] invalid uiLevel ${JSON.stringify(v)}; using the default`);
   return null;
 }
 
@@ -3243,7 +3845,7 @@ export function storedFlags() {
 /** Persist the whole stored flag map; the caller has already dropped defaults and unknown keys. Empty ⇒ the key goes. */
 export async function writeStoredFlags(map) {
   if (homeGuarded()) {
-    throw new Error('feature-flag write under the node:test runner — sandbox HOME/USERPROFILE '
+    throw new Error('feature-flag write under the node:test runner; sandbox HOME/USERPROFILE '
       + 'and set WORCA_TEST_ALLOW_HOME_FALLBACK=1 (tests must never touch the real ~/.worca-cc)');
   }
   const settings = readSettings();
@@ -3253,38 +3855,80 @@ export async function writeStoredFlags(map) {
 }
 
 // ── Getting started (onboarding) ─────────────────────────────────────────────
-// Five machine-wide flags, nothing more: which steps are DONE is derived from
-// product state by src/core/onboarding.mjs and never stored. `hidden` is the
-// checklist's Hide (Settings › General › Getting started shows it again);
-// `welcomeSeen` is the one-time welcome dialog; `workspaceGuideSeen` is the
-// "How workspaces work" walkthrough (FEAT-7) — set on every open, cleared when
-// the last workspace is deleted. `setupFinished` records that the Setup Assistant was completed
-// (install-wide, like the setup); `setupChecked` is the boot marker that credits an install that
-// predates it exactly once (onboarding.mjs#ensureSetupMarker). All absent = all false.
-const ONBOARDING_FLAGS = Object.freeze(['hidden', 'welcomeSeen', 'workspaceGuideSeen', 'setupFinished', 'setupChecked']);
+// Machine-wide, nothing derivable: which steps are DONE is computed from product
+// state by src/core/onboarding.mjs and never stored. `hidden` is the checklist's
+// Hide (Settings › General › Getting started shows it again); `welcomeSeen` is the
+// one-time welcome dialog; `workspaceGuideSeen` is the legacy "How workspaces work"
+// flag, cleared when the last workspace is deleted. `setupFinished` records that the
+// Setup Assistant was completed (install-wide, like the setup); `setupChecked` is the
+// boot marker that credits an install that predates it exactly once
+// (onboarding.mjs#ensureSetupMarker). `roleDefaultsNoticeSeen` is #1450's one-time
+// notice about Worca's role defaults. `guidesSeen` maps a how-it-works area id
+// (src/shared/how-it-works/areas.mjs) to true once that area's guide has been opened;
+// `guidesReset` is a write-only command that clears the map and workspaceGuideSeen.
+// All absent = all false and an empty map.
+const ONBOARDING_FLAGS = Object.freeze(['hidden', 'welcomeSeen', 'workspaceGuideSeen', 'setupFinished', 'setupChecked', 'roleDefaultsNoticeSeen']);
+const ONBOARDING_KEYS = Object.freeze([...ONBOARDING_FLAGS, 'guidesSeen', 'guidesReset']);
+const SEEN_ONLY_KEYS = Object.freeze(['guidesSeen', 'workspaceGuideSeen']);
+
+const isPlainObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Only known area ids holding exactly true survive a read; anything else stored is ignored.
+function storedGuidesSeen(raw) {
+  if (!isPlainObject(raw)) return {};
+  return Object.fromEntries(Object.entries(raw).filter(([k, v]) => isGuideAreaId(k) && v === true));
+}
 
 export function onboardingPrefs() {
   const o = readSettings().onboarding;
-  const obj = o && typeof o === 'object' && !Array.isArray(o) ? o : {};
-  return Object.fromEntries(ONBOARDING_FLAGS.map((k) => [k, obj[k] === true]));
+  const obj = isPlainObject(o) ? o : {};
+  return {
+    ...Object.fromEntries(ONBOARDING_FLAGS.map((k) => [k, obj[k] === true])),
+    guidesSeen: storedGuidesSeen(obj.guidesSeen),
+  };
 }
 
-/** @throws {Error} unless every present key is a known flag holding a boolean. */
+/** @throws {Error} unless every present key is a known flag holding a boolean, or a valid guidesSeen / guidesReset. */
 export function assertOnboardingPrefsInput(patch) {
-  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new Error('onboarding prefs must be an object');
+  if (!isPlainObject(patch)) throw new Error('onboarding prefs must be an object');
   for (const [k, v] of Object.entries(patch)) {
-    if (!ONBOARDING_FLAGS.includes(k)) throw new Error(`unknown onboarding key ${JSON.stringify(k)}`);
-    if (typeof v !== 'boolean') throw new Error(`onboarding.${k} must be true or false`);
+    if (!ONBOARDING_KEYS.includes(k)) throw new Error(`unknown onboarding key ${JSON.stringify(k)}`);
+    if (k === 'guidesSeen') {
+      if (!isPlainObject(v)) throw new Error('onboarding.guidesSeen must be an object');
+      for (const [area, seen] of Object.entries(v)) {
+        if (!isGuideAreaId(area)) throw new Error(`unknown how-it-works area ${JSON.stringify(area)}`);
+        if (typeof seen !== 'boolean') throw new Error(`onboarding.guidesSeen.${area} must be true or false`);
+      }
+    } else if (typeof v !== 'boolean') {
+      throw new Error(`onboarding.${k} must be true or false`);
+    }
   }
 }
 
-/** Merge `patch` over the stored flags; a store with every flag false drops the key. */
+/** True when the patch only records that a guide was opened (it must not pin the interface mode). */
+export function isSeenOnlyPatch(patch) {
+  if (!isPlainObject(patch)) return false;
+  const keys = Object.keys(patch);
+  return keys.length > 0 && keys.every((k) => SEEN_ONLY_KEYS.includes(k));
+}
+
+/** Merge `patch` over the stored prefs (validated whole first); a store with every flag false and no guide seen drops the key. */
 export async function setOnboardingPrefs(patch = {}) {
   assertOnboardingPrefsInput(patch);
   const { onboarding: _previous, ...rest } = readSettings();
-  const next = { ...onboardingPrefs(), ...patch };
-  const allFalse = ONBOARDING_FLAGS.every((k) => !next[k]);
-  await persistSettings(allFalse ? rest : { ...rest, onboarding: next });
+  const current = onboardingPrefs();
+  const reset = patch.guidesReset === true;
+  const base = reset ? { ...current, workspaceGuideSeen: false, guidesSeen: {} } : current;
+  const flags = { ...base };
+  for (const k of ONBOARDING_FLAGS) if (k in patch) flags[k] = patch[k];
+  const guidesSeen = { ...base.guidesSeen };
+  for (const [area, seen] of Object.entries(patch.guidesSeen || {})) {
+    if (seen) guidesSeen[area] = true; else delete guidesSeen[area];
+  }
+  const { guidesSeen: _map, ...flagsOnly } = flags;
+  const empty = ONBOARDING_FLAGS.every((k) => !flagsOnly[k]) && Object.keys(guidesSeen).length === 0;
+  const next = Object.keys(guidesSeen).length ? { ...flagsOnly, guidesSeen } : flagsOnly;
+  await persistSettings(empty ? rest : { ...rest, onboarding: next });
   return onboardingPrefs();
 }
 
@@ -3345,14 +3989,14 @@ export async function setScheduleDefaults(patch = {}) {
 }
 
 /** The person a Chat home pin list belongs to: the signed-in name lowercased, '' for a local or operator install. */
-const pinsPersonKey = (person) => String(person ?? '').trim().toLowerCase();
+export const pinsPersonKey = (person) => String(person ?? '').trim().toLowerCase();
 function pinsMap(settings) {
   const m = settings.chatHomePins;
   // A null-prototype copy: a person named "__proto__" stays an ordinary key.
   return Object.assign(Object.create(null), m && typeof m === 'object' && !Array.isArray(m) ? m : {});
 }
 
-/** The person's pinned workflow ids (Chat home quick actions), in pin order. Never set = ['wf_shape']. Never throws. */
+/** The person's pinned workflow ids (Chat home quick actions), in pin order. Never set = [] (nothing pinned). Never throws. */
 export function chatHomePinsFor(person) {
   if (homeGuarded()) return storedPins(undefined);
   return storedPins(pinsMap(readSettings())[pinsPersonKey(person)]);
@@ -3377,19 +4021,24 @@ function answererMap(settings) {
   return Object.assign(Object.create(null), m && typeof m === 'object' && !Array.isArray(m) ? m : {});
 }
 
-/** The person's profile, `{ lead }` (null when never set or unknown). Never throws. */
+/** The person's profile, `{ lead }` (null when never set or unknown; a stored lead that is no lead any more reads
+ *  null). Never throws. */
 export function answererProfileFor(person) {
   if (homeGuarded()) return { lead: null };
   const lead = answererMap(readSettings())[pinsPersonKey(person)]?.lead;
   return { lead: isAnswererLead(lead) ? lead : null };
 }
 
-/** Set the person's lead. Throws { code: 'BAD_LEAD' } before any write. */
+/** Set the person's lead, keeping the record's other keys. Throws { code: 'BAD_LEAD' } before any write, naming the
+ *  leads. */
 export async function setAnswererProfileFor(person, { lead } = {}) {
-  if (!isAnswererLead(lead)) throw Object.assign(new Error(`Pick one of: ${ANSWERER_LEAD_KEYS.join(', ')}`), { code: 'BAD_LEAD' });
+  if (!isAnswererLead(lead)) throw Object.assign(new Error(`Pick one of: ${answererLeadKeys().join(', ')}`), { code: 'BAD_LEAD' });
   const settings = readSettings();
   const map = answererMap(settings);
-  map[pinsPersonKey(person)] = { lead };
+  const key = pinsPersonKey(person);
+  const record = map[key] && typeof map[key] === 'object' && !Array.isArray(map[key]) ? { ...map[key] } : {};
+  record.lead = lead;
+  map[key] = record;
   settings.answererProfiles = map;
   await persistSettings(settings);
   return answererProfileFor(person);

@@ -76,6 +76,11 @@ for (const sig of ['SIGINT', 'SIGTERM', 'uncaughtException', 'unhandledRejection
 
 // ---- app server on an ephemeral port (the house pattern: env BEFORE the import)
 home = await mkdtemp(path.join(tmpdir(), 'worca-cdp-'));
+// settings.json lives under HOME/USERPROFILE, which WORCA_HOME does not cover: without these lines the proof reads
+// (and its POST /api/settings writes) the developer's real ~/.worca-cc/settings.json. Chrome gets REAL_ENV back below.
+const REAL_ENV = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+process.env.HOME = home;
+process.env.USERPROFILE = home;
 process.env.WORCA_HOME = home;
 process.env.WORCA_MOCK = '1';
 const { app } = await import(new URL('../ui/server.mjs', import.meta.url).href);
@@ -86,9 +91,10 @@ const base = `http://127.0.0.1:${srv.address().port}`;
 // a fresh WORCA_HOME would otherwise serve Simple and hide what they measure.
 { const r = await fetch(`${base}/api/settings`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ uiLevel: 'expert' }) });
   if (!r.ok) throw new Error(`could not pin the interface mode: HTTP ${r.status}`); }
-// The worca-level welcome is a boot-time modal; acknowledge it so it never covers the canvas.
-{ const r = await fetch(`${base}/api/worca-level/ack`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ what: 'welcome' }) });
-  if (!r.ok) throw new Error(`could not acknowledge the worca-level welcome: HTTP ${r.status}`); }
+// No onboarding write here: the first-run welcome shows on Chat and New run only, never over this canvas, and an
+// install whose welcome is marked seen stops being a fresh one, which brings up the one-time "Steps now run on Worca's
+// defaults" toast. A toast on screen is placed again on every frame something changes (feedback.mjs placeToasts reads
+// rectangles), and check (2) counts those reads.
 log(`server ${base}`);
 
 // ---- chrome + cdp
@@ -96,7 +102,7 @@ profile = await mkdtemp(path.join(tmpdir(), 'worca-cdp-profile-'));
 chrome = spawn(CHROME, ['--headless=new', ...SANDBOX, `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`,
   '--window-size=1280,900', '--hide-scrollbars', '--no-first-run', '--no-default-browser-check', '--use-mock-keychain',
   '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'],
-{ stdio: ['ignore', 'pipe', 'pipe'] });
+{ stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, ...REAL_ENV } });
 // Keep Chrome's last stderr lines: when no DevTools target ever appears, its own
 // words (a sandbox refusal, a profile lock, a crash) are the diagnosis.
 const chromeErr = [];
@@ -595,7 +601,7 @@ try {
       }
       await settle(`room-${width}`);
       room.push({ width, lib: await rect('#wfv-library'), stage: await rect('#wfv-stage'), tl: await rect('#wfv-stage .wfv-tl .wfv-bar'),
-        tr: await rect('#wfv-stage .wfv-tr .wfv-bar'), main: await rect('main.main'), name: await ev(`document.getElementById('wfv-name').value`) });
+        tr: await rect('#wfv-stage .wfv-tr'), main: await rect('main.main'), name: await ev(`document.getElementById('wfv-name').value`) });
     }
     await cdp('Emulation.clearDeviceMetricsOverride');
     check(18, 'beside the 380px Library the stage keeps its room: the content area less the Library and the 8px padding and gap at 1440 and 1024, and with Default open the top-left bar ends left of the top-right bar',

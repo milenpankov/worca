@@ -93,7 +93,7 @@ test('/help /whoami /projects reply; /runs lists live; /last reads history', asy
   assert.match(text(await send('/whoami')), /chat: `42`/);
   assert.match(text(await send('/projects')), /worca[\s\S]*other/);
   const runsMsg = text(await send('/runs'));
-  assert.match(runsMsg, /🟢 `\*1111` running — Fix login/);
+  assert.match(runsMsg, /🟢 `\*1111` running: Fix login/);
   const last = text(await send('/last'));
   assert.match(last, /`\*2222`/);
   assert.match(last, /\$2\.50/);
@@ -133,7 +133,7 @@ test('/status: no-arg single-active default, wildcard suffix, history fallback, 
   assert.match(noArg, /\$0\.42/);
 
   const hist = text(await send('/status *2222'));
-  assert.match(hist, /✅ `\*2222` done — Old run/);
+  assert.match(hist, /✅ `\*2222` done: Old run/);
 
   const paused = text(await send('/status *3333'));
   assert.match(paused, /Pause reason:.*pipeline cost limit reached/);
@@ -173,7 +173,7 @@ test('/stop *ref reaches a PAUSED run (History row or a run this server holds) b
   assert.match(stopped, /Stopped `\*3333`/);
   assert.deepEqual(calls.at(-1), ['stopPaused', 'pipe-cccc3333']);
   const crashed = text(await send('/stop *4444'));
-  assert.match(crashed, /interrupted — it stays resumable: `\/resume \*4444`/);
+  assert.match(crashed, /interrupted; it stays resumable: `\/resume \*4444`/);
   assert.ok(!calls.some((c) => c[0] === 'stopPaused' && c[1] === 'pipe-dddd4444'), 'an interrupted run is never stopped');
   assert.match(text(await send('/stop *2222')), /No live run matches/, 'a done row is still refused');
   // A paused run this server holds: `/runs` prints its RUN ref — that ref stops it too.
@@ -339,7 +339,7 @@ test('a run parked on a gate is still resolvable by /approve and /answer after t
     answer: (runId, id, payload) => answered.push(payload),
   });
   const out = await handle(f, '/approve *77aa');
-  assert.match(out.body[0].value, /approved — continuing/);
+  assert.match(out.body[0].value, /approved; continuing/);
   assert.deepEqual(answered, [{ decision: 'continue' }]);
 });
 
@@ -554,7 +554,7 @@ test('/resume [*ref] [engine]: an engine continues the run on it; the refusal sa
   await send('/resume *3333');
   assert.deepEqual(got.at(-1), ['pipe-cccc3333', undefined], 'no engine named: the saved one');
   const n = got.length;
-  assert.match(text(await send('/resume *3333 gpt')), /Unknown engine `gpt` — use claude, codex, copilot, cursor, gemini, goose, opencode or qwen/);
+  assert.match(text(await send('/resume *3333 gpt')), /Unknown engine `gpt`; use claude, codex, copilot, cursor, gemini, goose, opencode or qwen/);
   assert.equal(got.length, n, 'nothing resumed');
 
   answer = { ok: false, code: 'engine-refused', overridable: true, error: 'engine codex: guardrail set "normal" has permission rules this engine cannot enforce — run it with the Permissive set, or pass --allow-unguarded-engine to run it without them' };
@@ -595,4 +595,14 @@ test('a completed /pause or /stop is marked done for its receipt (✅); its refu
   assert.ok(done(await send('/stop *3333')), 'a paused run stopped through its saved row');
   state.rows.push({ id: 'pipe-dddd4444', title: 'Crashed run', status: 'interrupted' });
   for (const t of ['/stop *4444', '/pause *2222', '/stop *9999', '/status zzzz']) assert.ok(!done(await send(t)), t);
+});
+
+// Slice 3 (D11): a stop answer refused by the take-in reaches the person who answered in chat. A stop sits on a gate or
+// plan question, so the chat verb that answers it is /approve or /retry (/answer never answers a gate).
+test('a stop answer refused with TAKE_IN_REFUSED replies Command failed with the reason', async () => {
+  const { send, state } = fixture({ answer: async () => {
+    throw Object.assign(new Error('runs 2 and 3 clash in src/a.mjs'), { code: 'TAKE_IN_REFUSED', status: 409 });
+  } });
+  state.pending['run-aaaa1111'] = { id: 'gate-9', kind: 'gate' };
+  assert.equal(text(await send('/retry')), 'Command failed: runs 2 and 3 clash in src/a.mjs');
 });

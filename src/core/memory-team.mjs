@@ -18,7 +18,7 @@ import { PROJECT_KEY_RE } from './store.mjs';
 import { memoryCaps, teamMemoryEnabled, teamMemoryLoad } from './settings.mjs';
 import './settings-cascade.mjs';   // side effect: installs the project-layer reader teamMemoryEnabled and memoryCaps consult
 import {
-  memoryRoot, projectScope, scopeDir, listMemory, readMemory, writeMemory, removeMemory, setMemoryExtra, snapshotScope,
+  memoryRoot, projectScope, scopeDir, listMemory, readMemory, writeMemory, removeMemory, setMemoryExtra, snapshotScope, isHeldSource,
   listSnapshots, SNAPSHOT_KEEP, parseMemoryFile, rolesOf, renderMemoryFile, repairMemoryFile, hashText, isValidMemoryName, flattenLine,
   TEAM_MARKER_KEY, MemoryError,
 } from './memory-store.mjs';
@@ -43,7 +43,7 @@ const MAX_TEAM_FILE_BYTES = 256 * 1024;          // a hand-pushed giant never st
 const MAX_TEAM_READ_FILES = 2000;                // team.json stays bounded whatever a branch holds: notes read per fetch…
 const MAX_TEAM_READ_BYTES = 16 * 1024 * 1024;    // …and their bytes in all
 const README_TEXT = `# ${TEAM_MEMORY_BRANCH}\n\nThis branch is written by Worca team memory. Each file under \`${TEAM_NOTES_REL}/\` is one note that an agent or a teammate saved for this repository. Worca shares only the notes of developers who switched team memory on for this project, after a secret check. Do not edit it by hand and do not merge it into other branches; a note's history is this branch's git history.\n`;
-const PROTECTION_HINT = `exempt \`${TEAM_MEMORY_BRANCH}\` from branch protection in the repository rules — Worca pushes to it directly, without a pull request`;
+const PROTECTION_HINT = `exempt \`${TEAM_MEMORY_BRANCH}\` from branch protection in the repository rules. Worca pushes to it directly, without a pull request`;
 
 export const teamMemoryEvents = new EventEmitter();
 const emit = (projectKey, action, extra = {}) => teamMemoryEvents.emit('changed', { projectKey, action, ...extra });
@@ -276,6 +276,16 @@ async function queueNow(projectKey, names, { force = false, restore = false, sou
     if (local) {
       const meta = { ...local.meta, name };
       hash = contentHash(meta, local.body);
+      // A note a sandbox run wrote is HELD for review (memory-store isHeldSource): what ran in the sandbox is untrusted, so
+      // it never reaches the team — not even forced — until a person approves it in Memory (Save re-stamps it `user`).
+      if (isHeldSource(meta.source)) {
+        if (queuedOp !== 'delete') await dropQueued();
+        const reason = 'held for review: a sandbox run wrote it. Approve it in Memory first';
+        const prev = readStatusNow(projectKey, name);
+        writeStatus(projectKey, name, { state: 'blocked', hash, sharedHash: prev?.sharedHash ?? null, kept: keptHashOf(prev), reason, findings: [], error: null, at: now });
+        out.blocked.push({ name, reason });
+        continue;
+      }
       // A restore brings back the `team:` line a note had in its snapshot — also one from before a team delete or an
       // untrack. A note this machine no longer tracks (no `sharedHash`) is never re-marked that way: the next follow would
       // take the team's deletion as one to follow and remove the copy (D12). Under a tombstone (a teammate deleted it, a
@@ -494,6 +504,15 @@ async function planOps(key, claimed) {
     }
     const meta = { ...local.meta, name };
     const hash = contentHash(meta, local.body);
+    // Held at flush time too: a sandbox run may have rewritten a note after a person queued it (memory-store isHeldSource).
+    // Before the revert checks, so neither `force` nor a kept hash lets it through.
+    if (isHeldSource(meta.source)) {
+      writeStatus(key, name, { state: 'blocked', hash, sharedHash: status?.sharedHash ?? null, kept: keptHashOf(status),
+        reason: 'held for review: a sandbox run wrote it. Approve it in Memory first', findings: [], error: null, at: new Date().toISOString() });
+      emit(key, 'blocked', { names: [name] });
+      if (entry.teamDelete) ops.push({ name, kind: 'delete', team: true });
+      continue;
+    }
     // Reverted to its synced version since the queue — a team delete under the edit still goes.
     if (!entry.force && meta.extra[TEAM_MARKER_KEY] === hash) { if (entry.teamDelete) ops.push({ name, kind: 'delete', team: true }); continue; }
     // Back to its kept content, the edit never shared (an undo after a failed push): no change — a team delete under it goes.
@@ -821,7 +840,7 @@ async function readTeamNotes(dir, { maxFiles = MAX_TEAM_READ_FILES, maxBytes = M
   let ents = [];
   try { ents = await readdir(root, { withFileTypes: true }); } catch { return notes; }
   const twins = await caseTwinsOnBranch(dir);
-  if (twins.size) console.warn(`[worca] team memory: ${TEAM_MEMORY_BRANCH} holds notes whose names differ only in case (${[...twins].sort().join(', ')}) — they are skipped until one of them is removed`);
+  if (twins.size) console.warn(`[worca] team memory: ${TEAM_MEMORY_BRANCH} holds notes whose names differ only in case (${[...twins].sort().join(', ')}); they are skipped until one of them is removed`);
   let count = 0, bytes = 0, capped = false;
   for (const e of ents.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     if (!e.isFile() || !e.name.endsWith('.md')) continue;
@@ -835,7 +854,7 @@ async function readTeamNotes(dir, { maxFiles = MAX_TEAM_READ_FILES, maxBytes = M
     const text = await readFile(p, 'utf8').catch(() => null);
     if (text !== null) { notes[name] = noteEntry(name, text, st.size); count++; bytes += st.size; }
   }
-  if (capped) console.warn(`[worca] team memory: ${TEAM_MEMORY_BRANCH} holds more notes than this machine reads (${maxFiles} notes, ${Math.round(maxBytes / 1024 / 1024)} MiB) — the rest are skipped`);
+  if (capped) console.warn(`[worca] team memory: ${TEAM_MEMORY_BRANCH} holds more notes than this machine reads (${maxFiles} notes, ${Math.round(maxBytes / 1024 / 1024)} MiB); the rest are skipped`);
   return notes;
 }
 /** The lower-cased note names the branch's HEAD holds under more than one spelling. Empty when git cannot tell. */
@@ -1039,7 +1058,7 @@ async function reconcileTracked(key, snapshot, { at = new Date().toISOString() }
         // the copy so the next refresh does not try again — it stays as a plain local note, shadowing the team's.
         const tooBig = err?.code === 'ETOOBIG' && await setMemoryExtra(root, scope, e.name, TEAM_MARKER_KEY, null, { expectHash: e.hash }).catch(() => false);
         if (tooBig) writeStatus(key, e.name, baselineRecord(hash, keptHashOf(readStatusNow(key, e.name)), at));
-        console.warn(`[worca] team memory: ${e.name}.md could not follow the team (${err?.code || err?.message || err}) — the local copy stays${tooBig ? ' as a plain local note' : ''}`);
+        console.warn(`[worca] team memory: ${e.name}.md could not follow the team (${err?.code || err?.message || err}); the local copy stays${tooBig ? ' as a plain local note' : ''}`);
       }
     }
   });
@@ -1172,7 +1191,7 @@ export async function memoryLoadPlans(dirs) {
     if (d.scope?.kind !== 'project' || plans.has(d.scope.projectKey)) continue;
     const key = d.scope.projectKey;
     try { plans.set(key, await memoryLoadPlan(key)); }
-    catch (err) { console.warn(`[worca] team memory: ${key}: what to load could not be read (${err?.code || err?.message || err}) — its local notes load`); }
+    catch (err) { console.warn(`[worca] team memory: ${key}: what to load could not be read (${err?.code || err?.message || err}); its local notes load`); }
   }
   return plans;
 }
@@ -1583,7 +1602,7 @@ export async function previewTeamSeed(projectKey, { projectDir = null, name = nu
   };
 }
 
-const staleError = (names) => teamError('STALE', 'Some notes changed since you reviewed them — review them again.', { names });
+const staleError = (names) => teamError('STALE', 'Some notes changed since you reviewed them. Review them again.', { names });
 /** Seeding (`journal`) and Compare share ONE apply: compare-and-swap on what the user reviewed, then take-team writes,
  *  holds and ONE forced queue call — under the team lock, then the store lock, then the queue turn (the restore route's
  *  store lock → turn order; nothing awaits the team lock inside the store lock). Inside the turn: queueNow, never
@@ -1664,7 +1683,7 @@ async function applyTeamDecisions(projectKey, list, { journal, source, now }) {
 async function refreshBeforeCommit(projectKey, list, projectDir) {
   const refresh = await refreshTeamLayer(projectKey, { projectDir, maxAgeMs: 0 });
   if (refresh?.error && list.some((d) => d.action === 'share')) {
-    throw teamError('FETCH_FAILED', `Could not reach the team branch to check it before sharing (${firstLine(refresh.error)}) — try again.`);
+    throw teamError('FETCH_FAILED', `Could not reach the team branch to check it before sharing (${firstLine(refresh.error)}). Try again.`);
   }
 }
 
@@ -1692,7 +1711,7 @@ export async function resolveTeamClash(projectKey, input, { projectDir = null, n
   if (!isTeamMemoryOn(projectKey)) throw teamError('DISABLED', 'team memory is off for this project');
   const [d] = seedDecisions([input]);
   if (d.action === 'skip') throw teamError('EBADREQ', `${d.name}: action must be share or take-team`);
-  if (d.teamHash === null) throw teamError('EBADREQ', `${d.name}: teamHash is required — Compare resolves a clash with the team's version`);
+  if (d.teamHash === null) throw teamError('EBADREQ', `${d.name}: teamHash is required: Compare resolves a clash with the team's version`);
   await refreshBeforeCommit(projectKey, [d], projectDir);
   const r = await applyTeamDecisions(projectKey, [d], { journal: false, source: 'user', now });
   emit(projectKey, 'resolved', { name: d.name, action: d.action });
@@ -1760,7 +1779,7 @@ export async function undoTeamSeed(projectKey, { now = new Date().toISOString() 
     for (const p of puts) {
       try {
         if (snapErr) throw snapErr;
-        if (await textOf(p.tName || p.name) !== p.seen) throw new Error('it changed while Undo ran — Undo again to put it back');
+        if (await textOf(p.tName || p.name) !== p.seen) throw new Error('it changed while Undo ran. Undo again to put it back');
         if (p.tName && await removeMemory(root, scope, p.tName, { source: 'user', now, snapshot: false })) await removeStatus(projectKey, p.tName);
         const w = await writeMemory(root, scope, p.name, p.before, { source: 'user', now, caps, snapshot: false });
         writeStatus(projectKey, p.name, baselineRecord(hashOf(p.name, w.text), p.kept, now));

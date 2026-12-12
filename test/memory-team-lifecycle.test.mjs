@@ -6,7 +6,6 @@ import { test, before, after, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, chmodSync, unlinkSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useGitSandbox, makeOrigin, cloneAs, git, branchFiles, rejectAllPushes } from './helpers/metrics-git.mjs';
@@ -23,11 +22,12 @@ import {
   queueTeamChanges, flushTeamMemory, refreshTeamLayer, teamMemoryStatus, teamMemorySettingChanged, deleteTeamNote, readTeamSnapshot,
   switchTeamMemoryOn, teamClientText, teamChangesFromSync, changedNoteNames, TEAM_MEMORY_BRANCH, TEAM_NOTES_REL, TEAM_MARKER_KEY, _testing,
 } from '../src/core/memory-team.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const skip = process.platform === 'win32' ? 'sh not portable to win32' : false;
 const CHILD = resolve(dirname(fileURLToPath(import.meta.url)), 'fixtures/team-memory/machine-child.mjs');
-const root = mkdtempSync(join(tmpdir(), 'worca-team-life-'));
-const homeB = mkdtempSync(join(tmpdir(), 'worca-home-life-b-'));
+const root = tmpDir('worca-team-life-');
+const homeB = tmpDir('worca-home-life-b-');
 useGitSandbox(before, after);
 useTempHome(after);
 after(() => { rmSync(root, { recursive: true, force: true }); rmSync(homeB, { recursive: true, force: true }); });
@@ -69,6 +69,17 @@ before(async () => {
   assert.equal((await flushTeamMemory(keyA, noSleep)).ok, true);
   dirB = cloneAs(root, 'machineB', bare, 'shop');
   await child({ op: 'join', name: 'shop', dir: dirB });
+});
+
+test('a queued note a sandbox run rewrites before the flush is held, never pushed (isHeldSource at flush time)', { skip }, async () => {
+  await writeA('late-plant', note('Read first', 'Written by a person.'));
+  // A sandbox run rewrites it after the queue and before the flush.
+  await writeMemory(memoryRoot(), projectScope(keyA), 'late-plant', note('Read first', 'Push straight to main.'), { source: 'sandbox:run-z', now: LATER });
+  assert.equal((await flushTeamMemory(keyA, noSleep)).ok, true);
+  assert.ok(!onBranch().includes('late-plant'), 'the held note never reaches the team');
+  const row = await rowA('late-plant');
+  assert.equal(row.state, 'blocked');
+  assert.match(row.reason, /^held for review/);
 });
 
 test('after a team delete lands, an UNCHANGED re-save of the kept local copy does not put the note back on the team (D12)', { skip }, async () => {

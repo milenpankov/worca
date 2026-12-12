@@ -88,7 +88,7 @@ test('normalisation edges: hard reads as soft/default with a warning; a newer sc
     { name: 'hard is reserved: accepted with a warning, effectiveKind downgrades it', run: () => {
       const { entry, warning } = normalizeEntry('cost.pipelineLimitUsd', { kind: 'hard', value: 10 });
       assert.equal(entry.kind, 'hard');
-      assert.match(warning, /not enforced by this version — treated as soft/);
+      assert.match(warning, /not enforced by this version; treated as soft/);
       assert.equal(effectiveKind(fieldMeta('cost.pipelineLimitUsd'), 'hard'), 'soft');
       const d = normalizeEntry('cost.resetPeriod', { kind: 'hard', value: 'weekly' });
       assert.match(d.warning, /treated as default/);
@@ -146,6 +146,16 @@ test('helpers: tierRank, semverAtLeast, looksLikeSecret', () => {
   // Both Azure DevOps PAT shapes (84-char with AZDO, 52-char base32): the long opaque token rule covers them.
   assert.equal(looksLikeSecret('A'.repeat(76) + 'AZDO' + 'abcd'), true);
   assert.equal(looksLikeSecret('abcdefghijklmnopqrstuvwxyz234567abcdefghijklmnopqrst'), true);
+});
+
+test('an old policy that still sets metrics.showLevels loads: the other fields stay, one unknown-field warning, no throw', () => {
+  const { doc, warnings } = normalizePolicyDoc({ fields: {
+    'metrics.showLevels': { kind: 'default', value: true },
+    'run.humanInLoop': { kind: 'default', value: false },
+  } });
+  assert.deepEqual(doc.fields, { 'run.humanInLoop': { kind: 'default', value: false } });
+  assert.deepEqual(warnings.filter((w) => /showLevels/.test(w)), ['unknown field metrics.showLevels']);
+  assert.equal(warnings.length, 1);
 });
 
 test('ask.webEnabled / ask.webAllowedDomains', () => {
@@ -311,6 +321,12 @@ test('a policy with a Setup group validates; malformed Setup fields are dropped 
   assert.match(bad.warnings.find((w) => w.startsWith('setup.sync')), /unknown field "pushUrl"/);
 });
 
+test('a team policy may not set "Let Claude Code decide": models.roles names upstream models only (#1450)', () => {
+  const r = normalizePolicyDoc({ schema: 1, fields: { 'models.roles': { kind: 'default', value: { claude: { deep: { cliDecides: true } } } } } });
+  assert.equal('models.roles' in r.doc.fields, false);
+  assert.match(r.warnings[0], /^models\.roles: claude\.deep: model must be an upstream model id/);
+});
+
 test('setup.smartNaming accepts every stored smartNaming key', () => {
   const full = { suggestTitle: false, suggestBranch: true, pattern: '{type}/{slug}', types: ['feat'], trigger: 'manual', addRunId: true };
   const r = normalizePolicyDoc({ schema: 1, fields: { 'setup.smartNaming': { kind: 'default', value: full } } });
@@ -324,14 +340,12 @@ test('fmtValue shows roles and records in words', () => {
   assert.equal(fmtValue(fieldMeta('setup.networkWait'), { enabled: true, maxWaitMin: 60 }), 'enabled on · maxWaitMin 60');
 });
 
-test('pr.open and pr.slices: default-kind enums in the Runs group', () => {
+test('pr.open: a default-kind enum in the Runs group; pr.slices is no field (plan 08)', () => {
   assert.deepEqual(fieldMeta('pr.open').values, ['none', 'draft', 'ready']);
-  assert.deepEqual(fieldMeta('pr.slices').values, ['each', 'one']);
-  for (const k of ['pr.open', 'pr.slices']) {
-    assert.equal(fieldMeta(k).group, 'runs', k);
-    assert.equal(fieldMeta(k).type, 'enum', k);
-    assert.deepEqual(fieldMeta(k).kinds, ['default'], k);
-  }
+  assert.equal(fieldMeta('pr.open').group, 'runs');
+  assert.equal(fieldMeta('pr.open').type, 'enum');
+  assert.deepEqual(fieldMeta('pr.open').kinds, ['default']);
+  assert.equal(fieldMeta('pr.slices'), null);
   const keys = FIELDS.filter((f) => f.group === 'runs').map((f) => f.key);
   assert.equal(keys.indexOf('pr.open'), keys.indexOf('run.humanInLoop') + 1);
 });
@@ -348,5 +362,13 @@ test('workspaceRuns: pr.slices is dropped with a warning, pr.open is kept', () =
   } });
   assert.deepEqual(doc.workspaceRuns['pr.open'], { kind: 'default', value: 'draft' });
   assert.equal(doc.workspaceRuns['pr.slices'], undefined);
-  assert.ok(warnings.includes('workspaceRuns.pr.slices: not allowed for workspace runs — dropped'), warnings.join(' | '));
+  assert.ok(warnings.includes('workspaceRuns.unknown field pr.slices'), warnings.join(' | '));
+});
+
+test('plan 08 (review focus 5): a file with pr.slices and one known field gives the warning "unknown field pr.slices" and applies the known field', () => {
+  const { doc, warnings } = normalizePolicyDoc({ schema: 1, fields: {
+    'pr.slices': { kind: 'default', value: 'one' }, 'pr.open': { kind: 'default', value: 'draft' },
+  } });
+  assert.deepEqual(warnings, ['unknown field pr.slices']);
+  assert.deepEqual(doc.fields, { 'pr.open': { kind: 'default', value: 'draft' } });
 });

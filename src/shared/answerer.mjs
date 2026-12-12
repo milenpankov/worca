@@ -8,8 +8,10 @@ export const ANSWERER_LEADS = Object.freeze({
   product: 'plain', architect: 'technical', ux: 'plain', qa: 'technical', security: 'technical', devops: 'technical',
 });
 export const ANSWERER_LEAD_KEYS = Object.freeze(Object.keys(ANSWERER_LEADS));
+/** The lead keys a person may pick. */
+export const answererLeadKeys = () => [...ANSWERER_LEAD_KEYS];
 export const isAnswererLead = (k) => typeof k === 'string' && Object.hasOwn(ANSWERER_LEADS, k);
-const isPlainLead = (lead) => ANSWERER_LEADS[lead] === 'plain';
+export const isPlainLead = (lead) => isAnswererLead(lead) && ANSWERER_LEADS[lead] === 'plain';
 
 const words = (text) => String(text).split(/\s+/).filter((w) => /[A-Za-z0-9]/.test(w));
 

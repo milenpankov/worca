@@ -7,9 +7,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { appServer } from './helpers/app-server.mjs';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 import { _resetForTests, getDb } from '../src/core/db.mjs';
 import { addProject } from '../src/core/projects.mjs';
 import { seedPipeline } from './helpers/db-seed.mjs';
@@ -18,6 +16,7 @@ import {
   drainTimeoutMs, sigtermGraceMs, autoResumeMode, autoResumeCandidates, DRAIN_TIMEOUT_DEFAULT_MS,
 } from '../src/core/drain.mjs';
 import { pauseConsequences, REASON } from '../src/core/failure-policy.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 const PUBLIC = 'worca-01.example.com';
 const HB = 'hb-token-0123456789abcdef0123456789abcdef';
@@ -33,7 +32,7 @@ const ENV = {
 };
 
 async function dir(prefix) {
-  const d = await mkdtemp(join(tmpdir(), `worca-cc-drain-${prefix}-`));
+  const d = tmpDir(`worca-cc-drain-${prefix}-`);
   tmp.push(d);
   return d;
 }
@@ -56,7 +55,7 @@ async function resumable(name, { status = 'paused', pauseReason = null, resumeAs
 const status = (id) => getDb().prepare('SELECT status FROM pipelines WHERE id = ?').get(id).status;
 
 before(async () => {
-  homeDir = await mkdtemp(join(tmpdir(), 'worca-cc-drain-home-'));
+  homeDir = tmpDir('worca-cc-drain-home-');
   prevHome = process.env.WORCA_HOME;
   process.env.WORCA_HOME = homeDir;
   Object.assign(process.env, ENV);
@@ -196,6 +195,47 @@ test('with no WORCA_AUTO_RESUME a start resumes the drained run only, never the 
   assert.equal(status(seeded.costPaused), 'paused');
 });
 
+// ── The boot resume's picks ──────────────────────────────────────────────────────────────────────────────────────────
+// Each test seeds its own drain-paused rows and archives them at its end, so no later test sees them as picks.
+const archive = (...ids) => {
+  for (const id of ids) getDb().prepare('UPDATE pipelines SET archived_at = ? WHERE id = ?').run(new Date().toISOString(), id);
+};
+/** `fn(ids)` over fresh drain-paused rows; the rows are archived afterwards. */
+async function withDrained(names, fn) {
+  const ids = [];
+  for (const name of names) ids.push(await resumable(name, { pauseReason: 'drain' }));
+  try { await fn(ids); } finally { archive(...ids); }
+}
+
+test('bootResumePicks lists the runs a start would resume, and none with WORCA_AUTO_RESUME=0', () => withDrained(['picked'], async ([id]) => {
+  assert.deepEqual(_testing.bootResumePicks({ env: {} }).filter((p) => p.pipelineId === id), [{ pipelineId: id, by: 'local', why: 'drain' }]);
+  assert.deepEqual(_testing.bootResumePicks({ env: { WORCA_AUTO_RESUME: '0' } }), []);
+}));
+
+test('autoResumeOnBoot: every pick is resumed once, and each is reported resumed with its run', () => withDrained(['mark-a', 'mark-b'], async (ids) => {
+  const expected = _testing.bootResumePicks({ env: {} }).map((p) => p.pipelineId).sort();
+  for (const id of ids) assert.ok(expected.includes(id));
+  const calls = [];
+  const resume = async (pid) => { calls.push(pid); return { runId: `stub-${pid}` }; };
+  const out = await _testing.autoResumeOnBoot({ env: {}, mock: true, resume });
+  assert.deepEqual([...calls].sort(), expected);
+  assert.deepEqual(out.resumed.map((r) => r.pipelineId).sort(), expected);
+  assert.deepEqual(out.resumed.map((r) => r.runId).sort(), expected.map((pid) => `stub-${pid}`).sort());
+  assert.deepEqual(out.failed, []);
+}));
+
+test('autoResumeOnBoot: a failed resume does not stop the others, and every pick is reported failed', () => withDrained(['fail-a', 'fail-b'], async () => {
+  const expected = _testing.bootResumePicks({ env: {} }).map((p) => p.pipelineId).sort();
+  const calls = [];
+  const resume = async (pid) => { calls.push(pid); throw new Error('refused'); };
+  const out = await _testing.autoResumeOnBoot({ env: {}, mock: true, resume });
+  assert.deepEqual([...calls].sort(), expected);
+  assert.deepEqual(out.failed.map((f) => f.pipelineId).sort(), expected);
+  assert.deepEqual(out.failed.map((f) => f.error), expected.map(() => 'refused'));
+  assert.deepEqual(out.resumed, []);
+}));
+
+// ── A4 (R-qa-2): a stop inside the boot-resume window releases the turn at once ────────────────────────────────────
 // ── B2: /api/drain is not for anyone on the network ─────────────────────────
 
 test('POST /api/drain: refused from outside the container without the heartbeat token', async () => {

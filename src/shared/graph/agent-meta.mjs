@@ -144,6 +144,8 @@ export function normalizeAgentMeta(raw, opts = {}) {
   if (raw.progressStage !== undefined && !PROGRESS_STAGE_SET.has(raw.progressStage)) {
     err(`progressStage must be one of ${PROGRESS_STAGES.join(', ')}`);
   }
+  // 07-3 C18.1 (S29): the agent never changes the project; optional, a boolean or nothing.
+  if (raw.writesProject !== undefined && typeof raw.writesProject !== 'boolean') err('writesProject must be true or false');
   if (raw.workspaceStrategy !== undefined && !WORKSPACE_STRATEGIES.has(raw.workspaceStrategy)) {
     err(`workspaceStrategy must be one of ${[...WORKSPACE_STRATEGIES].join(', ')}`);
   }
@@ -230,6 +232,8 @@ export function normalizeAgentMeta(raw, opts = {}) {
   if (WORKSPACE_STRATEGIES.has(raw.workspaceStrategy)) meta.workspaceStrategy = raw.workspaceStrategy;
   if (workspaceVariantOf) meta.workspaceVariantOf = workspaceVariantOf;
   if (raw.placeable !== undefined && !raw.placeable) meta.placeable = false;
+  // C18.1: only `false` is kept; true (the default) and absent leave no key, so every sidecar of today diffs as before.
+  if (raw.writesProject === false) meta.writesProject = false;
   return { errors, meta };
 }
 
@@ -248,7 +252,7 @@ function readPortHead(raw, side, seen, err) {
   if (!raw || typeof raw !== 'object') { err(`${side}: each port must be an object`); return null; }
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
   if (id === RESERVED_PORT_ID) {
-    err(`${side}: port id "${RESERVED_PORT_ID}" is reserved — the engine synthesizes the await gate port on every agent node`);
+    err(`${side}: port id "${RESERVED_PORT_ID}" is reserved; the engine synthesizes the await gate port on every agent node`);
     return null;
   }
   if (!PORT_ID_RE.test(id)) { err(`${side}: bad port id "${id}"`); return null; }
@@ -289,7 +293,7 @@ export function readInputs(raw, err, warn, opts = {}) {
     if (loop) port.loop = true;
     if (opts.noPromptFields) {
       for (const field of ['as', 'directive', 'expands']) {
-        if (p[field] !== undefined) err(`inputs.${port.id}: ${field} is a prompt-side field — a script input does not take it`);
+        if (p[field] !== undefined) err(`inputs.${port.id}: ${field} is a prompt-side field; a script input does not take it`);
       }
       out.push(port);
       continue;

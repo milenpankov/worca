@@ -13,8 +13,6 @@
 .ask-scope-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11px;color:var(--ink-2);}
 /* The Workflows composer's scope menu (workflows/menu.mjs) keeps the one kind chip on the right, as the Ask menu does (B8). */
 .wfv-menu-item > .kind-chip{margin-left:auto;}
-/* The run card's `Where it runs` sub-line (ask-panel.mjs updateTargetSub): the kind chip between the name and the branch words (B10). */
-.ask-rp-sec-sub > .kind-chip{margin:0 6px;}
 /* The `Switched to <name>` divider row (canvas Switched): a centered label between two hairlines, no accent. */
 .ask-divider{display:flex;align-items:center;gap:12px;margin:6px 0;font-size:12px;color:var(--ink-2);}
 .ask-divider::before,.ask-divider::after{content:"";flex:1 1 0;min-width:16px;height:1px;background:var(--line-2);}
@@ -38,4 +36,9 @@
   .chat-q .qtext{grid-row:1 / span 2;}
   .chat-q.chat-rc-q .qopts{grid-column:2;}
 }
+/* A question with an agent's note under it (shape/note-body.mjs) reads top to bottom on every width: question, note,
+   options. */
+.chat-q .qblock > .note-body{grid-column:1 / -1;margin:0 0 10px;}
+.chat-q .qblock:has(> .note-body){grid-template-columns:minmax(0,1fr);grid-template-rows:none;}
+.chat-q.chat-rc-q .qblock:has(> .note-body) > :is(.qtext,.qopts){grid-column:1;grid-row:auto;}
 

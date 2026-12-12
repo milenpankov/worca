@@ -40,12 +40,6 @@ export function startedByOf(req, env = process.env) {
   return resolveIdentity(req, env).name;
 }
 
-/** The PR body footer naming who started the run, or '' when nobody in particular did. */
-export function prAttributionFooter(startedBy) {
-  const who = clean(startedBy);
-  return who && who !== 'local' ? `\n\n---\nStarted by ${who} via worca` : '';
-}
-
 /** Who did this: the actor string an action records ('local' when nothing applies). */
 export function actorOf(req, env = process.env) {
   return resolveIdentity(req, env).name;
@@ -80,4 +74,16 @@ export function chatActor({ platform, userName, userId } = {}) {
   const via = PLATFORM_NAMES[p] || clean(platform) || 'chat';
   const who = clean(userName) || clean(userId != null ? String(userId) : '') || 'someone';
   return clean(`${who} via ${via}`) || `someone via ${via}`;
+}
+
+const SOURCES = Object.freeze(['access', 'header', 'operator', 'local']);
+
+/** Who started a run and the identity source that named them: { startedBy, startedBySource }. A fired ticket
+ *  (`internal`, never from HTTP) credits whoever clicked "Run now", else the person stored with it; an in-process start
+ *  brings its own name (req._startedBy); a request is its resolved identity. A source nobody named is null. */
+export function startOrigin(req, { internal = null, stored = {} } = {}, env = process.env) {
+  const named = (name, source) => (typeof name === 'string' && name ? { startedBy: name, startedBySource: SOURCES.includes(source) ? source : null } : null);
+  if (internal) return named(internal.runNowBy, internal.runNowBySource) || named(stored.startedBy, stored.startedBySource) || { startedBy: null, startedBySource: null };
+  const who = resolveIdentity(req, env);
+  return named(req._startedBy, req._startedBySource) || { startedBy: who.name, startedBySource: who.source };
 }

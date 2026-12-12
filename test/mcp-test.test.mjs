@@ -7,8 +7,7 @@ import http from 'node:http';
 import { PassThrough } from 'node:stream';
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync, existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { useTempHome } from './helpers/temp-home.mjs';
@@ -18,6 +17,7 @@ import { getSetView } from '../src/core/mcp/views.mjs';
 import { withBillTo } from '../src/core/billing.mjs';
 import { copyName, secretEnvName } from '../src/core/mcp/identity.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 // P1 putMember takes the server's definition; these memberships are all of manual servers.
 const putMember = async (setId, serverId, patch) => storePut(setId, serverId, patch, { def: (await readMcpStore()).manual[serverId.slice(7)] });
@@ -25,8 +25,8 @@ const putMember = async (setId, serverId, patch) => storePut(setId, serverId, pa
 useTempHome(after);
 const FIXTURE = fileURLToPath(new URL('./fixtures/mcp/stdio-server.mjs', import.meta.url));
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
-const scratch = mkdtempSync(join(tmpdir(), 'mcp-test-'));
-const fakeHome = mkdtempSync(join(tmpdir(), 'mcp-test-home-'));
+const scratch = tmpDir('mcp-test-');
+const fakeHome = tmpDir('mcp-test-home-');
 after(() => { for (const d of [scratch, fakeHome]) rmSync(d, { recursive: true, force: true }); });
 const SECRET = 'fixture-secret-7f3a9c';
 const def = (mode, extra = []) => ({
@@ -55,10 +55,11 @@ test('stdio: tools listed through the launcher, result stored, the child sees on
   await putMember(setId, 'manual:fx-ok', { enabled: true, values: {}, secrets: { token: SECRET } });
   const r = await testMembership(setId, 'manual:fx-ok');
   assert.equal(r.ok, true, r.error);
-  assert.deepEqual(r.tools, ['search_issues', 'get_issue']);
+  assert.deepEqual(r.tools, ['search_issues', 'get_issue'], 'flag-off review: names only, the format dev reads');
+  assert.equal(r.toolDefs, undefined, 'no tool details while workflow tests are off');
   assert.match(r.fingerprint, /^[0-9a-f]{16}$/);
   const stored = (await readMcpStore()).tests[`${setId}|manual:fx-ok`];
-  assert.deepEqual({ ...stored }, r);
+  assert.deepEqual(JSON.parse(JSON.stringify(stored)), r);
   const env = JSON.parse(readFileSync(envFile, 'utf8'));
   assert.equal(env.FIXTURE_TOKEN, SECRET, 'the declared env reaches the server, expanded');
   for (const k of Object.keys(env)) assert.doesNotMatch(k, /^(ANTHROPIC_|CLAUDE_|GITHUB_|MCPSECRET_|MCPCHILD_)/i, k);
@@ -77,7 +78,7 @@ test('a server that dies at once reports its last stderr line', async () => {
   await putMember(setId, 'manual:fx-dead', { enabled: true });
   const r = await testMembership(setId, 'manual:fx-dead');
   assert.equal(r.ok, false);
-  assert.match(r.error, / — \S/, 'the error carries the launcher\'s stderr line');
+  assert.match(r.error, /Connection closed: \S/, 'the error carries the launcher\'s stderr line');
 });
 
 test('the env handed to the launcher is the keep-list plus MCPCHILD_* entries, refs expanded single-pass', async () => {
@@ -235,13 +236,13 @@ test('agent isolation: the probe runs through agentSpawn (sudo) and the group di
 
 test('a server flooding stdout with no newline fails its Test; the worca process lives on', { timeout: 30000 }, async () => {
   await assert.rejects(probe({ command: process.execPath, args: [FIXTURE, 'flood'], env: {} }, { timeoutMs: 15000 }),
-    / — ReadBuffer exceeded maximum size of 10485760 bytes$/);
+    /: ReadBuffer exceeded maximum size of 10485760 bytes$/);
 });
 
 test('a spawn that fails (no sudo on PATH, EMFILE) fails its Test with the spawn error; the worca process lives on', async () => {
   const failing = (file, args, opts) => spawn(join(scratch, 'no-such-binary'), args, opts);
   await assert.rejects(probe({ command: process.execPath, args: ['x'], env: {} }, { spawnImpl: failing, timeoutMs: 5000 }),
-    / — spawn \S*no-such-binary ENOENT$/);
+    /: spawn \S*no-such-binary ENOENT$/);
 });
 
 test('stderr is redacted before its last 2000 characters are cut: no piece of a secret survives the cut', async () => {
@@ -316,12 +317,12 @@ test('a server whose tools/list cursor never ends fails its Test once it passes 
 
 test('a Node server that throws at start reports its error line, not a stack frame or the "Node.js v…" trailer', async () => {
   await assert.rejects(probe({ command: process.execPath, args: ['-e', 'function onError() { throw new Error("DATABASE_URL is not set"); } onError();'], env: {} }, { timeoutMs: 5000 }),
-    / — Error: DATABASE_URL is not set$/);
+    /: Error: DATABASE_URL is not set$/);
 });
 
 test('a server that closes its stdin fails its Test at once (EPIPE); the worca process lives on', async () => {
   await assert.rejects(probe({ command: process.execPath, args: [FIXTURE, 'closein'], env: {} }, { timeoutMs: 3000 }),
-    /Connection closed — write EPIPE$/);
+    /Connection closed: write EPIPE$/);
 });
 
 test('http: a 401 on the optional GET stream is not the token\'s; an unreachable server names fetch\'s cause', async () => {
@@ -375,7 +376,7 @@ test('sse: tools listed over the SSE transport; a 401 on its stream reads "token
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const url = `http://127.0.0.1:${srv.address().port}/sse`;
   try {
-    assert.deepEqual(await probe({ type: 'sse', url, headers: { Authorization: `Bearer ${SECRET}` } }, { timeoutMs: 2000 }), ['sse_tool']);
+    assert.deepEqual((await probe({ type: 'sse', url, headers: { Authorization: `Bearer ${SECRET}` } }, { timeoutMs: 2000 })).map((t) => t.name), ['sse_tool']);
     await assert.rejects(probe({ type: 'sse', url, headers: { Authorization: 'Bearer wrong-token-123' } }, { timeoutMs: 2000 }),
       (err) => err.rejected === true && err.message === 'token rejected');
   } finally { srv.closeAllConnections(); await new Promise((r) => srv.close(r)); }
@@ -388,9 +389,23 @@ test('the probe hands the SDK its whole bound: initialize and tools/list get tim
   Client.prototype.connect = function (transport, options) { seen.push(['initialize', options?.timeout]); return connect.call(this, transport, options); };
   Client.prototype.listTools = function (params, options) { seen.push(['tools/list', options?.timeout]); return listTools.call(this, params, options); };
   try {
-    assert.deepEqual(await probe({ command: process.execPath, args: [FIXTURE, 'ok'], env: {} }, { timeoutMs: 90000 }), ['search_issues', 'get_issue']);
+    assert.deepEqual((await probe({ command: process.execPath, args: [FIXTURE, 'ok'], env: {} }, { timeoutMs: 90000 })).map((t) => t.name), ['search_issues', 'get_issue']);
   } finally {
     Object.assign(Client.prototype, { connect, listTools });
   }
   assert.deepEqual(seen, [['initialize', 90000], ['tools/list', 90000]]);
+});
+
+test("flag-off review: with workflow tests on, a Test also keeps each tool's details beside the names", async () => {
+  process.env.WORCA_FLAGS = 'workflowTests';
+  try {
+    await addManualServer('fx-defs', def('ok', [join(scratch, 'env-defs.json')]));
+    await putMember(setId, 'manual:fx-defs', { enabled: true, values: {}, secrets: { token: SECRET } });
+    const r = await testMembership(setId, 'manual:fx-defs');
+    assert.equal(r.ok, true, r.error);
+    assert.deepEqual(r.tools, ['search_issues', 'get_issue']);
+    assert.deepEqual(r.toolDefs, [{ name: 'search_issues', inputSchema: { type: 'object' } }, { name: 'get_issue', inputSchema: { type: 'object' } }]);
+    const stored = (await readMcpStore()).tests[`${setId}|manual:fx-defs`];
+    assert.deepEqual(JSON.parse(JSON.stringify(stored)), r);
+  } finally { delete process.env.WORCA_FLAGS; }
 });

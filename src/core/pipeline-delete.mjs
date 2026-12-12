@@ -20,14 +20,15 @@ import { join, isAbsolute } from 'node:path';
 import { projectKey, projectStorePath } from './store.mjs';
 import {
   listArtifacts, readPipelineByKey, persistPrState, retainedWorkFor, checkoutRecordsFor, branchRecordsOf,
-  recordArtifact, appendAudit, appendAuditById, findRunDir, readMemberPrStates, persistMemberPrState, folderApplyRetainFor,
+  recordArtifact, appendAudit, appendAuditById, findRunDir, readMemberPrStates, persistMemberPrState, folderApplyRetainFor, projectDirOfRow,
+  execEnvOfRow,
 } from './artifacts.mjs';
-import { workspaceMembers } from './workspace-prs.mjs';
+import { TRY_STAYS_IN_COPY_TEXT } from '../shared/workflow-tests/project-text.mjs';
+import { workspaceMembers, liveFeature } from './workspace-prs.mjs';
 import { worcaHome } from './projects.mjs';
 import { getDb, tx } from './db.mjs';
-import { removeWorktree, snapshotWorktreePatch, commitStagedWork, commitOf, indexTracks } from './worktree.mjs';
-import { fastForwardTo } from './git-sync.mjs';
-import { updateBranchRecords, withRunLock } from './checkout.mjs';
+import { memberCheckoutDir, removeWorktree, snapshotWorktreePatch, commitStagedWork, commitOf, indexTracks, deleteBranchIfAt } from './worktree.mjs';
+import { updateBranchRecords, withRunLock, fastForwardSource } from './checkout.mjs';
 import { MEMORY_RULES_REL } from './memory-sync.mjs';
 import { staleGitLockNote } from './git-lock.mjs';
 import {
@@ -61,7 +62,7 @@ export async function refreshFinalPrs(row, state) {
     if (members.length) return;                 // members known but no gh: nothing to observe
     // A legacy workspace row with no member facts falls through to the primary-only arm (today's behaviour).
   }
-  const branch = state?.branch?.feature;
+  const branch = liveFeature(state?.branch);   // 07-3 C14: never a dropped (maybe reused) name
   if (branch && state?.projectDir && await anyPrHost()) {   // unchanged condition order
     const pr = await findPrForBranch({ projectDir: state.projectDir, head: branch, prUrl: row.pr_url || null });
     if (pr) persistPrState(row.id, pr);
@@ -193,7 +194,7 @@ export async function archivePipeline({ projectDir = null, key = null, workspace
   const metaUnreadable = row.target === 'workspace' ? unreadable(row.workspace_meta) : unreadable(row.branch);
   if (metaUnreadable && existsSync(runRoot)) {
     throw err(
-      `cannot archive: retention metadata is unreadable, so retained uncommitted work inside ${runRoot} cannot be ruled out — inspect and remove that run root, then archive again`,
+      `cannot archive: retention metadata is unreadable, so retained uncommitted work inside ${runRoot} cannot be ruled out; inspect and remove that run root, then archive again`,
       'RETAINED_WORKTREE',
     );
   }
@@ -227,9 +228,9 @@ export async function archivePipeline({ projectDir = null, key = null, workspace
   }
 
   // Final PR observation (spec §6.8.3); workspace runs per member — see refreshFinalPrs.
-  // A merge after archive is never observed — accepted.
+  // A merge after archive is never observed — accepted. A workflow-test try never had a pull request: no forge call.
   try {
-    await refreshFinalPrs(row, state);
+    if (!row.is_test) await refreshFinalPrs(row, state);
   } catch (e) {
     // Named `e`, not `err`: `err` is this module's error-factory helper and a catch
     // parameter would shadow it for the whole block.
@@ -261,7 +262,7 @@ export async function archivePipeline({ projectDir = null, key = null, workspace
     const dirByKey = new Map(projects.map((p) => [p.projectKey, p.projectDir]));
     for (const [pk, br] of Object.entries(branches)) {
       const repoDir = dirByKey.get(pk) || null;
-      const feature = br?.feature || null;
+      const feature = liveFeature(br);          // 07-3 C14: a dropped name may be a newer run's branch
       const wt = br?.worktreeDir || null;
       if (!repoDir || (!feature && !wt)) continue;
       const liveWt = wt && existsSync(wt) ? wt : null;
@@ -275,8 +276,9 @@ export async function archivePipeline({ projectDir = null, key = null, workspace
       }
     }
   } else {
-    const repoDir = state?.projectDir || projectDir || null;
-    const feature = state?.branch?.feature || null;
+    // 3a (final review round 2): a test try's branch and checkout live in Worca's copy; never the caller's folder.
+    const repoDir = row.is_test ? projectDirOfRow(row) : (state?.projectDir || projectDir || null);
+    const feature = liveFeature(state?.branch);   // 07-3 C14: a dropped name may be a newer run's branch
     const wt = state?.branch?.worktreeDir || null;
     if (repoDir && (feature || wt)) {
       const liveWt = wt && existsSync(wt) ? wt : null;                 // skip already-removed worktrees
@@ -426,7 +428,7 @@ async function releaseRetainedTargets({ row, state, targets, runDir, report, sta
     for (const [scope, entries] of Object.entries(manifest?.injectedPaths || {})) {
       const baseDir = scope === 'runRoot'
         ? runRoot
-        : targets.find((t) => t.projectKey === scope)?.worktreeDir || join(runRoot, 'repos', scope);
+        : memberCheckoutDir(targets, scope, join(runRoot, 'repos'));
       const warnings = await rescueModifiedMounts({
         baseDir, entries, pipelineDir: runDir, scope, pipelineId: row.id,
       });
@@ -519,6 +521,7 @@ export async function discardRetainedWorktrees({ projectDir = null, key = null, 
 
   const row = lookupRow(storeKey, id);
   if (!row) return null;
+  if (row.is_test) throw err(TRY_STAYS_IN_COPY_TEXT, 'TEST_TRY');   // 3a (final review round 2): the runner cleans a try's checkout
   if (ACTIVE.has(String(row.status || '').toLowerCase())) {
     throw err('cannot discard a running pipeline worktree', 'RUNNING');
   }
@@ -580,6 +583,20 @@ export async function discardRetainedWorktrees({ projectDir = null, key = null, 
   };
   await releaseRetainedTargets({ row, state, targets, runDir, report,
     stamp: (br) => { delete br.commitFailed; br.worktreeRemoved = true; br.branchKept = true; } });
+  // 07-3 Δ8 (README Q12): a run whose steps do not change the project kept files, not commits — its branch never moved.
+  // Discard drops them and the branch; only a branch this run created (baseSha) that still points there. A record found
+  // only in run.json carries no code and keeps its branch.
+  const dropped = [];
+  for (const t of targets) {
+    if (t.code !== RETAIN_REASONS.NOT_WRITTEN || !report.worktrees.includes(t.worktreeDir)) continue;
+    const rec = state.target === 'workspace' ? state.branches?.[t.projectKey] : state.branch;
+    const res = await deleteBranchIfAt({ projectDir: t.projectDir, branch: t.branch, sha: rec?.baseSha });
+    if (res.deleted) dropped.push(t.projectKey ?? null);
+  }
+  if (dropped.length) {
+    const at = new Date().toISOString();
+    updateBranchRecords(row.id, dropped, (br) => { br.branchKept = false; br.branchDeleted = { reason: 'unchanged', at }; });
+  }
   report.discarded = report.remaining === 0;
   await appendAudit(runDir,
     `Discarded ${report.worktrees.length} retained worktree(s)${byActor(by)} after saving recovery patch(es): ` +
@@ -600,15 +617,15 @@ const parseJson = (t) => {
  */
 async function finishMergeBack({ row, projectDir, br, branch }) {
   const at = new Date().toISOString();
-  const notMerged = (kind, reason, paths = null) => ({ merged: false, kind, reason, at,
-    ...(Array.isArray(paths) && paths.length ? { paths } : {}) });
+  const notMerged = (kind, reason, paths = null, holder = null) => ({ merged: false, kind, reason, at,
+    ...(Array.isArray(paths) && paths.length ? { paths } : {}), ...(holder ? { holder } : {}) });
   if (row.status !== 'done') return notMerged('not-done', `the run ended ${row.status || 'early'}`);
   try {
     const to = await commitOf(projectDir, `refs/heads/${branch}`);
     if (!to) return notMerged('failed', `could not read ${branch}`);
-    const r = await fastForwardTo(projectDir, { base: br.source, to, message: `worca: fast-forward ${br.source} to run ${row.id}` });
-    if (!r.ok) return notMerged(r.kind, r.error, r.paths);
-    return { merged: true, sha: r.to, commits: r.commits, at };
+    const r = await fastForwardSource({ projectDir, base: br.source, to, message: `worca: fast-forward ${br.source} to run ${row.id}` });
+    if (!r.ok) return notMerged(r.kind, r.error, r.paths, r.holder);
+    return { merged: true, sha: r.to, commits: r.commits, at, ...(r.holder ? { holder: r.holder } : {}) };
   } catch (e) {
     return notMerged('failed', e?.message || String(e));
   }
@@ -650,6 +667,7 @@ export async function applyRetainedWork({ projectDir = null, key = null, workspa
 async function applyRetainedUnderLock({ storeKey, id, projectDir, by }) {
   const row = lookupRow(storeKey, id);          // re-read under the lock: a Discard may have won the race
   if (!row) return null;
+  if (row.is_test) throw err(TRY_STAYS_IN_COPY_TEXT, 'TEST_TRY');   // 3a (final review round 2): a try's work never lands on a branch
   if (ACTIVE.has(String(row.status || '').toLowerCase())) {
     throw err('cannot apply the work of a running pipeline', 'RUNNING');
   }
@@ -678,7 +696,9 @@ async function applyRetainedUnderLock({ storeKey, id, projectDir, by }) {
     // Teardown excludes the memory mount only when the run mounted it, and the mount is refused on a checkout
     // that tracks the path: there, `rm --cached` of the exclude would commit the deletion of the project's own files.
     const exclude = (await indexTracks(t.worktreeDir, MEMORY_RULES_REL)) === false ? [MEMORY_RULES_REL] : [];
-    const c = await commitStagedWork(t.worktreeDir, { message, exclude, bypassHooks: modeOf(br) === 'detached', branch: t.branch });
+    // A sandbox run's retained work came from an untrusted machine: commit it with no repo hook, as teardown does.
+    const remote = !!execEnvOfRow(row) && execEnvOfRow(row) !== 'local';
+    const c = await commitStagedWork(t.worktreeDir, { message, exclude, bypassHooks: modeOf(br) === 'detached', hooksOff: remote, branch: t.branch });
     if (!c.ok) {
       report.failed.push({ projectKey: t.projectKey, branch: t.branch, step: c.step, message: c.message });
       continue;
@@ -749,7 +769,7 @@ export async function purgePipeline({ projectDir = null, key = null, workspaceKe
   const ts = new Date().toISOString();
   tx(() => {
     db.prepare(`UPDATE pipelines SET title = 'deleted run', prompt = NULL,
-      credit_key = COALESCE(credit_key, LOWER(started_by)), started_by = NULL,
+      credit_key = COALESCE(credit_key, LOWER(started_by)), started_by = NULL, started_by_source = NULL,
       archived_at = COALESCE(archived_at, ?), deleted_at = ? WHERE id = ?`).run(ts, ts, String(id));
     db.prepare('DELETE FROM run_tags WHERE pipeline_id = ?').run(String(id));
     db.prepare('DELETE FROM run_labels WHERE pipeline_id = ?').run(String(id));

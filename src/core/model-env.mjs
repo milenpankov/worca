@@ -245,6 +245,10 @@ export function modelEnvRef(value) {
   return m ? m[1] : null;
 }
 
+// A Worca vault reference (src/core/secrets/refs.mjs VAULT_REF_PREFIX + 22 base64url characters), kept here so
+// this leaf imports nothing.
+const VAULT_REF_RE = /^worca:vault:v1:[A-Za-z0-9_-]{22}$/;
+
 /**
  * Defensive spawn-time pass over a model entry's env (§4.4): drops reserved
  * keys and non-string values, and expands whole-value ${VAR} refs from
@@ -253,16 +257,25 @@ export function modelEnvRef(value) {
  * (#374) reaches `--model` verbatim, so a stray-whitespace or empty value must
  * not survive. The user catalog rejects reserved keys at write time and plugin
  * manifests strip them at normalize time, so a drop here means a hand-edited
- * settings file — the caller owns warning about `dropped`.
+ * settings file — the caller owns warning about `dropped`. A Worca vault
+ * reference resolves only through the injected `resolveRef(value, key)` (this
+ * module imports nothing); one that does not resolve, or any reference with no
+ * `resolveRef`, drops the key, so a reference never reaches a spawn as a value.
  * @param {Record<string,*>|undefined} modelEnv
  * @param {Record<string,string|undefined>} [sourceEnv]
+ * @param {{resolveRef?: (value:string, key:string) => string}} [opts]
  * @returns {{env: Record<string,string>, dropped: string[]}}
  */
-export function prepareModelEnv(modelEnv, sourceEnv = process.env) {
+export function prepareModelEnv(modelEnv, sourceEnv = process.env, { resolveRef } = {}) {
   const env = {};
   const dropped = [];
   for (const [k, v] of Object.entries(modelEnv || {})) {
     if (isReservedModelEnvKey(k) || isMcpRegistryEnvKey(k) || typeof v !== 'string') { dropped.push(k); continue; }
+    if (VAULT_REF_RE.test(v)) {
+      const t = resolveRef ? resolveRef(v, k) : '';
+      if (t) env[k] = t; else dropped.push(k);
+      continue;
+    }
     const ref = modelEnvRef(v);
     if (ref !== null) {
       const resolved = sourceEnv ? sourceEnv[ref] : undefined;
@@ -380,7 +393,7 @@ export function assertModelCost(cost) {
     const rates = {};
     for (const [k, v] of Object.entries(p)) {
       if (!COST_RATE_KEYS.includes(k)) {
-        throw new Error(`unknown cost.perMtok rate ${JSON.stringify(k)} — allowed: ${COST_RATE_KEYS.join(', ')}`);
+        throw new Error(`unknown cost.perMtok rate ${JSON.stringify(k)}; allowed: ${COST_RATE_KEYS.join(', ')}`);
       }
       const n = Number(v);
       if (!Number.isFinite(n) || n < 0) throw new Error(`cost.perMtok.${k} must be a finite number >= 0`);
@@ -501,12 +514,12 @@ export function assertModelCapabilities(caps) {
       if (v === null || v === undefined) continue;
       if (!Array.isArray(v)) throw new Error(`upstream.capabilities.${k} must be an array of effort levels`);
       for (const e of v) {
-        if (!REASONING_EFFORT_LEVELS.includes(e)) throw new Error(`upstream.capabilities.${k}: unknown level ${JSON.stringify(e)} — allowed: ${REASONING_EFFORT_LEVELS.join(', ')}`);
+        if (!REASONING_EFFORT_LEVELS.includes(e)) throw new Error(`upstream.capabilities.${k}: unknown level ${JSON.stringify(e)}; allowed: ${REASONING_EFFORT_LEVELS.join(', ')}`);
       }
       const levels = REASONING_EFFORT_LEVELS.filter((e) => v.includes(e));
       if (levels.length) out[k] = levels;
     } else {
-      throw new Error(`unknown upstream.capabilities key ${JSON.stringify(k)} — allowed: ${[...CAPABILITY_FLAGS, ...CAPABILITY_LIMITS, ...CAPABILITY_LISTS].join(', ')}`);
+      throw new Error(`unknown upstream.capabilities key ${JSON.stringify(k)}; allowed: ${[...CAPABILITY_FLAGS, ...CAPABILITY_LIMITS, ...CAPABILITY_LISTS].join(', ')}`);
     }
   }
   return Object.keys(out).length ? out : undefined;
@@ -590,7 +603,7 @@ export function assertOpenRouterOptions(o) {
   if (typeof o !== 'object' || Array.isArray(o)) throw new Error('upstream.openrouter must be an object');
   const out = {};
   for (const k of Object.keys(o)) {
-    if (k !== 'models' && k !== 'provider') throw new Error(`unknown upstream.openrouter key ${JSON.stringify(k)} — allowed: models, provider`);
+    if (k !== 'models' && k !== 'provider') throw new Error(`unknown upstream.openrouter key ${JSON.stringify(k)}; allowed: models, provider`);
   }
   if (o.models !== undefined && o.models !== null) {
     const models = stringList(o.models, 'upstream.openrouter.models');
@@ -601,7 +614,7 @@ export function assertOpenRouterOptions(o) {
     if (typeof p !== 'object' || Array.isArray(p)) throw new Error('upstream.openrouter.provider must be an object');
     const provider = {};
     for (const k of Object.keys(p)) {
-      if (!['order', 'allow_fallbacks', 'sort'].includes(k)) throw new Error(`unknown upstream.openrouter.provider key ${JSON.stringify(k)} — allowed: order, allow_fallbacks, sort`);
+      if (!['order', 'allow_fallbacks', 'sort'].includes(k)) throw new Error(`unknown upstream.openrouter.provider key ${JSON.stringify(k)}; allowed: order, allow_fallbacks, sort`);
     }
     if (p.order !== undefined && p.order !== null) {
       const order = stringList(p.order, 'upstream.openrouter.provider.order');
@@ -638,7 +651,7 @@ export function assertModelUpstream(upstream) {
   const api = typeof upstream.api === 'string' ? upstream.api.trim() : '';
   if (!UPSTREAM_APIS.includes(api)) throw new Error(`upstream.api must be one of ${UPSTREAM_APIS.join(' | ')}`);
   if (!PROVIDER_APIS[provider].includes(api)) {
-    throw new Error(`provider ${provider} cannot be driven through api ${api} — allowed: ${PROVIDER_APIS[provider].join(' | ')}`);
+    throw new Error(`provider ${provider} cannot be driven through api ${api}; allowed: ${PROVIDER_APIS[provider].join(' | ')}`);
   }
   const model = typeof upstream.model === 'string' ? upstream.model.trim() : '';
   if (!model) throw new Error('upstream.model must be a non-empty string (the id the endpoint expects)');
@@ -687,7 +700,7 @@ export const CODEX_UPSTREAM_APIS = Object.freeze(['openai-responses']);
 export function codexUpstreamProblem(upstream) {
   if (!upstream) return null;
   if (upstream.provider !== 'openai') return 'a codex model connects to an OpenAI-compatible endpoint only (upstream.provider openai)';
-  if (!CODEX_UPSTREAM_APIS.includes(upstream.api)) return 'a codex model speaks the Responses API only (upstream.api openai-responses) — codex no longer supports chat completions';
+  if (!CODEX_UPSTREAM_APIS.includes(upstream.api)) return 'a codex model speaks the Responses API only (upstream.api openai-responses); codex no longer supports chat completions';
   if (upstream.openrouter) return 'upstream.openrouter is not available on a codex model';
   return null;
 }

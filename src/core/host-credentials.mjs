@@ -1,10 +1,11 @@
 // src/core/host-credentials.mjs
 // One host-aware entry point for worca's own git calls against a remote, and one strip for every spawn
-// that must never see a code-host credential (agents, scripts, actions).
+// that must never see a code-host or execution-backend credential (agents, scripts, actions).
 import { parseRemoteUrl, forgeOf } from './forge.mjs';
 import { githubEnv, stripGithubCredentials, readGithubCredentials, asPersonMode } from './github-credentials.mjs';
 import { azureEnv, stripAzureCredentials, readAzureCredentials } from './azure-credentials.mjs';
 import { bitbucketEnv, stripBitbucketCredentials, readBitbucketCredentials } from './bitbucket-credentials.mjs';
+import { bitbucketServerEnv, stripBitbucketServerCredentials, readBitbucketServerCredentials } from './bitbucket-server-credentials.mjs';
 
 /**
  * Tracker tokens worca never hands to a child: the documented {"$env":…} targets of task-source plugin token
@@ -27,8 +28,24 @@ function stripTrackerTokens(env) {
   return out;
 }
 
+// Execution backends' own keys (exec-env/registry.mjs registers each backend's `secretEnv`). Only worca itself
+// talks to a backend — the server, and the `worca` CLI the person runs — so no agent, script, action or git
+// child gets them. The person's own terminal pane gets them back (terminal/context.mjs pickBackendSecrets).
+const BACKEND_SECRET_ENV = [];
+export function registerHostSecretEnv(re) {
+  if (re instanceof RegExp && !BACKEND_SECRET_ENV.some((r) => String(r) === String(re))) BACKEND_SECRET_ENV.push(re);
+}
+export const isBackendSecret = (k) => BACKEND_SECRET_ENV.some((re) => re.test(k));
 export function stripHostCredentials(env) {
-  return stripTrackerTokens(stripBitbucketCredentials(stripAzureCredentials(stripGithubCredentials(env))));
+  const out = stripTrackerTokens(stripBitbucketServerCredentials(stripBitbucketCredentials(stripAzureCredentials(stripGithubCredentials(env)))));
+  for (const k of Object.keys(out)) if (isBackendSecret(k)) delete out[k];
+  return out;
+}
+/** The backend-secret keys of `env` (string values only), e.g. { E2B_API_KEY, E2B_API_URL }. */
+export function pickBackendSecrets(env) {
+  const out = {};
+  for (const [k, v] of Object.entries(env || {})) if (typeof v === 'string' && isBackendSecret(k)) out[k] = v;
+  return out;
 }
 
 /**
@@ -41,6 +58,7 @@ export function hostLookupNeeded({ push = false, env = process.env } = {}) {
   return readGithubCredentials(env).mode === 'app'
     || readAzureCredentials(env).mode !== 'none'
     || readBitbucketCredentials(env).mode !== 'none'
+    || readBitbucketServerCredentials(env).mode !== 'none'
     || (push && asPersonMode(env) !== null);
 }
 
@@ -56,10 +74,11 @@ export async function gitEnvFor(role, remoteUrl, { base, githubEnvImpl = githubE
   switch (forgeOf(p)) {
     case 'github': {
       const r = await githubEnvImpl(role, { ...githubOpts, ...(base ? { base } : {}), repo: `${p.owner}/${p.repo}` });
-      return { ...r, env: stripTrackerTokens(stripBitbucketCredentials(stripAzureCredentials(r.env))) };
+      return { ...r, env: stripTrackerTokens(stripBitbucketServerCredentials(stripBitbucketCredentials(stripAzureCredentials(r.env)))) };
     }
-    case 'azure': return { env: stripTrackerTokens(stripBitbucketCredentials(azureEnv(role, env0))), error: null };
-    case 'bitbucket': return { env: stripTrackerTokens(bitbucketEnv(role, env0)), error: null };
+    case 'azure': return { env: stripTrackerTokens(stripBitbucketServerCredentials(stripBitbucketCredentials(azureEnv(role, env0)))), error: null };
+    case 'bitbucket': return { env: stripTrackerTokens(stripBitbucketServerCredentials(bitbucketEnv(role, env0))), error: null };
+    case 'bitbucket-server': return { env: stripTrackerTokens(bitbucketServerEnv(role, p.host, env0)), error: null };
     default: return { env: stripHostCredentials(env0), error: null };
   }
 }
@@ -72,5 +91,5 @@ export async function gitEnvFor(role, remoteUrl, { base, githubEnvImpl = githubE
  */
 export async function githubOnlyEnv(role, opts = {}) {
   const r = await githubEnv(role, opts);
-  return { ...r, env: stripTrackerTokens(stripBitbucketCredentials(stripAzureCredentials(r.env))) };
+  return { ...r, env: stripTrackerTokens(stripBitbucketServerCredentials(stripBitbucketCredentials(stripAzureCredentials(r.env)))) };
 }

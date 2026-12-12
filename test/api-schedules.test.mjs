@@ -5,15 +5,15 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { appServer } from './helpers/app-server.mjs';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { rm } from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { gitDir } from './helpers/git-dir.mjs';
 import { seedPipelineRow } from './helpers/db-seed.mjs';
 import { projectKey } from '../src/core/store.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after); // outer isolation: /api/run finishes ASYNC in-process
 
@@ -62,7 +62,7 @@ async function until(fn, ms = 10000) {
 const inFuture = (ms) => new Date(Date.now() + ms).toISOString();
 
 before(async () => {
-  homeDir = await mkdtemp(join(tmpdir(), 'worca-cc-sched-api-'));
+  homeDir = tmpDir('worca-cc-sched-api-');
   prevHome = process.env.WORCA_HOME;
   process.env.WORCA_HOME = homeDir;
   process.env.WORCA_MOCK = '1';
@@ -232,16 +232,16 @@ test('recurring: repeat creates a series, previews, pauses, resumes, skips, runs
   assert.equal((await post(`/api/schedules/${made.scheduleId}/pause`)).status, 409);
   assert.equal((await (await post(`/api/schedules/${made.scheduleId}/resume`)).json()).item.status, 'active');
 
-  // Run now: one extra occurrence through the real start path, on a dated branch.
+  // Run now: one extra run through the real start path, on a branch of its own (#1486).
   const now = await (await post(`/api/schedules/${made.scheduleId}/run-now`)).json();
   assert.equal(now.status, 'fired');
   const entry = await untilSettled(now.runId);
   assert.equal(entry.status, 'done');
   const row = getDb().prepare('SELECT schedule_id, branch FROM pipelines WHERE id = ?').get(entry.pipelineId);
   assert.equal(row.schedule_id, made.scheduleId);
-  assert.match(JSON.parse(row.branch).feature, /^nightly-lint-\d{8}/, 'each occurrence gets its own dated feature branch');
+  assert.match(JSON.parse(row.branch).feature, /^nightly-lint-\d{8}-\d{6}$/, 'an extra run never shares the day\'s dated branch');
   one = await until(async () => { const o = await get(`/api/schedules/${made.scheduleId}`); return o.item.lastResult ? o : null; });
-  assert.equal(one.item.runsCount, 1);
+  assert.equal(one.item.runsCount, 0, 'an extra run is not one of the series (#1485)');
   assert.equal(one.item.lastResult, 'completed');
   assert.equal(one.history.some((t) => t.id === now.runId && t.status === 'fired'), true);
 
@@ -269,7 +269,17 @@ test('sub-daily: preview, the 15-minute floor, and a timed branch per occurrence
   const now = await (await post(`/api/schedules/${made.scheduleId}/run-now`)).json();
   const entry = await untilSettled(now.runId);
   const row = getDb().prepare('SELECT branch FROM pipelines WHERE id = ?').get(entry.pipelineId);
-  assert.match(JSON.parse(row.branch).feature, /^poll-\d{8}-\d{4}$/, 'two runs a day need two branches');
+  assert.match(JSON.parse(row.branch).feature, /^poll-\d{8}-\d{6}$/, 'a Run now never takes a slot\'s date-HHMM branch');
+  assert.equal((await get(`/api/schedules/${made.scheduleId}`)).item.runsCount, 0, 'an extra run is not one of the series (#1485)');
+
+  // The series' own occurrence started early (Run now on its ticket: forced too, but no extra run)
+  // keeps its slot's branch and counts.
+  const early = await (await post(`/api/schedules/${made.runId}/run-now`)).json();
+  assert.equal(early.runId, made.runId);
+  const own = await untilSettled(early.runId);
+  const ownRow = getDb().prepare('SELECT branch FROM pipelines WHERE id = ?').get(own.pipelineId);
+  assert.match(JSON.parse(ownRow.branch).feature, /^poll-\d{8}-\d{4}$/, 'an occurrence keeps its slot\'s date-HHMM branch');
+  assert.equal((await get(`/api/schedules/${made.scheduleId}`)).item.runsCount, 1, 'an occurrence counts');
   await call('DELETE', `/api/schedules/${made.scheduleId}`);
 });
 
@@ -586,4 +596,24 @@ test('GET /api/schedules carries the open "Run after" chains, and drops a chain 
   getDb().prepare("UPDATE scheduled_runs SET status = 'canceled' WHERE id = ?").run(b.runId);
   const settledChains = await get('/api/schedules');
   assert.equal(settledChains.chains.some((c) => c.id === 'p:ch000001'), false);
+});
+
+test('a shaped schedule paused before the upgrade never runs as a plain run: Run now answers the gate\'s sentence (plan 08, C7/C8)', async () => {
+  const rule = { freq: 'daily', time: '03:00', tz: 'UTC' };
+  const made = await (await post('/api/run', { projectDir: dir, prompt: 'Shaped nightly', title: 'Shaped nightly', mock: true, repeat: { rule } })).json();
+  // The old server stored the raw body: `shape` and no workflowId. A person paused it before the upgrade.
+  const db = getDb();
+  const req = JSON.parse(db.prepare('SELECT request FROM schedules WHERE id = ?').get(made.scheduleId).request);
+  delete req.workflowId;
+  db.prepare("UPDATE schedules SET request = ?, status = 'paused' WHERE id = ?").run(JSON.stringify({ ...req, shape: { perspectives: ['product'] } }), made.scheduleId);
+  const { closeOldShaperWork } = await import('../src/core/db.mjs');
+  closeOldShaperWork(db);
+  assert.equal(JSON.parse(db.prepare('SELECT request FROM schedules WHERE id = ?').get(made.scheduleId).request).workflowId, 'wf_shape');
+  const runsBefore = db.prepare('SELECT COUNT(*) AS n FROM pipelines').get().n;
+  const now = await (await post(`/api/schedules/${made.scheduleId}/run-now`)).json();
+  assert.equal(now.status, 'failed');
+  assert.match(now.failReason || '', /The workflow "wf_shape" no longer exists\. Pick another one\./);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM pipelines').get().n, runsBefore, 'no run started');
+  assert.equal(closeOldShaperWork(db), null);
+  await call('DELETE', `/api/schedules/${made.scheduleId}`);
 });

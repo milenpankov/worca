@@ -1,15 +1,14 @@
 // test/config.test.mjs
 import { test, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { rm } from 'node:fs/promises';
 
 import { readConfig, setStep, resolveStepModels } from '../src/core/config.mjs';
 import { AGENT_STEPS } from '../src/core/config.mjs';
 import { loadAgentRegistry, registryToSteps } from '../src/core/agent-registry.mjs';
 import { _resetForTests } from '../src/core/db.mjs';
 import { checkRows } from './helpers/rows.mjs';
+import { tmpDir } from './helpers/tmp.mjs';
 
 // node:sqlite migration: config now lives in the DB. Each test isolates the DB
 // under a throwaway WORCA_HOME and resets the singleton so the next getDb()
@@ -17,14 +16,14 @@ import { checkRows } from './helpers/rows.mjs';
 const homes = [];
 const dirs = [];
 async function freshHome() {
-  const dir = await mkdtemp(join(tmpdir(), 'worca-cc-cfg-home-'));
+  const dir = tmpDir('worca-cc-cfg-home-');
   homes.push(dir);
   _resetForTests();
   process.env.WORCA_HOME = dir;
   return dir;
 }
 async function freshProject() {
-  const d = await mkdtemp(join(tmpdir(), 'worca-cc-proj-'));
+  const d = tmpDir('worca-cc-proj-');
   dirs.push(d);
   return d;
 }
@@ -43,10 +42,10 @@ test('resolveStepModels falls back to the global model when a role is unset', as
   assert.deepEqual(r.planner, { model: 'claude-opus-4-8', effort: undefined });
 });
 
-test('resolveStepModels with no global model leaves model undefined (today\'s behavior)', async () => {
+test('resolveStepModels with no global model fills an empty role with Worca\'s default (#1450)', async () => {
   const p = await freshProject();
   const r = await resolveStepModels(p, undefined);
-  assert.deepEqual(r.implementer, { model: undefined, effort: undefined });
+  assert.deepEqual(r.implementer, { model: 'claude-sonnet-5-5', effort: undefined });
 });
 
 test('fanOut defaults ON in the registry, registryToSteps and AGENT_STEPS', async () => {

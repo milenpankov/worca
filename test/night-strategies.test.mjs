@@ -1,7 +1,7 @@
 // test/night-strategies.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { weightsVerdict, decideQuestion, gateRule, workflowRule, recoveryRule, weightedTotals, mostReversible } from '../src/core/night/strategies.mjs';
+import { weightsVerdict, decideQuestion, gateRule, workflowRule, recoveryRule, weightedTotals, mostReversible, planRule } from '../src/core/night/strategies.mjs';
 import { NIGHT_DEFAULTS } from '../src/core/night/config.mjs';
 
 const C = NIGHT_DEFAULTS;
@@ -115,4 +115,21 @@ test('an analysis choice outside the options is replaced by the best-scored one 
   assert.equal(d.choice, 'B');
   assert.equal(d.flagged, true);
   assert.match(d.rationale, /which is not an option/);
+});
+
+// Plan 08 (08-11): planRule is the rule a run that is not a Shaper run always had, without its outline and concern arms.
+// A caller's `shaped` changes nothing: what only a Shaper run answered now waits for a person.
+test('planRule is the classic rule only: a Requirements hold, attached requirements or a failed check wait, shaped or not', () => {
+  const PASS = { ok: true, passed: 8, total: 8, items: [] };
+  const plan = (fields = {}) => ({ kind: 'plan', id: 'plan-n_refine-1', plan: { file: 'plan.md', round: 1, check: PASS, ...fields } });
+  const waits = [
+    plan({ criteria: PASS, decisions: [] }),
+    plan({ attached: { features: [{ seq: 1, id: 'f1', title: 'Feature' }] } }),
+    plan({ check: { ok: false, passed: 3, total: 8, items: [] }, revisable: true }),
+    plan({ coverage: { ok: false, passed: 7, total: 8, items: [] }, revisable: true }),
+  ];
+  for (const q of waits) for (const opts of [undefined, { shaped: true }]) assert.equal(planRule(q, opts), null, JSON.stringify([q.plan, opts]));
+  const clean = { payload: { decision: 'approve' }, flagged: false, reason: "the plan's shape check passed", ask: 'plan' };
+  assert.deepEqual(planRule(plan(), { shaped: true }), clean);
+  assert.deepEqual(planRule(plan()), clean);
 });
