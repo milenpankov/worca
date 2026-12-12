@@ -26330,7 +26330,9 @@ async function loadHistDetailScreen(screen, record, parsed, ship = null) {
   // A deep-linked ARCHIVED run on a cold feed: the payload's stamp says the row
   // lives in the archived feed, so fetch that feed now (its lazy load runs
   // refreshHdFromRow at the end, which repairs the stub record and repaints).
-  if (!row && data.state.archivedAt) loadHistoryArchived();
+  // Not while a load of it is on its way (savedRunStanding asks for the feed too,
+  // #1566): that answer repairs the record, and a second call would queue a refetch.
+  if (!row && data.state.archivedAt && !historyArchivedLoading) loadHistoryArchived();
   const rec = histDetailState.record;
 
   // (3) PAINT — deliberately OUTSIDE the fetch try. A painter bug must not be
@@ -37601,7 +37603,7 @@ async function loadHistoryArchived() {
   }
   if (historyArchivedAgain) { historyArchivedAgain = false; void loadHistoryArchived(); return; }
   paintRunsList();
-  if (!state.historyArchivedError) reconcileLastRun();   // #1566: an archived memory is decided once the feed answers
+  reconcileLastRun();                                    // #1566: an archived memory is decided once both lists are fresh
   // An archived run opened by deep link (before the feed loaded) carries a stub
   // record — no projectDir, no title. Now that the feed landed, repair it.
   refreshHdFromRow();
@@ -37789,18 +37791,27 @@ function forgetRemovedRuns(pipelineIds) {
   const m = readLastRun();
   if (m && m.pipelineId && new Set(pipelineIds).has(m.pipelineId)) forgetLastRun();
 }
-// A saved-run memory whose run fresh History no longer lists (deleted or archived elsewhere: another tab, the CLI).
-// False whenever undecided: before a fresh History answer (the cache never decides), for a live run this tab still
-// knows (or before `hello`), and under Show = Archived before the Archived feed loaded.
+// Where a saved run stands: 'listed' (History or the Archived feed holds it), 'gone' (both lists are fresh and neither
+// holds it: deleted), or 'unknown' while a list cannot say (the cache paint, a load on its way, a failed or unreadable
+// answer, a change this tab did not reload). Asks for the Archived feed when only it can tell, whatever Show is.
+// Never call it from a painter: it can start a request.
+function savedRunStanding(pipelineId, projectKey) {
+  if (!historyFresh) return 'unknown';
+  const same = (r) => !!r && r.id === pipelineId && (!projectKey || r.projectKey === projectKey);
+  if ((state.historyAll || []).some(same)) return 'listed';
+  if (!historyArchivedFresh) {
+    // null: never loaded, or dropped as stale. A feed that failed stays as it is until the next change reloads it.
+    if (state.historyArchived === null && !historyArchivedLoading) void loadHistoryArchived();
+    return 'unknown';
+  }
+  return (state.historyArchived || []).some(same) ? 'listed' : 'gone';
+}
+// A saved-run memory whose run is gone (deleted elsewhere: another tab, the CLI). False whenever undecided, and for a
+// live run this tab still knows (or before `hello`).
 function savedMemoryGone(m) {
   if (!m || !m.pipelineId) return false;
   if (m.runId && !(helloSeeded && !runs.has(m.runId))) return false;
-  if (!historyFresh) return false;
-  if (runsUi.view.show === 'archived' && state.historyArchived === null) return false;
-  const same = (r) => !!r && r.id === m.pipelineId && (!m.projectKey || r.projectKey === m.projectKey);
-  if ((state.historyAll || []).some(same)) return false;
-  if ((state.historyArchived || []).some(same)) return false;
-  return true;
+  return savedRunStanding(m.pipelineId, m.projectKey) === 'gone';
 }
 // After a fresh History (or Archived feed) answer: forget a gone saved memory, and leave a page the D6 restore opened
 // once the memory behind it is gone. A route the person typed or clicked is never bounced. Replaces, never pushes.
@@ -37820,7 +37831,7 @@ function rememberedRunHash() {
   if (!m) return '';
   if (typeof m.group === 'string' && /^group\/[^/]+$/.test(m.group)) return m.group;   // run 3 (D5)
   if (m.runId && (runs.has(m.runId) || !helloSeeded)) return `running/${m.runId}`;
-  if (savedMemoryGone(m)) { forgetLastRun(); return ''; }   // #1566: fresh History no longer lists it
+  if (savedMemoryGone(m)) { forgetLastRun(); return ''; }   // #1566: neither fresh list holds it
   if (m.pipelineId && m.projectKey) return `history/${m.projectKey}/${m.pipelineId}`;
   forgetLastRun();
   return '';

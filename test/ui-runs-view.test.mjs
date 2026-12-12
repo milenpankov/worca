@@ -1074,6 +1074,24 @@ const failing = (window, re, status = 500) => {
   window.fetch = wrapped; globalThis.fetch = wrapped;
 };
 
+test('a remembered archived run reopens under Show = All on a cold Archived feed', async () => {
+  const { window, doc } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('cccc0009') });
+  await settle(window, 12);
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+  assert.ok(paneOpen(doc));
+  assert.equal(lastRun(window)?.pipelineId, 'cccc0009', 'an archived run is not a gone run');
+});
+
+test('a failed Archived feed load never forgets a remembered archived run', async () => {
+  const { window, recv } = await boot({ storage: { ...VIEW({ show: 'archived' }), ...savedRun('cccc0009') } });
+  failing(window, /\/api\/history\?archived=1/);
+  recv({ type: 'pipelines-changed' });                   // not on Runs: a feed loaded at boot is dropped
+  go(window, 'runs'); await settle(window, 12);
+  recv({ type: 'pipelines-changed' }); await settle(window, 12);
+  assert.equal(lastRun(window)?.pipelineId, 'cccc0009', 'a feed that failed decides nothing');
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+});
+
 test('a run restored from the archive elsewhere is kept, whichever feed answers first', async () => {
   const archived = [ARCH];
   const box = { rows: [...HIST], hold: null };
@@ -1105,6 +1123,25 @@ test('a 200 History answer that carries no run list decides nothing', async () =
   assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
 });
 
+test('a 200 Archived answer that carries no run list decides nothing, and is not asked for in a loop', async () => {
+  const { window } = await boot({ storage: savedRun('cccc0009') });
+  const inner = window.fetch;
+  let asked = 0;
+  const wrapped = (u, init) => {
+    if (!String(u).includes('/api/history?archived=1')) return inner(u, init);
+    asked += 1;
+    return Promise.resolve({ ok: true, status: 200, json: async () => ({}) });
+  };
+  window.fetch = wrapped; globalThis.fetch = wrapped;
+  go(window, 'runs'); await settle(window, 12);
+  assert.equal(lastRun(window)?.pipelineId, 'cccc0009');
+  assert.equal(window.location.hash, `#history/${KEY}/cccc0009`);
+  assert.ok(asked >= 1, 'History did not list the run, so the Archived feed was asked');
+  const before = asked;
+  await settle(window, 12);
+  assert.equal(asked, before, 'an answer that decides nothing is not asked for again until something changes');
+});
+
 test('a change that arrived outside the Runs page never decides from the list it made stale', async () => {
   const box = { rows: [HIST[1]] };
   const { window, recv } = await boot({ history: () => box.rows });
@@ -1115,6 +1152,16 @@ test('a change that arrived outside the Runs page never decides from the list it
   go(window, 'runs'); await settle(window, 12);
   assert.equal(window.location.hash, `#history/${KEY}/aaaa0001`);
   assert.equal(lastRun(window)?.pipelineId, 'aaaa0001');
+});
+
+test('the existing bounce still happens: a restored page whose run is in neither list is left (replaced)', async () => {
+  const { window, doc } = await boot({ url: 'http://localhost:4317/#runs', storage: savedRun('gone0001') });
+  const depth = window.history.length;
+  await settle(window, 16);
+  assert.equal(window.location.hash, '#runs');
+  assert.equal(window.history.length, depth);
+  assert.equal(paneOpen(doc), false);
+  assert.equal(lastRun(window), null);
 });
 
 test('a plain Run-after chain lists its failed member with "!" and its merged member as Merged (runChains member shape)', async () => {
