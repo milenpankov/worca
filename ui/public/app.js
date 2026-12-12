@@ -25026,7 +25026,7 @@ let historyLoadToken = 0;                 // monotonically increasing; newest wi
 let historyInFlight = null;               // AbortController for the current skeleton fetch
 let historyBooted = false;                // first-connect guard: background-load history once
 // #1566: state.historyAll holds a fresh, successful /api/history answer (not the cache paint, not an error's leftovers).
-// Unlike crp.historySeen (Chat P4 sets it on errors too), only this may decide that a remembered run is gone.
+// Unlike historySeen (an error sets it too), only this may decide that a remembered run is gone.
 let historyFresh = false;
 
 async function loadHistoryView({ force = false } = {}) {
@@ -37412,10 +37412,9 @@ async function runBulkAction(action, targets = selectedTargets()) {
       const gone = new Set(out.done.map((d) => d.id));
       dropParkedRuns((e) => gone.has(e.pipelineId));
       for (const id of gone) toolPanel?.closeScope({ type: 'run', id });
-      // #1566: a bare #runs must not reopen a removed run, and the Runs page leaves a removed run it shows (the Chat
-      // run panel is not the Runs page: it stays).
+      // #1566: a bare #runs must not reopen a removed run, and the Runs page leaves a removed run it shows.
       forgetRemovedRuns(gone);
-      if (histDetailState && histDetailState.host === 'page' && gone.has(histDetailState.id)) goRunsList();
+      if (histDetailState && gone.has(histDetailState.id)) goRunsList();
     }
     reloadRunsHistory();
   } catch (e) {
