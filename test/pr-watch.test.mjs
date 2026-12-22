@@ -1312,6 +1312,68 @@ test('collectTriggers: a failing check still fires when a same-named run of anot
   assert.equal(t.failures.length, 1);
 });
 
+// A check run's provenance as the snapshot flattens it (ghPrWatchSnapshot): the #2032 pair, older failure then newer pass.
+const exec = (id, conclusion, suite, createdAt, extra = {}) => ({ type: 'check', databaseId: id, name: 'Linked issue', status: 'COMPLETED', conclusion,
+  isRequired: false, runEvent: 'pull_request_target', workflowName: 'PR context', workflowId: 430088458, suiteId: suite, runCreatedAt: createdAt, ...extra });
+const OLD = '2026-12-21T08:40:22Z';
+const NEW = '2026-12-21T22:34:43Z';
+
+test('a superseded pull_request_target failure leaves nothing to the person', async () => {
+  const contexts = [exec(156644188714, 'FAILURE', 137155543995, OLD), exec(157171711206, 'SUCCESS', 137564526584, NEW)];
+  const t = collectTriggers(openPr({ contexts }), []);
+  assert.deepEqual([t.notCode, t.fire, t.failures], [[], false, []]);
+  const origin = seedOrigin();
+  setWatch({ prUrl: URL, pipelineId: origin, enabled: true });
+  const { io, watcher } = harness({ pr: openPr({ contexts }) });
+  await watcher.tick(); await watcher.tick();
+  assert.deepEqual([io.calls.notify, io.calls.audit, io.calls.start.length], [[], [], 0]);
+});
+
+test('a superseded failure of a pull_request workflow starts no fix run', async () => {
+  const pr = (o) => ({ runEvent: 'pull_request', name: 'unit', ...o });
+  const origin = seedOrigin();
+  setWatch({ prUrl: URL, pipelineId: origin, enabled: true });
+  const { io, watcher } = harness({ pr: openPr({ contexts: [exec(1, 'FAILURE', 10, OLD, pr()), exec(2, 'SUCCESS', 11, NEW, pr())] }) });
+  await watcher.tick(); await watcher.tick();
+  assert.deepEqual(io.calls.start, []);
+});
+
+test('a newer pending replacement holds the watch', () => {
+  const t = collectTriggers(openPr({ contexts: [exec(1, 'FAILURE', 10, OLD), exec(2, null, 11, NEW, { status: 'QUEUED' })] }), []);
+  assert.deepEqual([t.checksSettled, t.failures, t.notCode, t.fire], [false, [], [], false]);
+});
+
+test('a re-run of the older workflow run that fails after the newer run was created fires', () => {
+  const pr = (o) => ({ runEvent: 'pull_request', name: 'unit', ...o });
+  const rerun = exec(1, 'FAILURE', 10, OLD, pr({ startedAt: '2026-12-21T23:00:00Z', completedAt: '2026-12-21T23:01:00Z' }));
+  const t = collectTriggers(openPr({ contexts: [rerun, exec(2, 'SUCCESS', 11, NEW, pr())] }), []);
+  assert.equal(t.fire, true);
+  assert.deepEqual(t.failures.map((f) => f.databaseId), [1]);
+});
+
+test('a newer genuine failure fires once with the newer job\'s log', async () => {
+  const pr = (o) => ({ runEvent: 'pull_request', name: 'unit', ...o });
+  const contexts = [exec(1, 'FAILURE', 10, OLD, pr()), exec(2, 'FAILURE', 11, NEW, pr())];
+  const t = collectTriggers(openPr({ contexts }), []);
+  assert.deepEqual(t.failures.map((f) => f.databaseId), [2]);
+  const origin = seedOrigin();
+  setWatch({ prUrl: URL, pipelineId: origin, enabled: true });
+  const { io, deps, watcher } = harness({ pr: openPr({ contexts }) });
+  const asked = [];
+  deps.host.jobLog = async ({ databaseId }) => { asked.push(databaseId); return { ok: true, text: `log ${databaseId}` }; };
+  await watcher.tick();
+  assert.equal(io.calls.start.length, 1);
+  assert.deepEqual(asked, [2]);
+  assert.match(io.calls.start[0].body.prompt, /log 2/);
+});
+
+test('push and pull_request runs of one job with full provenance: the failure still fires', () => {
+  const t = collectTriggers(openPr({ contexts: [exec(1, 'FAILURE', 10, OLD, { name: 'build', runEvent: 'pull_request' }),
+    exec(2, 'SUCCESS', 11, NEW, { name: 'build', runEvent: 'push' })] }), []);
+  assert.equal(t.fire, true);
+  assert.deepEqual(t.failures.map((f) => f.databaseId), [1]);
+});
+
 const BASE_SHA = '3e1500c46210427b58ffc001b72a58c6c86cc8c9';
 const PR_URL = 'https://github.com/worca-org/worca/pull/1';
 const conflictPr = () => openPr({ url: PR_URL, mergeable: 'CONFLICTING', base: 'dev', baseSha: BASE_SHA });

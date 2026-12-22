@@ -294,7 +294,7 @@ test('the snapshot asks how far the PR is behind its base', async () => {
   runner(async (cmd, args) => {
     const { query } = graphqlArgs(args);
     assert.match(query, /baseRef @include\(if:\$withBase\)\{compare\(headRef:\$headRef\)\{behindBy\}/);
-    assert.match(query, /CheckRun\{[^}]*checkSuite\{workflowRun\{event workflow\{name\}\}\}/);
+    assert.ok(query.includes('detailsUrl isRequired(pullRequestNumber:$number) checkSuite{databaseId workflowRun{event createdAt workflow{databaseId name}}}'), 'each check run\'s suite, event, run creation time and workflow id');
     assert.doesNotMatch(query, /workflowRun\{databaseId/, 'no workflow run id: Watch never re-runs a check');
     return ok(prNode({ contexts: page([check(1, { checkSuite: { workflowRun: { event: 'pull_request_target' } } }), check(2, { checkSuite: null })]) }));
   });
@@ -302,6 +302,19 @@ test('the snapshot asks how far the PR is behind its base', async () => {
   assert.equal(snap.ok, true, snap.error);
   assert.deepEqual(snap.pr.contexts.map((c) => [c.name, c.type, c.runEvent, Object.hasOwn(c, 'checkSuite')]), [['c1', 'check', 'pull_request_target', false], ['c2', 'check', null, false]]);
   assert.deepEqual([snap.pr.behindBy, snap.pr.baseFailing, snap.pr.baseSettled], [0, [], true]);
+});
+
+test('the snapshot maps a check\'s suite, workflow id and run creation time', async () => {
+  runner(async () => ok(prNode({ contexts: page([
+    check(1, { checkSuite: { databaseId: 137155543995, workflowRun: { event: 'pull_request_target', createdAt: '2026-12-21T08:40:22Z', workflow: { databaseId: 430088458, name: 'PR context' } } } }),
+    check(2, { checkSuite: null }),
+  ]) })));
+  const snap = await ghPrWatchSnapshot({ projectDir: '/p', prUrl: PR });
+  assert.equal(snap.ok, true, snap.error);
+  assert.deepEqual(snap.pr.contexts.map((c) => [c.suiteId, c.workflowId, c.runCreatedAt, c.runEvent, c.workflowName, Object.hasOwn(c, 'checkSuite')]), [
+    [137155543995, 430088458, '2026-12-21T08:40:22Z', 'pull_request_target', 'PR context', false],
+    [null, null, null, null, null, false],
+  ]);
 });
 
 test('commitSubjects lists subjects between two SHAs', async () => {

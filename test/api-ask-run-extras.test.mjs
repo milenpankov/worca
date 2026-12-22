@@ -176,3 +176,21 @@ test('prTargetsOfRun: a branch dropped as unchanged (07-3 C14) is no PR target (
     branch: { source: 'main', feature: 'worca-cc/dropped', branchKept: false, branchDeleted: { reason: 'unchanged', at: 'x' } } });
   assert.deepEqual(prTargetsOfRun(id), []);
 });
+
+test('the run card\'s PR facts follow a corrected stored verdict', async () => {
+  const { runModel } = await import('../src/shared/run-model.mjs');
+  const { id } = await seedPipeline(await makeProjectDir(), { title: 'PR 2032', status: 'done', steps: [] });
+  const url = 'https://github.com/o/r/pull/2032';
+  const verdict = (checks) => ({ draft: false, reviewDecision: null, mergeable: 'MERGEABLE', checks });
+  const read = async () => (await (await fetch(`${base}/api/ask/runs/${id}`)).json()).extras.pr;
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ state: 'failing', total: 21, failed: 1, pending: 0 }) });
+  const before = await read();
+  assert.equal(before.checks.state, 'failing');
+  assert.equal(runModel({ status: 'done', pr: before }).pr.id, 'failing');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ state: 'passing', total: 20, failed: 0, pending: 0 }) });
+  const pr = await read();
+  assert.equal(pr.checks.state, 'passing');
+  const model = runModel({ status: 'done', pr });
+  assert.notEqual(model.pr.id, 'failing');
+  assert.equal(model.pr.needsYou, false);
+});

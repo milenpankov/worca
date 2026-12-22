@@ -151,6 +151,53 @@ test('enrichPipelinesPr stores the CI verdict read through the real findPrForBra
   assert.equal(readPrState(id).checks.failed, 3);
 });
 
+// The #2032 pair as gh pr view prints it, and the provenance read that proves the failure superseded.
+const ACT = (job) => `https://github.com/up/repo/actions/runs/1/job/${job}`;
+const pairRollup = [
+  { __typename: 'CheckRun', name: 'Linked issue', workflowName: 'PR context', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: ACT(156644188714) },
+  { __typename: 'CheckRun', name: 'Linked issue', workflowName: 'PR context', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: ACT(157171711206) },
+  { __typename: 'CheckRun', name: 'unit', workflowName: 'CI', status: 'COMPLETED', conclusion: 'SUCCESS', detailsUrl: ACT(3) },
+];
+const provNode = (id, suite, createdAt) => ({ databaseId: id, checkSuite: { databaseId: suite,
+  workflowRun: { event: 'pull_request_target', createdAt, workflow: { databaseId: 430088458, name: 'PR context' } } } });
+async function scan2032({ provOk }) {
+  const id = await seedPipelineWithBranch({ feature: `feat/2032-${provOk}` });
+  const URL = `https://github.com/up/repo/pull/${provOk ? 2032 : 2033}`;
+  persistPrState(id, { url: URL, number: 2032, state: 'OPEN',
+    verdict: { draft: false, reviewDecision: null, mergeable: 'MERGEABLE', checks: { state: 'failing', total: 3, failed: 1, pending: 0 } } });
+  const asked = [];
+  gitInfo.setRunner((cmd, args) => {
+    const reply = (body) => Promise.resolve({ ok: true, stdout: JSON.stringify(body), stderr: '', code: 0 });
+    if (cmd === 'gh' && args[0] === '--version') return Promise.resolve({ ok: true, stdout: 'gh 2.x', stderr: '', code: 0 });
+    if (cmd === 'gh' && args[0] === 'pr' && args[1] === 'view' && args[2] === URL) {
+      return reply({ number: 2032, url: URL, state: 'OPEN', isDraft: false, reviewDecision: null, mergeable: 'MERGEABLE', statusCheckRollup: pairRollup });
+    }
+    if (cmd === 'gh' && args[0] === 'api' && String(args[3]).startsWith('query=query PrCheckProvenance(')) {
+      asked.push(args.find((a) => a.startsWith('number=')));
+      if (!provOk) return Promise.resolve({ ok: false, stdout: '', stderr: 'HTTP 502', code: 1 });
+      return reply({ data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: {
+        nodes: [provNode(156644188714, 137155543995, '2026-12-21T08:40:22Z'), provNode(157171711206, 137564526584, '2026-12-21T22:34:43Z')],
+        pageInfo: { hasNextPage: false, endCursor: null } } } } }] } } } } });
+    }
+    if (cmd === 'git' && args[0] === 'rev-parse') return Promise.resolve({ ok: false, stdout: '', stderr: '', code: 1 });
+    return Promise.resolve({ ok: true, stdout: '', stderr: '', code: 0 });
+  });
+  await runEnrichment();
+  return { checks: readPrState(id).checks, asked };
+}
+
+test('enrichPipelinesPr replaces a stored failing verdict with the corrected one (a proven superseded failure)', async () => {
+  const { checks, asked } = await scan2032({ provOk: true });
+  assert.deepEqual(checks, { state: 'passing', total: 2, failed: 0, pending: 0 });
+  assert.deepEqual(asked, ['number=2032']);
+});
+
+test('enrichPipelinesPr: a failed provenance read keeps the verdict failing (conservative)', async () => {
+  const { checks, asked } = await scan2032({ provOk: false });
+  assert.deepEqual(checks, { state: 'failing', total: 3, failed: 1, pending: 0 });
+  assert.deepEqual(asked, ['number=2033']);
+});
+
 test('writeState never overwrites pr_auto (the UPSERT keeps the INSERT value)', async () => {
   const { createPipeline, writeState } = await import('../src/core/artifacts.mjs');
   const pa = { open: 'draft', slices: null, source: { open: 'project', slices: null }, scope: 'project' };

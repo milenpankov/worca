@@ -59,3 +59,22 @@ test('Draft to Ready changes only the verdict, and still sends a frame', () => {
   persistPrState(id, { url, number: 21, state: 'OPEN', verdict: { draft: false } });
   assert.equal(frames().length, 2, 'ready now: a frame');
 });
+
+test('a change in the stored checks sends a frame; the same checks or a missing verdict do not', () => {
+  got.length = 0;
+  const url = 'https://github.com/o/r/pull/2032';
+  const verdict = (checks) => ({ draft: false, reviewDecision: null, mergeable: 'MERGEABLE', checks });
+  const failing = { state: 'failing', total: 21, failed: 1, pending: 0 };
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict(failing) });
+  assert.equal(frames().length, 1, 'a new PR');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ ...failing }) });
+  assert.equal(frames().length, 1, 'the same checks: nothing');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ state: 'passing', total: 20, failed: 0, pending: 0 }) });
+  assert.equal(frames().length, 2, 'failing to passing: a frame');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ state: 'passing', total: 21, failed: 0, pending: 0 }) });
+  assert.equal(frames().length, 3, 'another count: a frame');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: null });
+  assert.equal(frames().length, 3, 'no verdict read: nothing');
+  persistPrState(id, { url, number: 2032, state: 'OPEN', verdict: verdict({ state: 'passing', total: 21, failed: 0, pending: 0 }) });
+  assert.equal(frames().length, 3, 'the kept verdict is the stored one');
+});
