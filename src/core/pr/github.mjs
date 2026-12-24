@@ -30,7 +30,17 @@ const CHECK_FAILED = new Set(['FAILURE', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUI
 const workflowOf = (c) => c?.workflowName || c?.checkSuite?.workflowRun?.workflow?.name || '';
 const cancelled = (c) => String(c?.conclusion || '').toUpperCase() === 'CANCELLED';
 const checkStamp = (c) => Date.parse(c.startedAt || c.completedAt || c.createdAt || '');
-const lastRanMs = (c, p) => Math.max(p.createdAtMs, ...[c.startedAt, c.completedAt].map((t) => (typeof t === 'string' ? Date.parse(t) : NaN)).filter(Number.isFinite));
+const stampMs = (t) => { const ms = typeof t === 'string' && t ? Date.parse(t) : NaN; return Number.isFinite(ms) && ms > 0 ? ms : null; };
+// When a CheckRun's latest execution began: its own start (a re-run of an older run starts late), else, for a completed
+// run with no start, its completion; never before its workflow run's creation. The start, not the completion, so an
+// older run that began before the newer one was created is replaced even when it finished after (overlapping runs).
+// null for a run not started yet: a queued run may be a re-run of the older workflow run, so it is never replaced.
+function lastRanMs(c, p) {
+  const started = stampMs(c.startedAt);
+  if (started != null) return Math.max(started, p.createdAtMs);
+  if (String(c.status || '').toUpperCase() !== 'COMPLETED') return null;
+  return Math.max(stampMs(c.completedAt) ?? 0, p.createdAtMs);
+}
 
 const provId = (x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : '');
 
@@ -73,6 +83,7 @@ export function latestChecks(items) {
     for (const e of g) {
       const pe = prov.get(e);
       const ran = lastRanMs(e, pe);
+      if (ran == null) continue;
       if (g.some((o) => { const po = prov.get(o); return po.suiteId !== pe.suiteId && po.createdAtMs > ran; })) replaced.add(e);
     }
   }
@@ -132,17 +143,37 @@ const actionsJobId = (c) => (isCheckRun(c) && typeof c.detailsUrl === 'string' ?
 // gh pr view's items hold a pair only provenance can settle: two Actions check runs of one workflow name and check
 // name whose classes differ. When every run of a name counts alike, dropping one cannot change the verdict.
 export function needsCheckProvenance(items) {
-  if (!Array.isArray(items)) return false;
-  const classes = new Map();
-  for (const c of items) {
-    if (!actionsJobId(c) || typeof c.workflowName !== 'string' || !c.workflowName || typeof c.name !== 'string' || !c.name) continue;
-    const key = `${c.workflowName}\u0000${c.name}`;
-    if (!classes.has(key)) classes.set(key, new Set());
-    const set = classes.get(key).add(checkClass(c));
-    if (set.size > 1) return true;
-  }
-  return false;
+  return provenanceCandidates(items).size > 0;
 }
+
+// The Actions job ids of every check run in such a pair: the runs a provenance read must cover.
+function provenanceCandidates(items) {
+  const out = new Set();
+  if (!Array.isArray(items)) return out;
+  const groups = new Map();
+  for (const c of items) {
+    const id = actionsJobId(c);
+    if (!id || typeof c.workflowName !== 'string' || !c.workflowName || typeof c.name !== 'string' || !c.name) continue;
+    const key = `${c.workflowName}\u0000${c.name}`;
+    if (!groups.has(key)) groups.set(key, { ids: [], classes: new Set() });
+    const g = groups.get(key);
+    g.ids.push(id);
+    g.classes.add(checkClass(c));
+  }
+  for (const g of groups.values()) if (g.classes.size > 1) for (const id of g.ids) out.add(id);
+  return out;
+}
+
+// A check run's provenance never changes, so a read answer is kept by repository and job id: a PR whose pair stays
+// listed is read once, and a failed later read still has the earlier answer. Bounded, least recently used out first.
+const PROVENANCE_CACHE_MAX = 2000;
+const provenanceCache = new Map();
+export const clearProvenanceCache = () => provenanceCache.clear();
+const completeProvenance = (n) => {
+  const run = n?.checkSuite?.workflowRun;
+  return !!run && provId(n.checkSuite.databaseId) !== '' && provId(run.workflow?.databaseId) !== ''
+    && typeof run.event === 'string' && !!run.event && stampMs(run.createdAt) != null;
+};
 
 // gh pr view's items with each Actions check run's provenance copied on, joined by job id (byJobId: databaseId -> node).
 export function withCheckProvenance(items, byJobId) {
@@ -320,10 +351,27 @@ export function createGithubPr({ run, ghRead, ghWrite, ghUsable, hasGh }) {
     } catch { return null; }
   }
 
-  // Annotated only when a pair needs it; any failure leaves the items as they are, never worse than without the read.
+  // Annotated only when a pair needs it. Job ids read before come from the cache; only a new one costs a read. A failed
+  // read keeps the cached answers and leaves the rest as they are, never worse than without the read.
   async function withProvenanceIfNeeded(items, { projectDir, prUrl }) {
-    if (!needsCheckProvenance(items)) return items;
-    return withCheckProvenance(items, (await checkProvenanceRead({ projectDir, prUrl })) || new Map());
+    const ids = provenanceCandidates(items);
+    if (!ids.size) return items;
+    const repo = ownerRepoOfPrUrl(prUrl) || '';
+    const known = new Map();
+    for (const id of ids) {
+      const k = `${repo}#${id}`;
+      const n = provenanceCache.get(k);
+      if (n) { provenanceCache.delete(k); provenanceCache.set(k, n); known.set(id, n); }
+    }
+    if (known.size < ids.size) {
+      for (const [id, n] of (await checkProvenanceRead({ projectDir, prUrl })) || []) {
+        if (!completeProvenance(n)) continue;
+        known.set(id, n);
+        provenanceCache.set(`${repo}#${id}`, n);
+        if (provenanceCache.size > PROVENANCE_CACHE_MAX) provenanceCache.delete(provenanceCache.keys().next().value);
+      }
+    }
+    return withCheckProvenance(items, known);
   }
 
   async function prChecks({ projectDir, prUrl }) {

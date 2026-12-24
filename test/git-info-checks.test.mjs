@@ -327,6 +327,29 @@ test('latestChecks: a re-run of the OLDER workflow run that ran after the newer 
   }
 });
 
+test('latestChecks: overlapping runs: an older run that started before the newer one was created is replaced, even when it finished after', () => {
+  for (const nested of [true, false]) {
+    const old = { ...act('Linked issue', 'FAILURE', { suite: 1, createdAt: T('01:00:00'), nested }), startedAt: T('01:05:00'), completedAt: T('03:00:00') };
+    const newer = { ...act('Linked issue', 'SUCCESS', { suite: 2, createdAt: T('02:00:00'), nested }), startedAt: T('02:01:00'), completedAt: T('02:10:00') };
+    assert.deepEqual(latestChecks([old, newer]), [newer], `nested=${nested}`);
+    assert.equal(rollupChecks([old, newer]).state, 'passing', `nested=${nested}`);
+    // Queued until after the newer run was created: no proof it is not a re-run, so the failure still counts.
+    const late = { ...old, startedAt: T('02:30:00') };
+    assert.equal(rollupChecks([late, newer]).state, 'failing', `started late (nested=${nested})`);
+  }
+});
+
+test('latestChecks: a queued re-run of the OLDER workflow run is pending, never superseded', () => {
+  for (const nested of [true, false]) {
+    const newer = act('Linked issue', 'SUCCESS', { suite: 2, createdAt: T('22:34:00'), nested });
+    for (const [label, extra] of [['no start', {}], ['gh zero time', { startedAt: '0001-01-01T00:00:00Z' }]]) {
+      const queued = { ...act('Linked issue', null, { suite: 1, createdAt: T('08:40:00'), nested, status: 'QUEUED' }), ...extra };
+      assert.deepEqual(latestChecks([queued, newer]), [queued, newer], `${label} (nested=${nested})`);
+      assert.equal(rollupChecks([queued, newer]).state, 'pending', `${label} (nested=${nested})`);
+    }
+  }
+});
+
 test('latestChecks: a lone FAILURE or CANCELLED with provenance stays; two same-suite entries of one name both count', () => {
   const f = act('Linked issue', 'FAILURE', { suite: 1, createdAt: T('01:00:00') });
   assert.deepEqual(latestChecks([f]), [f]);
@@ -517,6 +540,24 @@ test('ghPrChecks: provenance pages on its cursor; a failed later page keeps what
   ghStub({ view: viewOf(PAIR), prov: paged(true) });
   assert.deepEqual((await ghPrChecks({ projectDir: '/p', prUrl: PR2032 })).checks.failed, 1, 'only the older run is annotated: no proof');
   assert.deepEqual(cursors, [null, 'cursor=p2']);
+});
+
+test('ghPrChecks: provenance read once per job; a later failed read keeps the earlier answer; a new job is read', async () => {
+  let fail = false;
+  let rollup = PAIR;
+  const s = ghStub({ view: () => viewOf(rollup)(), prov: () => (fail ? { ok: false, code: 1, stdout: '', stderr: 'boom' } : provAnswer()) });
+  const provReads = () => s.apis().filter((q) => q === 'query PrCheckProvenance').length;
+  assert.equal((await ghPrChecks({ projectDir: '/p', prUrl: PR2032 })).checks.state, 'passing');
+  assert.equal((await ghPrChecks({ projectDir: '/p', prUrl: PR2032 })).checks.state, 'passing', 'second scan');
+  assert.equal(provReads(), 1, 'the pair is read once');
+  fail = true;
+  assert.equal((await ghPrChecks({ projectDir: '/p', prUrl: PR2032 })).checks.state, 'passing', 'a failing read is never needed for known jobs');
+  assert.equal(provReads(), 1);
+  // A third execution (a new job id) needs a read; when it fails, the cached pair still settles the older failure.
+  rollup = [...PAIR, ghRun('Linked issue', 'FAILURE', { startedAt: '2026-12-22T09:00:00Z', detailsUrl: JOB(51000000000, 158000000000) })];
+  const r = await ghPrChecks({ projectDir: '/p', prUrl: PR2032 });
+  assert.equal(provReads(), 2, 'the new job was asked for');
+  assert.deepEqual([r.checks.state, r.checks.failed, r.checks.total], ['failing', 1, 21], 'the unproven new failure counts; the old one stays dropped');
 });
 
 test('findPrForBranch withVerdict, recorded URL: the #2032 pair reads passing; one view plus one provenance read', async () => {
