@@ -114,6 +114,18 @@ test('the open-plans line: titles clipped to 80, at most 12 named, the count is 
   for (const t of titles) assert.ok(t.length <= 80, `${t.length}`);
 });
 
+test('questions settled on the recommended answer are named, clipped and counted, only with an index', () => {
+  const lines = (assumed) => runEventText(ENDED(), FACTS({ resultFile: PLAN_INDEX_FILE, planIndex: true, assumed })).split('\n').slice(3, -1);
+  assert.deepEqual(lines(['Invite links last 14 days.']),
+    ['Nobody answered this question, so the plans use the recommended answer. Tell the person:', '- Invite links last 14 days.']);
+  const many = lines(Array.from({ length: 14 }, (_, i) => `Point ${i} ${'x'.repeat(300)}`));
+  assert.equal(many[0], 'Nobody answered these questions, so the plans use the recommended answer. Tell the person:');
+  assert.equal(many.length, 14);
+  assert.ok(many.slice(1, 13).every((l) => l.length <= 162));
+  assert.equal(many[13], '- and 2 more, under "Assumptions" in the plans');
+  assert.equal(/Nobody answered/.test(runEventText(ENDED(), FACTS({ resultFile: 'report.md', assumed: ['x'] }))), false);
+});
+
 test('no open plan, no line', () => {
   const text = runEventText(ENDED(), FACTS({ resultFile: PLAN_INDEX_FILE, planIndex: true, openPlans: [] }));
   assert.ok(!/open points/.test(text));

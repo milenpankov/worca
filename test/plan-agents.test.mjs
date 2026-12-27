@@ -136,9 +136,16 @@ test('the three planning prompts', async () => {
         assert.ok(sweep.includes(s), s);
       }
       assert.ok(sweep.includes('3. **Overlap.** No file, task or change is claimed by two plans.'));
-      for (const k of ['task', 'plans', 'id', 'order', 'title', 'file', 'dependsOn', 'status', 'attachments', 'sweep', 'changed', 'open']) {
+      for (const k of ['task', 'plans', 'id', 'order', 'title', 'file', 'dependsOn', 'status', 'attachments', 'sweep', 'changed', 'assumed', 'open']) {
         assert.ok(sweep.includes(`"${k}"`), `index key ${k}`);
       }
+    } },
+    { name: "Sweep settles a question that has a recommended answer and leaves open only what no plan can be built without", run: () => {
+      for (const s of ['With eight or fewer, ask them all and assume nothing', 'A question you could not ask, because it was past the eight or asking is not enabled, and that has a recommended answer is settled on that answer', 'one full sentence that names both the subject and the answer', '`## Assumptions`', '`sweep.assumed`',
+        'Only a point that no plan can be built without stays open', 'in this run or in an earlier planning run the task lists']) {
+        assert.ok(sweep.includes(s), s);
+      }
+      assert.equal(sweep.includes('Whatever is still unsettled stays'), false);
     } },
     { name: "no prompt names a workflow id, the word Shaper, or another agent's key", run: () => {
       const reg = loadAgentRegistry(undefined, { userAgentsDir: null, includePlugins: false });

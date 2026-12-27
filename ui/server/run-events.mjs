@@ -229,11 +229,15 @@ async function endFacts(pipelineId) {
   const result = newest.find((a) => a && a.kind === 'result');
   const resultFile = result ? result.relPath : null;
   let openPlans = [];
+  let assumed = [];
   if (resultFile === PLAN_INDEX_FILE) {
     try {
       const index = await readPlanIndex(pipelineId);
-      if (index.ok) openPlans = openPlansOf(index).map((p) => p.title);
-    } catch { openPlans = []; }
+      if (index.ok) {
+        openPlans = openPlansOf(index).map((p) => p.title);
+        assumed = index.sweep.assumed.map((n) => n.what);
+      }
+    } catch { openPlans = []; assumed = []; }
   }
   let pr = null;
   try {
@@ -246,7 +250,7 @@ async function endFacts(pipelineId) {
     const summary = results && results.summary && typeof results.summary === 'object' ? results.summary : null;
     if (summary) change = { added: summary.linesAdded, removed: summary.linesRemoved, files: changedFileCount(summary) };
   } catch { change = null; }
-  return { resultFile, planIndex: resultFile === PLAN_INDEX_FILE, openPlans, widgets: true,
+  return { resultFile, planIndex: resultFile === PLAN_INDEX_FILE, openPlans, assumed, widgets: true,
     files: newest.map((a) => ({ relPath: a.relPath, kind: a.kind })), more: 0, pr, change };
 }
 

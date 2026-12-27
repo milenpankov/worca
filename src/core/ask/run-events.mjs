@@ -80,6 +80,7 @@ const LINES_TOTAL_MAX = 2000;
 const MESSAGE_MAX = 300;
 const OPEN_TITLE_MAX = 80;
 const OPEN_NAMED_MAX = 12;
+const ASSUMED_LINE_MAX = 160;
 const FILES_MAX = 12;
 const UNLISTED_KINDS = new Set(['result', 'prompt']);
 
@@ -137,6 +138,13 @@ function endedLines(event, facts) {
     if (open.length) {
       const titles = open.slice(0, OPEN_NAMED_MAX).map((t) => clip(flat(t), OPEN_TITLE_MAX)).join(', ');
       out.push(`${open.length} of its plans have open points: ${titles}. Tell the person before you offer to build.`);
+    }
+    const assumed = Array.isArray(facts.assumed) ? facts.assumed : [];
+    if (assumed.length) {
+      const named = assumed.slice(0, OPEN_NAMED_MAX).map((t) => `- ${clip(flat(t), ASSUMED_LINE_MAX)}`);
+      const rest = assumed.length - named.length;
+      out.push(`Nobody answered ${assumed.length === 1 ? 'this question' : 'these questions'}, so the plans use the recommended answer. Tell the person:`,
+        ...named, ...(rest > 0 ? [`- and ${rest} more, under "Assumptions" in the plans`] : []));
     }
   }
   out.push(...outcomeLines(facts));

@@ -69,7 +69,7 @@ test('the page\'s index reads: 4 plans in order, positions [], [1], [1], [3]', a
   assert.deepEqual(index.plans[0], { id: 'p1t1', order: 1, title: 'Roles and permissions', file: 'p1t1-plan.md', dependsOn: [],
     status: 'ready', attachments: [] }, 'attachments missing is []');
   assert.equal(index.plans[2].status, 'ready');
-  assert.deepEqual(index.sweep, { changed: [{ plan: 'p3t1', what: 'Top role renamed owner to admin, to match p1t1.' }], open: [] });
+  assert.deepEqual(index.sweep, { changed: [{ plan: 'p3t1', what: 'Top role renamed owner to admin, to match p1t1.' }], open: [], assumed: [] });
   const members = membersFromIndex(index);
   assert.deepEqual(members.map((m) => m.dependsOn), [[], [1], [1], [3]]);
   assert.deepEqual(members.map((m) => m.title), ['Roles and permissions', 'Invites', 'Billing data', 'Billing page']);
@@ -80,6 +80,14 @@ test('the page\'s index reads: 4 plans in order, positions [], [1], [1], [3]', a
   between.sweep.open = [{ plan: null, what: 'Who pays for a seat added mid-month?' }];
   const read = await readPlanIndex((await planningRun({ index: between })).id);
   assert.deepEqual(read.sweep.open, [{ plan: null, what: 'Who pays for a seat added mid-month?' }]);
+});
+
+test('a plan written on a recommended answer is ready, and the assumption is read', async () => {
+  const doc = WF25();
+  doc.sweep.assumed = [{ plan: 'p2t1', what: 'Invite links last 14 days.' }, 'not a note'];
+  const index = await readPlanIndex((await planningRun({ index: doc })).id);
+  assert.deepEqual(index.sweep.assumed, [{ plan: 'p2t1', what: 'Invite links last 14 days.' }]);
+  assert.deepEqual(openPlansOf(index), []);
 });
 
 test('openPlansOf: the open plans in order', async () => {
