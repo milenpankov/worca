@@ -124,6 +124,15 @@ function askedLines(event) {
   return out;
 }
 
+function assumedLines(list) {
+  const assumed = Array.isArray(list) ? list : [];
+  if (!assumed.length) return [];
+  const named = assumed.slice(0, OPEN_NAMED_MAX).map((t) => `- ${clip(flat(t), ASSUMED_LINE_MAX)}`);
+  const rest = assumed.length - named.length;
+  return [`Nobody answered ${assumed.length === 1 ? 'this question' : 'these questions'}, so the plans use the recommended answer. Tell the person:`,
+    ...named, ...(rest > 0 ? [`- and ${rest} more, under "Assumptions" in the plans`] : [])];
+}
+
 function endedLines(event, facts) {
   const how = event.status === 'failed'
     ? (flat(event.message) ? `failed: ${clip(flat(event.message), MESSAGE_MAX)}` : 'failed')
@@ -139,13 +148,7 @@ function endedLines(event, facts) {
       const titles = open.slice(0, OPEN_NAMED_MAX).map((t) => clip(flat(t), OPEN_TITLE_MAX)).join(', ');
       out.push(`${open.length} of its plans have open points: ${titles}. Tell the person before you offer to build.`);
     }
-    const assumed = Array.isArray(facts.assumed) ? facts.assumed : [];
-    if (assumed.length) {
-      const named = assumed.slice(0, OPEN_NAMED_MAX).map((t) => `- ${clip(flat(t), ASSUMED_LINE_MAX)}`);
-      const rest = assumed.length - named.length;
-      out.push(`Nobody answered ${assumed.length === 1 ? 'this question' : 'these questions'}, so the plans use the recommended answer. Tell the person:`,
-        ...named, ...(rest > 0 ? [`- and ${rest} more, under "Assumptions" in the plans`] : []));
-    }
+    out.push(...assumedLines(facts.assumed));
   }
   out.push(...outcomeLines(facts));
   const files = (Array.isArray(facts.files) ? facts.files : [])
@@ -160,7 +163,7 @@ function endedLines(event, facts) {
 
 function sequenceStoppedLines(event) {
   const head = `[worca event] run sequence ${flat(event.sequenceId)} "${clip(flat(event.title), TITLE_MAX)}" stopped`;
-  if (event.grow) return [`${head}: ${flat(event.text)}`, 'Its card offers the answers; only the person decides.'];
+  if (event.grow) return [`${head}: ${flat(event.text)}`, 'Its card offers the answers; only the person decides.', ...assumedLines(event.assumed)];
   const why = event.reason === 'stopped' && typeof event.reviewReason === 'string' ? clip(reviewReasonText(flat(event.reviewReason)), LINE_MAX) : '';
   const how = why ? `it was stopped by the reviewer: ${endSentence(why)}` : event.reason === 'stopped' ? 'it was stopped.' : event.reason === 'not-started' ? 'it could not start.' : event.reason === 'no-changes' ? `it ${CHANGED_NOTHING_CLAUSE}.` : 'it failed.';
   const member = `"${clip(flat(event.memberTitle), TITLE_MAX)}": ${how}`;
@@ -173,6 +176,11 @@ function sequenceStoppedLines(event) {
   ];
 }
 
+function sequencePlannedLines(event) {
+  return [`[worca event] run sequence ${flat(event.sequenceId)} "${clip(flat(event.title), TITLE_MAX)}" has its plans, and the runs that build them are queued.`,
+    ...assumedLines(event.assumed)];
+}
+
 function sequenceEndedLines(event) {
   const skipped = count(event.skipped);
   return [`[worca event] run sequence ${flat(event.sequenceId)} "${clip(flat(event.title), TITLE_MAX)}" is done: ${count(event.done)} of ${count(event.total)} runs built.${skipped ? ` ${skipped} skipped.` : ''}`];
@@ -183,7 +191,8 @@ export function runEventText(event, facts = {}) {
   const lines = event.kind === 'asked' ? askedLines(event)
     : event.kind === 'ended' ? endedLines(event, f)
       : event.kind === 'sequence-stopped' ? sequenceStoppedLines(event)
-        : sequenceEndedLines(event);
+        : event.kind === 'sequence-planned' ? sequencePlannedLines(event)
+          : sequenceEndedLines(event);
   return [...lines, RUN_EVENT_RULE].join('\n');
 }
 
@@ -197,10 +206,12 @@ export function runEventNotice(event) {
     return event.grow || event.planning ? `Run sequence "${title}" stopped at its planning run`
       : `Run sequence "${title}" stopped at run ${count(event.position)} of ${count(event.total)}`;
   }
+  if (event.kind === 'sequence-planned') return `Run sequence "${title}" builds its plans`;
   return `Run sequence "${title}" is done`;
 }
 
 export function wakeKey(threadId, event) {
+  if (event.kind === 'sequence-planned') return `${threadId}|seq-plans:${event.sequenceId}`;
   return event.kind === 'sequence-stopped' || event.kind === 'sequence-ended'
     ? `${threadId}|seq:${event.sequenceId}`
     : `${threadId}|run:${event.pipelineId}`;

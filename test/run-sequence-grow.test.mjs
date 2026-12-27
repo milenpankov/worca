@@ -198,6 +198,26 @@ test('one plan becomes one build run; a title of 200 characters is cut to 120', 
   assert.equal(readRunSequence(made.id).total, 1);
 });
 
+test('plans built without asking, that rest on assumptions, are told once; with none, or after Build anyway, nothing is', async () => {
+  const told = [];
+  const off = onSequenceEvent((e) => { if (e.type === 'grown') told.push(e); });
+  const grow = async (assumed, status = 'ready') => {
+    const made = makeGrowing();
+    planned(made);
+    const w = fakeDeps((id) => ({ ...indexOf(id, [['invites', 'Invites', [], status]]), sweep: { changed: [], open: [], assumed } }));
+    await growSequences({ now: T0, deps: w.deps });
+    return { made, w };
+  };
+  try {
+    const { made } = await grow([{ plan: 'invites', what: 'Invite links last 14 days.' }]);
+    assert.deepEqual(told, [{ type: 'grown', id: made.id, threadId: null, assumed: ['Invite links last 14 days.'] }]);
+    await grow([]);
+    const held = await grow([{ plan: 'invites', what: 'Seats are free.' }], 'open');
+    assert.equal((await growSequence(held.made.id, { force: true, now: T0, deps: held.w.deps })).ok, true);
+    assert.equal(told.length, 1);
+  } finally { off(); }
+});
+
 test('an open plan holds it, names the plan and stores the count; nothing is added; force grows it', async () => {
   const made = makeGrowing();
   planned(made);

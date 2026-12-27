@@ -126,6 +126,17 @@ test('questions settled on the recommended answer are named, clipped and counted
   assert.equal(/Nobody answered/.test(runEventText(ENDED(), FACTS({ resultFile: 'report.md', assumed: ['x'] }))), false);
 });
 
+test('a sequence that builds on assumptions says so, and a stop on open points names them too', () => {
+  const PLANNED = { kind: 'sequence-planned', sequenceId: 'seq_1', title: 'Team accounts', assumed: ['Invite links last 14 days.'] };
+  const named = ['Nobody answered this question, so the plans use the recommended answer. Tell the person:', '- Invite links last 14 days.'];
+  assert.deepEqual(runEventText(PLANNED).split('\n').slice(0, -1),
+    ['[worca event] run sequence seq_1 "Team accounts" has its plans, and the runs that build them are queued.', ...named]);
+  assert.equal(runEventNotice(PLANNED), 'Run sequence "Team accounts" builds its plans');
+  assert.notEqual(wakeKey('ask_1', PLANNED), wakeKey('ask_1', { kind: 'sequence-stopped', sequenceId: 'seq_1' }), 'a later stop does not replace it');
+  const stop = runEventText({ kind: 'sequence-stopped', sequenceId: 'seq_1', title: 'Team accounts', grow: true, text: 'It waits.', assumed: PLANNED.assumed });
+  assert.deepEqual(stop.split('\n').slice(1, -1), ['Its card offers the answers; only the person decides.', ...named]);
+});
+
 test('no open plan, no line', () => {
   const text = runEventText(ENDED(), FACTS({ resultFile: PLAN_INDEX_FILE, planIndex: true, openPlans: [] }));
   assert.ok(!/open points/.test(text));
