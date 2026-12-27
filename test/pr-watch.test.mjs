@@ -1312,7 +1312,6 @@ test('collectTriggers: a failing check still fires when a same-named run of anot
   assert.equal(t.failures.length, 1);
 });
 
-// A check run's provenance as the snapshot flattens it (ghPrWatchSnapshot): the #2032 pair, older failure then newer pass.
 const exec = (id, conclusion, suite, createdAt, extra = {}) => ({ type: 'check', databaseId: id, name: 'Linked issue', status: 'COMPLETED', conclusion,
   isRequired: false, runEvent: 'pull_request_target', workflowName: 'PR context', workflowId: 430088458, suiteId: suite, runCreatedAt: createdAt, ...extra });
 const OLD = '2026-12-21T08:40:22Z';

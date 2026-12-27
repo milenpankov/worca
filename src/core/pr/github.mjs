@@ -31,10 +31,6 @@ const workflowOf = (c) => c?.workflowName || c?.checkSuite?.workflowRun?.workflo
 const cancelled = (c) => String(c?.conclusion || '').toUpperCase() === 'CANCELLED';
 const checkStamp = (c) => Date.parse(c.startedAt || c.completedAt || c.createdAt || '');
 const stampMs = (t) => { const ms = typeof t === 'string' && t ? Date.parse(t) : NaN; return Number.isFinite(ms) && ms > 0 ? ms : null; };
-// When a CheckRun's latest execution began: its own start (a re-run of an older run starts late), else, for a completed
-// run with no start, its completion; never before its workflow run's creation. The start, not the completion, so an
-// older run that began before the newer one was created is replaced even when it finished after (overlapping runs).
-// null for a run not started yet: a queued run may be a re-run of the older workflow run, so it is never replaced.
 function lastRanMs(c, p) {
   const started = stampMs(c.startedAt);
   if (started != null) return Math.max(started, p.createdAtMs);
@@ -44,9 +40,6 @@ function lastRanMs(c, p) {
 
 const provId = (x) => (typeof x === 'string' ? x : typeof x === 'number' && Number.isFinite(x) ? String(x) : '');
 
-// Where a CheckRun came from, when GitHub said so in full: its Actions workflow id, the event that ran it, its check
-// suite (one per workflow run) and that run's creation. The snapshot's flattened fields first, else the nested
-// GraphQL checkSuite. null for a StatusContext, another app's check run, or any missing or unreadable part.
 export function checkProvenance(c) {
   if (!c || typeof c !== 'object' || Array.isArray(c)) return null;
   if (c.__typename === 'StatusContext' || !(c.__typename === 'CheckRun' || c.type === 'check')) return null;
@@ -61,10 +54,6 @@ export function checkProvenance(c) {
   return { workflowId, event, suiteId, createdAtMs };
 }
 
-// Two rules. A: within one (workflow id, event, name) identity, an entry is dropped when an entry of another suite
-// was created strictly later than this one last ran: the newest execution decides, whatever its conclusion. Entries
-// without full provenance take no part, so a push and a pull_request run are never told apart without it.
-// B: a CANCELLED run a later run of the same check superseded is dropped, as GitHub's merge box hides it.
 export function latestChecks(items) {
   const all = Array.isArray(items) ? items : [];
   const byIdentity = new Map();
@@ -140,13 +129,10 @@ const ACTIONS_JOB_RE = /\/actions\/runs\/\d+\/job\/(\d+)(?:[/?#]|$)/;
 const isCheckRun = (c) => !!c && typeof c === 'object' && c.__typename !== 'StatusContext' && (c.__typename === 'CheckRun' || c.type === 'check');
 const actionsJobId = (c) => (isCheckRun(c) && typeof c.detailsUrl === 'string' ? ACTIONS_JOB_RE.exec(c.detailsUrl)?.[1] || null : null);
 
-// gh pr view's items hold a pair only provenance can settle: two Actions check runs of one workflow name and check
-// name whose classes differ. When every run of a name counts alike, dropping one cannot change the verdict.
 export function needsCheckProvenance(items) {
   return provenanceCandidates(items).size > 0;
 }
 
-// The Actions job ids of every check run in such a pair: the runs a provenance read must cover.
 function provenanceCandidates(items) {
   const out = new Set();
   if (!Array.isArray(items)) return out;
@@ -164,8 +150,6 @@ function provenanceCandidates(items) {
   return out;
 }
 
-// A check run's provenance never changes, so a read answer is kept by repository and job id: a PR whose pair stays
-// listed is read once, and a failed later read still has the earlier answer. Bounded, least recently used out first.
 const PROVENANCE_CACHE_MAX = 2000;
 const provenanceCache = new Map();
 export const clearProvenanceCache = () => provenanceCache.clear();
@@ -175,7 +159,6 @@ const completeProvenance = (n) => {
     && typeof run.event === 'string' && !!run.event && stampMs(run.createdAt) != null;
 };
 
-// gh pr view's items with each Actions check run's provenance copied on, joined by job id (byJobId: databaseId -> node).
 export function withCheckProvenance(items, byJobId) {
   const list = Array.isArray(items) ? items : [];
   if (!(byJobId instanceof Map) || !byJobId.size) return list.slice();
@@ -281,12 +264,10 @@ const ghWatchFailure = (r) => {
 const pageOk = (p) => p && typeof p.hasNextPage === 'boolean'
   && (!p.hasNextPage || (typeof p.endCursor === 'string' && p.endCursor));
 
-// Never the workflow run's id: Watch never re-runs a check.
 const CHECK_SUITE_FIELDS = 'checkSuite{databaseId workflowRun{event createdAt workflow{databaseId name}}}';
 const BASE_TARGET = `target{oid ... on Commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion startedAt completedAt ${CHECK_SUITE_FIELDS}} ... on StatusContext{context state createdAt}}}}}}`;
 const WATCH_QUERY = `query PrWatch($owner:String!,$repo:String!,$number:Int!,$headRef:String!,$contextsCursor:String,$threadsCursor:String,$commentsCursor:String,$reviewsCursor:String,$withContexts:Boolean!,$withThreads:Boolean!,$withComments:Boolean!,$withReviews:Boolean!,$withBase:Boolean!){repository(owner:$owner,name:$repo){pullRequest(number:$number){url state headRefName headRefOid baseRefName baseRefOid mergeable author{login} statusCheckRollup{contexts(first:100,after:$contextsCursor) @include(if:$withContexts){nodes{__typename ... on CheckRun{databaseId name status conclusion startedAt completedAt detailsUrl isRequired(pullRequestNumber:$number) ${CHECK_SUITE_FIELDS}} ... on StatusContext{context state createdAt targetUrl isRequired(pullRequestNumber:$number)}} pageInfo{hasNextPage endCursor}}} reviewThreads(first:100,after:$threadsCursor) @include(if:$withThreads){nodes{id isResolved comments(first:100){nodes{databaseId body author{login} authorAssociation} pageInfo{hasNextPage endCursor}}} pageInfo{hasNextPage endCursor}} issueComments:comments(first:100,after:$commentsCursor) @include(if:$withComments){nodes{databaseId body createdAt lastEditedAt updatedAt isMinimized author{login} authorAssociation} pageInfo{hasNextPage endCursor}} reviews(first:100,after:$reviewsCursor) @include(if:$withReviews){nodes{databaseId body state author{login} authorAssociation} pageInfo{hasNextPage endCursor}} baseRef @include(if:$withBase){compare(headRef:$headRef){behindBy} ${BASE_TARGET}}}}}`;
 const BASE_CHECKS_QUERY = `query PrBaseChecks($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){baseRefName baseRef{${BASE_TARGET}}}}}`;
-// gh pr view's statusCheckRollup items lack provenance: the PR head's check runs with only that.
 const PROVENANCE_QUERY = `query PrCheckProvenance($owner:String!,$repo:String!,$number:Int!,$cursor:String){repository(owner:$owner,name:$repo){pullRequest(number:$number){commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100,after:$cursor){nodes{... on CheckRun{databaseId ${CHECK_SUITE_FIELDS}}} pageInfo{hasNextPage endCursor}}}}}}}}}`;
 const COMMENTS_QUERY = `query PrWatchComments($threadId:ID!,$commentsCursor:String){node(id:$threadId){... on PullRequestReviewThread{comments(first:100,after:$commentsCursor){nodes{databaseId body author{login} authorAssociation} pageInfo{hasNextPage endCursor}}}}}`;
 
@@ -330,8 +311,6 @@ export function createGithubPr({ run, ghRead, ghWrite, ghUsable, hasGh }) {
     return { base: pr?.baseRefName || null, failing: pr ? baseChecks(pr.baseRef).failing : [] };
   }
 
-  // The PR head's check runs by job id with their provenance. Up to 5 pages; a failed later page keeps what was read.
-  // null for a URL that is no github.com PR, or a failed or malformed first page.
   async function checkProvenanceRead({ projectDir, prUrl }) {
     try {
       const p = parseGithubPrUrl(prUrl, { lenient: true });
@@ -351,8 +330,6 @@ export function createGithubPr({ run, ghRead, ghWrite, ghUsable, hasGh }) {
     } catch { return null; }
   }
 
-  // Annotated only when a pair needs it. Job ids read before come from the cache; only a new one costs a read. A failed
-  // read keeps the cached answers and leaves the rest as they are, never worse than without the read.
   async function withProvenanceIfNeeded(items, { projectDir, prUrl }) {
     const ids = provenanceCandidates(items);
     if (!ids.size) return items;

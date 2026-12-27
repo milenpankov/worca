@@ -151,7 +151,6 @@ test('enrichPipelinesPr stores the CI verdict read through the real findPrForBra
   assert.equal(readPrState(id).checks.failed, 3);
 });
 
-// The #2032 pair as gh pr view prints it, and the provenance read that proves the failure superseded.
 const ACT = (job) => `https://github.com/up/repo/actions/runs/1/job/${job}`;
 const pairRollup = [
   { __typename: 'CheckRun', name: 'Linked issue', workflowName: 'PR context', status: 'COMPLETED', conclusion: 'FAILURE', detailsUrl: ACT(156644188714) },

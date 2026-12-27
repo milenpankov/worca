@@ -247,9 +247,7 @@ test('prBaseOf: one gh pr view names the branch a GitHub PR merges into; a failu
   assert.deepEqual(await prBaseOf({}), { ok: false, reason: 'failed' });
 });
 
-// Supersession by provenance (D1–D4): an Actions check run's (workflow id, event, name) identity, in a newer suite.
 const LIVE = { wf: 430088458, event: 'pull_request_target' };
-// An option given as `undefined` stays missing (a default would hide it).
 const act = (name, conclusion, opts = {}) => {
   const { suite, createdAt, status = 'COMPLETED', nested = true, workflowName = 'PR context', id } = opts;
   const wf = 'wf' in opts ? opts.wf : LIVE.wf;
@@ -308,7 +306,6 @@ test('latestChecks: a newer genuine failure stays failing; the older pass stops 
 });
 
 test('latestChecks: a re-run of the OLDER workflow run that ran after the newer one was created is not superseded', () => {
-  // GitHub keeps a run's suite and createdAt across attempts: Re-run on R1 puts a new check run into S1.
   for (const nested of [true, false]) {
     const rerun = (o) => ({ ...act('Linked issue', 'FAILURE', { suite: 1, createdAt: T('08:40:00'), nested }), ...o });
     const newer = act('Linked issue', 'SUCCESS', { suite: 2, createdAt: T('22:34:00'), nested });
@@ -319,7 +316,6 @@ test('latestChecks: a re-run of the OLDER workflow run that ran after the newer 
     }
     const running = { ...act('Linked issue', null, { suite: 1, createdAt: T('08:40:00'), nested, status: 'IN_PROGRESS' }), startedAt: T('23:00:00') };
     assert.equal(rollupChecks([running, newer]).state, 'pending', `a running re-run, start only (nested=${nested})`);
-    // Ran before the newer run was created: still superseded.
     const before = rerun({ startedAt: T('08:40:30'), completedAt: T('08:41:00') });
     assert.deepEqual(latestChecks([before, newer]), [newer], `ran before (nested=${nested})`);
     const queued = act('Linked issue', null, { suite: 2, createdAt: T('22:34:00'), nested, status: 'QUEUED' });
@@ -333,7 +329,6 @@ test('latestChecks: overlapping runs: an older run that started before the newer
     const newer = { ...act('Linked issue', 'SUCCESS', { suite: 2, createdAt: T('02:00:00'), nested }), startedAt: T('02:01:00'), completedAt: T('02:10:00') };
     assert.deepEqual(latestChecks([old, newer]), [newer], `nested=${nested}`);
     assert.equal(rollupChecks([old, newer]).state, 'passing', `nested=${nested}`);
-    // Queued until after the newer run was created: no proof it is not a re-run, so the failure still counts.
     const late = { ...old, startedAt: T('02:30:00') };
     assert.equal(rollupChecks([late, newer]).state, 'failing', `started late (nested=${nested})`);
   }
@@ -433,7 +428,7 @@ test('baseChecks: a superseded base failure is not failing; push and pull_reques
 });
 
 test('checkProvenance: reads the flattened or nested shape, null on anything partial or odd', async () => {
-  const { checkProvenance } = await import('../src/core/git-info.mjs');
+  const { checkProvenance } = await import('../src/core/pr/github.mjs');
   const want = { workflowId: '430088458', event: 'pull_request_target', suiteId: '9', createdAtMs: Date.parse(T('01:00:00')) };
   assert.deepEqual(checkProvenance(act('x', 'SUCCESS', { suite: 9, createdAt: T('01:00:00') })), want);
   assert.deepEqual(checkProvenance(act('x', 'SUCCESS', { suite: 9, createdAt: T('01:00:00'), nested: false })), want);
@@ -444,7 +439,6 @@ test('checkProvenance: reads the flattened or nested shape, null on anything par
   }
 });
 
-// The gh pr view paths (D5, D6): the #2032 pair as gh prints it, and the provenance read that annotates it.
 const JOB = (run, job) => `https://github.com/acme/app/actions/runs/${run}/job/${job}`;
 const ghRun = (name, conclusion, extra = {}) => ({ __typename: 'CheckRun', name, workflowName: 'PR context', status: 'COMPLETED', conclusion,
   startedAt: '2026-12-21T08:40:39Z', completedAt: '2026-12-21T08:41:00Z', ...extra });
@@ -459,7 +453,6 @@ const PROV_NODES = [provNode(156644188714, 137155543995, '2026-12-21T08:40:22Z')
 const provAnswer = (nodes = PROV_NODES, pageInfo = { hasNextPage: false, endCursor: null }) => ok(JSON.stringify({ data: { repository: { pullRequest: {
   commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { nodes, pageInfo } } } }] } } } } }));
 const queryOf = (args) => String(args[3] || '').replace(/^query=/, '');
-/** A gh stub: `pr view` answers `view` (a function of the fields), the base read answers no failing checks, the provenance read `prov()`. */
 const ghStub = ({ view, prov = () => provAnswer() }) => {
   const calls = [];
   gitInfo.setRunner(async (cmd, args) => {
@@ -483,7 +476,6 @@ const viewOf = (rollup) => () => ok(JSON.stringify({ number: 2032, state: 'OPEN'
   mergeStateStatus: 'CLEAN', reviewDecision: null, statusCheckRollup: rollup }));
 
 test('ghPrChecks: one gh pr view and the base read; no provenance read without a candidate', async () => {
-  // Same name, both passing (a push + pull_request pair): one class, no candidate.
   const twins = [ghRun('build', 'SUCCESS', { detailsUrl: JOB(1, 1) }), ghRun('build', 'SUCCESS', { detailsUrl: JOB(2, 2) }), ghRun('lint', 'FAILURE', { detailsUrl: JOB(3, 3) })];
   const s = ghStub({ view: viewOf(twins) });
   const r = await ghPrChecks({ projectDir: '/p', prUrl: PR2032 });
@@ -553,7 +545,6 @@ test('ghPrChecks: provenance read once per job; a later failed read keeps the ea
   fail = true;
   assert.equal((await ghPrChecks({ projectDir: '/p', prUrl: PR2032 })).checks.state, 'passing', 'a failing read is never needed for known jobs');
   assert.equal(provReads(), 1);
-  // A third execution (a new job id) needs a read; when it fails, the cached pair still settles the older failure.
   rollup = [...PAIR, ghRun('Linked issue', 'FAILURE', { startedAt: '2026-12-22T09:00:00Z', detailsUrl: JOB(51000000000, 158000000000) })];
   const r = await ghPrChecks({ projectDir: '/p', prUrl: PR2032 });
   assert.equal(provReads(), 2, 'the new job was asked for');
@@ -566,7 +557,6 @@ test('findPrForBranch withVerdict, recorded URL: the #2032 pair reads passing; o
   assert.deepEqual(pr.verdict.checks, { state: 'passing', total: 20, failed: 0, pending: 0 });
   assert.equal(s.views(), 1);
   assert.deepEqual(s.apis(), ['query PrCheckProvenance']);
-  // A failed provenance read: today's verdict.
   gitInfo.reset();
   ghStub({ view: viewOf(PAIR), prov: () => ({ ok: false, code: 1, stdout: '', stderr: 'boom' }) });
   assert.equal((await findPrForBranch({ projectDir: '/p', head: 'feat/x', prUrl: PR2032, withVerdict: true })).verdict.checks.state, 'failing');
@@ -587,7 +577,7 @@ test('findPrForBranch withVerdict, branch-list path (ghPrVerdict): the #2032 pai
 });
 
 test('needsCheckProvenance / withCheckProvenance', async () => {
-  const { needsCheckProvenance, withCheckProvenance } = await import('../src/core/git-info.mjs');
+  const { needsCheckProvenance, withCheckProvenance } = await import('../src/core/pr/github.mjs');
   assert.equal(needsCheckProvenance(PAIR), true);
   assert.equal(needsCheckProvenance(PAIR.slice(1)), false, 'no pair');
   const pair = (a, b, extra = {}) => [ghRun('x', a, { detailsUrl: JOB(1, 11), ...extra }), ghRun('x', b, { detailsUrl: JOB(2, 22), ...extra })];

@@ -328,7 +328,6 @@ export function persistPrState(pipelineId, pr) {
         wasChecks = v?.checks || null;
       } catch {}
       const sig = (c) => (c ? [c.state, c.total, c.failed, c.pending].join('|') : '');
-      // Other checks (a superseded failure dropped on a later read) change the chip too: an open card refetches.
       changed = !was || was.pr_url !== pr.url || (was.pr_state ?? 'OPEN') !== (pr.state ?? 'OPEN')
         || (!!pr.verdict && !!pr.verdict.draft !== wasDraft)
         || (!!pr.verdict?.checks && sig(pr.verdict.checks) !== sig(wasChecks));
