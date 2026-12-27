@@ -582,6 +582,38 @@ test('Plan again hands the new run every earlier answer and the points the last 
   assert.equal(JSON.parse(memberRow(made.id, 1).request).prompt, 'Build Plan: Team accounts', 'the stored request is unchanged');
 });
 
+test('Retry after a planning run that ended without an index still hands on what the run before it left open', async () => {
+  const made = makeGrowing();
+  const plan1 = ran(made, 1, 'done');
+  setGrow(made.id, OPEN);
+  const readPlanIndex = async (run) => (run === plan1 ? indexWith({ open: [{ plan: 'p1t1', what: 'Who pays for a seat?' }] })(run) : { ok: false, error: 'none' });
+  const again = (now) => retryMember(made.id, { now, resume: noResume, deps: { ...TAKES_PLANS, readPlanIndex } });
+  assert.equal((await again(T0 + MIN)).ok, true);
+  const ticket = memberRow(made.id, 1).ticket_id;
+  const plan2 = nextPid();
+  seedPipelineRow({ id: plan2, projectKey: KEY, title: 'run 1 again', status: 'error', startedAt: new Date(T0).toISOString() });
+  markTicketFired(ticket, { pipelineId: plan2, now: T0 + MIN });
+  noteMemberPipeline(ticket, plan2);
+  await answered(plan2, 'How long is an invite good for?', '14 days');
+  const r = await again(T0 + 2 * MIN);
+  assert.equal(r.ok, true, r.error);
+  const { prompt } = ticketOf(made.id, 1).request;
+  assert.match(prompt, /14 days/);
+  assert.match(prompt, /- Invites: Who pays for a seat\?\n$/);
+  assert.match(prompt, /skip one that an answer above settles/);
+});
+
+test('an approval of the earlier plans does not count for the new ones', async () => {
+  const made = makeGrowing();
+  const plan1 = ran(made, 1, 'done');
+  await writeStepQuestions(plan1, 'x:n_ok', 1, { agentKey: 'planSweep', nodeId: 'n_ok', questions: { kind: 'form', form: 'approve-plans', version: 1, title: 'Approve the plans' }, answers: { kind: 'form', form: 'approve-plans', version: 1, values: { decision: 'approve' } } });
+  setGrow(made.id, OPEN);
+  assert.equal((await retryMember(made.id, { now: T0 + MIN, resume: noResume, deps: { ...TAKES_PLANS, readPlanIndex: indexWith({}) } })).ok, true);
+  const { prompt } = ticketOf(made.id, 1).request;
+  assert.match(prompt, /Form `approve-plans`/);
+  assert.match(prompt, /an approval of the earlier plans does not approve new ones, so still ask for it/);
+});
+
 test('Plan again with nothing answered, and an index that cannot be read, keeps the request as it was', async () => {
   const made = makeGrowing();
   ran(made, 1, 'done');

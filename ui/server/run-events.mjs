@@ -107,6 +107,8 @@ function gateOf(threadId, event, origin) {
     if (event.status === 'stopped' && event.by === 'person') return 'person';
   } else if (event.kind === 'sequence-stopped') {
     if (event.reason === 'stopped' && event.by === 'person') return 'person';
+  } else if (event.kind === 'sequence-planned') {
+    if ((readRunSequence(event.sequenceId)?.state ?? 'canceled') === 'canceled') return 'canceled';
   } else if (event.kind === 'sequence-ended') {
     if (readRunSequence(event.sequenceId)?.state !== 'done') return 'canceled';
   }
@@ -395,7 +397,8 @@ function runQuestionResolved(entry, pq, { reason, by = null, payload = null } = 
 }
 
 return {
-  carded, runFollowerEvent, startRunEventTurn, runEventsSlotFreed, startRunEventListeners, wakeSequenceStop, wakeSequenceEnd, postOpenQuestion,
+  carded, runFollowerEvent, startRunEventTurn, runEventsSlotFreed, startRunEventListeners, wakeSequenceStop, wakeSequencePlanned, wakeSequenceEnd,
+  postOpenQuestion,
   runQuestionResolved,
 };
 }

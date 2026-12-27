@@ -141,7 +141,7 @@ test('the three planning prompts', async () => {
       }
     } },
     { name: "Sweep settles a question that has a recommended answer and leaves open only what no plan can be built without", run: () => {
-      for (const s of ['With eight or fewer, ask them all and assume nothing', 'A question you could not ask, because it was past the eight or asking is not enabled, and that has a recommended answer is settled on that answer', 'one full sentence that names both the subject and the answer', '`## Assumptions`', '`sweep.assumed`',
+      for (const s of ['With eight or fewer, ask them all and assume nothing', 'A question you could not ask, because it was past the eight, asking is not enabled or an answer raised it, and that has a recommended answer is settled on that answer', 'one full sentence that names both the subject and the answer', 'or an answer raised it', 'also a minor one', '`## Assumptions`', '`sweep.assumed`',
         'Only a point that no plan can be built without stays open', 'in this run or in an earlier planning run the task lists']) {
         assert.ok(sweep.includes(s), s);
       }

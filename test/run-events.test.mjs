@@ -117,9 +117,9 @@ test('the open-plans line: titles clipped to 80, at most 12 named, the count is 
 test('questions settled on the recommended answer are named, clipped and counted, only with an index', () => {
   const lines = (assumed) => runEventText(ENDED(), FACTS({ resultFile: PLAN_INDEX_FILE, planIndex: true, assumed })).split('\n').slice(3, -1);
   assert.deepEqual(lines(['Invite links last 14 days.']),
-    ['Nobody answered this question, so the plans use the recommended answer. Tell the person:', '- Invite links last 14 days.']);
+    ['Nobody answered this question, so the plans use the recommended answer. Always reply, and list each one for the person, whatever the sentence limit says:', '- Invite links last 14 days.']);
   const many = lines(Array.from({ length: 14 }, (_, i) => `Point ${i} ${'x'.repeat(300)}`));
-  assert.equal(many[0], 'Nobody answered these questions, so the plans use the recommended answer. Tell the person:');
+  assert.equal(many[0], 'Nobody answered these questions, so the plans use the recommended answer. Always reply, and list each one for the person, whatever the sentence limit says:');
   assert.equal(many.length, 14);
   assert.ok(many.slice(1, 13).every((l) => l.length <= 162));
   assert.equal(many[13], '- and 2 more, under "Assumptions" in the plans');
@@ -128,7 +128,7 @@ test('questions settled on the recommended answer are named, clipped and counted
 
 test('a sequence that builds on assumptions says so, and a stop on open points names them too', () => {
   const PLANNED = { kind: 'sequence-planned', sequenceId: 'seq_1', title: 'Team accounts', assumed: ['Invite links last 14 days.'] };
-  const named = ['Nobody answered this question, so the plans use the recommended answer. Tell the person:', '- Invite links last 14 days.'];
+  const named = ['Nobody answered this question, so the plans use the recommended answer. Always reply, and list each one for the person, whatever the sentence limit says:', '- Invite links last 14 days.'];
   assert.deepEqual(runEventText(PLANNED).split('\n').slice(0, -1),
     ['[worca event] run sequence seq_1 "Team accounts" has its plans, and the runs that build them are queued.', ...named]);
   assert.equal(runEventNotice(PLANNED), 'Run sequence "Team accounts" builds its plans');

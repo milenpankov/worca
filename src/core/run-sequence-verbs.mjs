@@ -107,7 +107,12 @@ const plansAgain = (f, stop) => Boolean(f.grow) && f.members.some((m) => m.posit
 
 async function earlierPlanning(member, deps) {
   const runs = [...new Set([...member.attempts, member.run].filter(Boolean))];
-  const last = member.run ? await (deps?.readPlanIndex || readPlanIndex)(member.run).catch(() => null) : null;
+  const read = deps?.readPlanIndex || readPlanIndex;
+  let last = null;
+  for (const run of [...runs].reverse()) {
+    last = await read(run).catch(() => null);
+    if (last?.ok) break;
+  }
   return earlierPlanningBlock(runs, last);
 }
 

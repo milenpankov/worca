@@ -329,6 +329,14 @@ test('a planning run\'s assumptions reach the chat: when the builds start, and w
   assert.ok(held.includes(line), held.join('\n'));
 });
 
+test('a sequence canceled before the chat was free is not announced as building', async () => {
+  await idle();
+  const g = growing({ ...GROW, state: 'done', plans: 1 });
+  getDb().prepare('UPDATE run_sequences SET canceled_at = ? WHERE id = ?').run(new Date().toISOString(), g.id);
+  assert.deepEqual(await wake.wakeSequencePlanned({ type: 'grown', id: g.id, threadId: g.thread.id, assumed: ['Seats are free.'] }), { skipped: 'canceled' });
+  assert.equal(wakes(g.thread.id).length, 0);
+});
+
 test('a growing sequence\'s planning run that failed wakes as its planning run, no Skip; the ended wake counts build runs only', async () => {
   await idle();
   const s = growing(GROW);

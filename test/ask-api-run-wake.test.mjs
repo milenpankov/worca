@@ -546,7 +546,7 @@ test('M2: an ended run that wrote a plan index: the woken text names it, the ope
     const widget = 'A widget can list the plans, each row opening its file, with one button that carries that proposal.';
     const tail = [
       '1 of its plans have open points: Invites. Tell the person before you offer to build.',
-      'Nobody answered this question, so the plans use the recommended answer. Tell the person:',
+      'Nobody answered this question, so the plans use the recommended answer. Always reply, and list each one for the person, whatever the sentence limit says:',
       '- Only admins change roles.',
       'Files: plans.json (index), p2t1-plan.md (plan), p1t1-plan.md (plan)',
     ];
