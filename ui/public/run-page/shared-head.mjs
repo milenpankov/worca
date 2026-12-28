@@ -82,6 +82,7 @@ export function createSharedHead({ deps }) {
     const group = routeGroupOf(home, { sourceBranch: source, histOf });
     const prExempt = knownPrExempt((rec && rec.id) || pipelineId);
     const prAuto = knownPrAuto((rec && rec.id) || pipelineId);
+    const mergedIn = m && m.pr && m.pr.inBase && rec && rec.inBase ? rec.inBase.base : '';
     return {
       m, mode, gitChrome, folder, canTry, tryIt, kept, level: currentLevel(),
       workspace: ws ? { members: histWsMembers(rec).map((x) => ({
@@ -100,7 +101,8 @@ export function createSharedHead({ deps }) {
       mock: !!(rec && rec.mock),
       canCreatePr: !!rec && prExempt !== 'verify' && histPrEligible(rec) && !(own && open) && !recHasNoRemote(rec),
       noRemote: !!rec && recHasNoRemote(rec),
-      push: !!rec && !!rec.sameAsSource && rec.target !== 'workspace' && rec.mergeBack?.merged === true && !!rec.sourceBranch,
+      mergedIn,
+      push: !mergedIn && !!rec && !!rec.sameAsSource && rec.target !== 'workspace' && rec.mergeBack?.merged === true && !!rec.sourceBranch,
       notMergedBack: !!rec && !!rec.sameAsSource && rec.mergeBack?.merged === false,
       notMergedWhy: notMergedWhyOf(rec),
       pushState: (rec && rec.push) || null,

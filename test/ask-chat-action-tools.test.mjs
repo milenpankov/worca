@@ -23,6 +23,7 @@ const ROWS = {
   aaaa0010: row('aaaa0010', 'done', { branch: JSON.stringify({ feature: 'worca-cc/h-10', source: 'main', sameAsSource: true, mergeBack: { merged: true } }) }),
   aaaa0011: row('aaaa0011', 'done', { branch: JSON.stringify({ feature: 'worca-cc/h-11', source: 'main', sameAsSource: true, mergeBack: { merged: false, kind: 'diverged' } }) }),
   aaaa0012: row('aaaa0012', 'done', { branch: JSON.stringify({ feature: 'worca-cc/h-12', source: 'main', branchKept: false, branchDeleted: { reason: 'unchanged', at: '2026-10-01T00:00:00Z' } }) }),
+  aaaa0013: row('aaaa0013', 'done', { branch: JSON.stringify({ feature: 'worca-cc/h-13', source: 'feat/a', sameAsSource: true, mergeBack: { merged: true } }) }),
 };
 const LIVE = '0b9b6c1e-3c62-4e8b-9d6e-2f6f0f6a1c11';
 const APPLIED = 'worca applies this right after this call: a receipt card in the chat confirms it, or a notice says why not — do not restate its values. Only your own turn\'s call is applied; a sub-agent\'s call is recorded as not applied.';
@@ -40,6 +41,7 @@ function tools({ pin = null, composer = false } = {}) {
       },
     },
     prState: (id) => (id === 'aaaa0005' ? { url: 'https://x/pull/9' } : null),
+    inBase: async (r) => (r.id === 'aaaa0013' ? { base: 'main' } : null),
     resumeBlocker: (r) => (r.id === 'aaaa0004' ? 'the run reached its cost limit ($5.00) — ask the user to press Resume on the run\'s card beside the chat to confirm' : null),
     directionMaxChars: 50,
   };
@@ -137,6 +139,7 @@ test('run controls: refuse what the row shows, pass a live run id through, and o
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0001' }), { ok: false, error: 'the run is running; a pull request is for a finished run' });
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0007' }), { ok: false, error: 'the run has no feature branch' });
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0012' }), { ok: false, error: 'the run has no feature branch' }, 'its branch was dropped as unchanged');
+      assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0013' }), { ok: false, error: "the run's work is already in main: there is nothing left for a pull request" }, 'neither a pull request nor a push');
       assert.equal((await call('propose_pull_request', { runId: 'aaaa0008' })).ok, true, 'a workspace run keeps its branches per member');
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0010' }), { ok: false, error: 'the run\'s work is already on main: offer to push main instead of a pull request' });
       assert.equal((await call('propose_pull_request', { runId: 'aaaa0011' })).ok, true, 'not merged back: its own branch opens a PR');

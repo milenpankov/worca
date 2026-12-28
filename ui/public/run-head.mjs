@@ -289,6 +289,7 @@ export function prRef(pr) {
 }
 
 export function landingOf(f) {
+  if (f && f.mergedIn) return f.mergedIn;
   const g = f && f.group;
   if (g && (g.buildsOn || g.buildsOn === null)) return g.root || '';
   if (!g && f && f.groupPending) return '';
@@ -370,7 +371,7 @@ export function routeEnds(f) {
   const live = isLive(m);
   const ended = !live && (m.state === 'failed' || m.state === 'stopped' || !!f.kept);
   const pr = !live && f.pr && f.pr.url ? f.pr : null;
-  const merged = upper(pr) === 'MERGED' || (!pr && m.state === 'merged' && !(g && g.buildsOn !== false) && !(!g && f.groupPending));
+  const merged = upper(pr) === 'MERGED' || (!live && !!(f && f.mergedIn)) || (!pr && m.state === 'merged' && !(g && g.buildsOn !== false) && !(!g && f.groupPending));
   return { live, ended, merged };
 }
 

@@ -75,3 +75,12 @@ test('cached per (head, base): a second call runs no merge-base', async () => {
   assert.equal(calls.filter((c) => c === 'merge-base').length, first, 'no new merge-base on a cache hit');
   assert.ok(first >= 1);
 });
+
+test('a recorded commit answers without its branch; one git does not hold is unknown', async () => {
+  const commit = g('rev-parse', 'worca-cc/slice-1');
+  const ask = (over) => workInBase({ repoDir: repo, commit, source: 'dev', startSha: start, ...over });
+  assert.deepEqual(await ask({}), { base: 'dev' });
+  assert.equal(await ask({ commit: start }), null, 'the run added nothing');
+  assert.equal(await ask({ commit: '1'.repeat(40) }), null);
+  assert.equal(await ask({ source: 'worca-cc/no-such-branch' }), null);
+});

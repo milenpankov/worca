@@ -627,6 +627,16 @@ test('route: a run merged into the branch of the run before it does not read as 
   assert.equal(lands({ group: FEATURE({ buildsOn: false }) }), 'Merged here', 'a run on the base itself does');
 });
 
+test('route: work that reached the main line without a pull request lands there, not on the branch the run started from', () => {
+  const landed = { m: M('merged', { pr: { id: 'merged', inBase: true } }), ...RUN2, mergedIn: 'dev', canCreatePr: false };
+  for (const facts of [{}, { group: FEATURE() }, { groupPending: true }]) {
+    const r = shape(routeModel(F({ ...landed, ...facts })));
+    assert.deepEqual([r.rows.at(-1), r.fold], [['target', 'merged', 'dev', 'Merged here'], ['merged', 'Merged into dev']], JSON.stringify(facts));
+  }
+  const h = headModel(F(landed));
+  assert.deepEqual([h.key, h.cta], ['merged', null]);
+});
+
 test('route: a feature run built on Run 1\'s branch never reads "Merged into" that branch; dev is where it lands', () => {
   const prev = 'feat/command-summaries-in-chat-911';
   const texts = (r) => [...r.rows.flatMap((x) => [placeOf(x.place), say(x.second)]), r.fold ? say(r.fold.parts) : ''].join('|');

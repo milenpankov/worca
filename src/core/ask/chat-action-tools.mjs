@@ -110,6 +110,8 @@ export function chatActionToolFamily({ deps, SCHEMA, str, parseJson, UUID_RE, As
         if (row.target !== 'workspace') {
           const branch = parseJson(row.branch, null);
           if (!branch || !branch.feature || branch.branchDeleted) return { ok: false, error: 'the run has no feature branch' };
+          const landed = typeof ca.inBase === 'function' ? await ca.inBase(row) : null;
+          if (landed) return { ok: false, error: `the run's work is already in ${landed.base}: there is nothing left for a pull request` };
           if (branch.sameAsSource === true && branch.mergeBack?.merged !== false) {
             return { ok: false, error: branch.mergeBack?.merged === true
               ? `the run's work is already on ${branch.source}: offer to push ${branch.source} instead of a pull request`
