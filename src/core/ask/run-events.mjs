@@ -129,7 +129,7 @@ function assumedLines(list) {
   if (!assumed.length) return [];
   const named = assumed.slice(0, OPEN_NAMED_MAX).map((t) => `- ${clip(flat(t), ASSUMED_LINE_MAX)}`);
   const rest = assumed.length - named.length;
-  return [`Nobody answered ${assumed.length === 1 ? 'this question' : 'these questions'}, so the plans use the recommended answer. Always reply, and list each one for the person, whatever the sentence limit says:`,
+  return ['The plans assume the following, and the person has not confirmed it. Always reply, and list each point for the person, whatever the sentence limit says:',
     ...named, ...(rest > 0 ? [`- and ${rest} more, under "Assumptions" in the plans`] : [])];
 }
 

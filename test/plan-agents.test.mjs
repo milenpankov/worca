@@ -147,6 +147,13 @@ test('the three planning prompts', async () => {
       }
       assert.equal(sweep.includes('Whatever is still unsettled stays'), false);
     } },
+    { name: "Sweep never files work that no plan delivers as an assumption", run: () => {
+      for (const s of ['An answer that asks for new behaviour is a need of the task', 'run the coverage check again on it',
+        'Work that the task or an answer asks for and no plan delivers is never an assumption', 'leaves out something nobody asked for', "into `sweep.open` under that plan's id, never `null`",
+        'no assumption names work that was asked for and that no plan delivers']) {
+        assert.ok(sweep.includes(s), s);
+      }
+    } },
     { name: "no prompt names a workflow id, the word Shaper, or another agent's key", run: () => {
       const reg = loadAgentRegistry(undefined, { userAgentsDir: null, includePlugins: false });
       const keys = Object.keys(reg);
