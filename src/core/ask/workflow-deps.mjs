@@ -1,13 +1,14 @@
 import { join } from 'node:path';
 import { mkdir } from 'node:fs/promises';
 import { loadAgentRegistry } from '../agent-registry.mjs';
+import { loadScriptRegistry } from '../script-registry.mjs';
 import { listProjects, worcaHome } from '../projects.mjs';
 import { readWorkspace, workspaceMembers } from '../workspaces.mjs';
 import { listModels, resolveRunConfig } from '../config.mjs';
 import { mockEnabled } from '../claude-runner.mjs';
 import { assembleShape, ShapeError, cleanText, normalizeShape } from '../../shared/graph/assemble.mjs';
 import { fingerprintProject, fingerprintWorkspace } from '../auto/fingerprint.mjs';
-import { classifyTask, checkShapeModels, ClassifierError } from '../auto/classify.mjs';
+import { classifyTask, checkShapeModels, ClassifierError, AUTO_SKIPPED_AGENTS } from '../auto/classify.mjs';
 import { autoCandidates, findEquivalentWorkflow } from '../auto/match.mjs';
 import { openRepoLook, openWorkspaceRepoLook } from '../auto/repo-look.mjs';
 import { buildProposal, remapTunables } from '../auto/proposal.mjs';
@@ -47,7 +48,7 @@ export function proposalSummary(proposal) {
   const stages = (proposal?.order || []).map((id) => {
     const n = proposal.nodes?.[id] || {};
     const tune = [n.model, n.effort].filter(Boolean).join(' · ');
-    return `${n.label || id}${tune ? ` (${tune})` : ''}${n.fanOut ? ' ⤴' : ''}`;
+    return `${n.label || labelOf(id)}${tune ? ` (${tune})` : ''}${n.fanOut ? ' ⤴' : ''}`;
   });
   const loops = wires.filter((w) => w.loop && Number.isInteger(w.maxCycles)).map((w) => `${labelOf(w.from.node)} → ${labelOf(w.to.node)} (max ${w.maxCycles} cycles)`);
   return `stages: ${stages.join(' → ')}${loops.length ? `; loops: ${loops.join(', ')}` : ''}`;
@@ -91,8 +92,9 @@ export function modelsOfEngine(all, engine) {
 
 export async function revalidateWorkflowProposal({ shape, projectKey = null, workspaceId = null, warnings = [], costUsd = 0, fingerprint = '', models = null, registry = null, engine = null }) {
   const reg = registry || loadAgentRegistry();
+  const scripts = loadScriptRegistry({ agentKeys: Object.keys(reg) });
   const catalog = models || modelsOfEngine(await listModels(''), engine);
-  const built = assembleShape(shape, { registry: reg, humanInLoop: true });
+  const built = assembleShape(shape, { registry: reg, scripts, humanInLoop: true });
   const match = findEquivalentWorkflow(built.template, await autoCandidates());
   const ws = workspaceId ? await workspaceTarget(workspaceId) : null;
   const project = ws ? null : await projectByKey(projectKey);
@@ -113,7 +115,7 @@ export async function revalidateWorkflowProposal({ shape, projectKey = null, wor
   const proposal = buildProposal({
     round: 1, shape: built.shape, template,
     match: match ? { id: match.candidate.id, name: match.candidate.name } : null,
-    tunables, registry: reg, models: catalog,
+    tunables, registry: reg, scripts, models: catalog,
     warnings: [...(warnings || []), ...built.warnings], costUsd, fingerprint, ignoredProjectOverrides,
     isWorkspace: !!ws, members: ws ? ws.members.map((m) => m.projectName) : [],
   });
@@ -152,7 +154,7 @@ export function defaultWorkflowDeps({ threadId = null, signal = null, classify =
         const target = ws
           ? { workspaceId: ws.id, workspaceName: flat(ws.name, 120), projectKey: null, projectName: null }
           : { projectKey: project.key, projectName: flat(project.name, 120), workspaceId: null, workspaceName: null };
-        const registry = loadAgentRegistry();
+        const registry = Object.fromEntries(Object.entries(loadAgentRegistry()).filter(([k]) => !AUTO_SKIPPED_AGENTS.has(k)));
         const all = await listModels('');
         const models = modelsOfEngine(all, chatEngine);
         const fingerprint = ws

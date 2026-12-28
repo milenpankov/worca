@@ -1,6 +1,7 @@
 import { resolveModelEnv, bridgedModelInfo } from './config.mjs';
 import { SUBAGENT_AUTO, SUBAGENT_INHERIT, SUBAGENT_MODELS, EFFORTS, effectiveSubagentModel } from './model-env.mjs';
 import { renderDirectionsBlock } from './directions.mjs';
+import { runAnswersPromptBlock } from './run-answers.mjs';
 import { PASS_COMMENT_RULE_ON } from './comment-rule.mjs';
 import { basename, dirname, join } from 'node:path';
 import { runScratchDir, playwrightSocketsDir } from './run-manifest.mjs';
@@ -617,8 +618,7 @@ export function runOpts(ctx, { role, prompt, systemPrompt, allowedTools }) {
   return {
     cwd: ctx.projectDir,
     systemPrompt,
-    prompt: promptHeaderFor(ctx) + prompt
-      + questionsPromptBlock(ctx) + formRepairBlock(ctx) + directionsPromptBlock(ctx),
+    prompt: promptHeaderFor(ctx) + prompt + runAnswersPromptBlock(ctx) + questionsPromptBlock(ctx) + formRepairBlock(ctx) + directionsPromptBlock(ctx),
     resumeSessionId: ctx.resumeSessionId,
     allowedTools: allowed,
     tools: builtinToolsFor(allowed),
@@ -853,7 +853,7 @@ export function siblingsBlock(siblings, { code = true } = {}) {
     `${siblings.length} other implementer(s) are editing THIS SAME working tree right now, each on its own task:\n` +
     `${lines}\n\n` +
     `Hard rules:\n` +
-    `1. Edit ONLY the files your TASK file lists. If you need another file to make your step work, DO NOT touch it — record a deviation and stop that step. When your task's goal reaches another file, do not touch it either: name it, with the reason, in your final note and in the \`.reach.md\` file beside your TASK file, then finish the rest of the step.\n` +
+    `1. Edit ONLY the files your TASK file lists, and your own new test files. If you need another file to make your step work, DO NOT touch it — record a deviation and stop that step. When your task's goal reaches another file, do not touch it either: name it, with the reason, in your final note and in the \`.reach.md\` file beside your TASK file, then finish the rest of the step.\n` +
     `2. Run tests SCOPED to your task (the TASK file's verify command or your own test files). Do NOT run the full suite — siblings' in-progress red tests make it nondeterministic. Full-suite verification happens after the phase.\n` +
     `3. A failure in a file you do not own is a sibling's work in progress. Ignore it. Never edit or "fix" a sibling's file.\n` +
     `4. No tree-wide git operations: no stash, no checkout --, no reset, no clean, no add, no commit.\n`
@@ -877,7 +877,7 @@ export function implementerBody({ mode = 'implement', planPath, reviewPath, task
   }
   if (taskPath) {
     return (
-      `Implement the task below using TDD (red-green-refactor). The TASK file is a ` +
+      `Implement the task below, test first for every change that can plausibly break (see the agent's Tests section). The TASK file is a ` +
       `self-contained task and is AUTHORITATIVE — do exactly what it says and ` +
       `nothing outside its scope. The plan is reference/context only; you do NOT need to ` +
       `read the whole plan. When the task's goal reaches a file outside its list, do not edit that file, ` +
@@ -891,7 +891,7 @@ export function implementerBody({ mode = 'implement', planPath, reviewPath, task
     );
   }
   return (
-    `Implement the plan using TDD (red-green-refactor). Follow its contracts; deviate only if a contract ` +
+    `Implement the plan, test first for every change that can plausibly break (see the agent's Tests section). Follow its contracts; deviate only if a contract ` +
     `does not work at all. The plan's goal sets the reach: cover every place the goal governs that the plan ` +
     `missed, and list each one under Reach (see the agent's Recording section).\n\n` +
     `Plan: ${planPath}\n`
@@ -957,15 +957,15 @@ function joinPipeline(pipelineDir, name) {
   return join(String(pipelineDir || '').replace(/[\\/]+$/, ''), name);
 }
 
-export function renderAnswers(answers) {
+const NOT_ANSWERED = ' _(not answered: the first option was used, so this is not settled)_';
+
+export function renderAnswers(answers, { markUnanswered = false } = {}) {
   if (!Array.isArray(answers) || answers.length === 0) {
     return '_No clarifying questions were asked._\n';
   }
-  return (
-    answers
-      .map((a) => `- **Q:** ${String(a.question || '').trim()} — **A:** ${String(a.choice || '').trim()}`)
-      .join('\n') + '\n'
-  );
+  return answers
+    .map((a) => `- **Q:** ${String(a.question || '').trim()} — **A:** ${String(a.choice || '').trim()}${markUnanswered && a.defaulted ? NOT_ANSWERED : ''}\n`)
+    .join('');
 }
 
 export function renderAttachmentsBlock(extras = []) {
