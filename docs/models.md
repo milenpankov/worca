@@ -983,6 +983,9 @@ worca models import qwen   [--api-key '${DASHSCOPE_API_KEY}'] [--base-url https:
   nowhere to keep it, so the bridge keeps it per tool call and puts it back. A call
   the bridge no longer has (Worca restarted mid-conversation) gets Google's
   documented stand-in, which skips the check for that call instead of failing it.
+  The same holds for Gemini on Vertex AI's OpenAI-compatible endpoint: a base URL
+  whose path ends in `endpoints/openapi` (Google's) or `endpoints/<model>/openapi`
+  (a gateway in front of it).
 - **Qwen**: Model Studio's list carries ids only, so set each model's Prompt limit
   by hand after importing.
 - Neither lists a price: imported entries show *cost not verified* until you set one.
