@@ -1073,7 +1073,12 @@ A plugin manifest's `models[]` entry may carry the same `upstream` block
 (`provider`, `api`, `model`, optional `baseUrl` / `headers` / `capabilities`).
 A plugin never ships a credential: a `copilot` entry resolves against each
 user's own sign-in, and an `apiKey` must be a `${VAR}` reference. A team policy
-may ship `upstream` models under the same rule.
+may ship `upstream` models under the same rule. A plugin's entry may instead name
+one of its `modelSecrets` as `apiKeySecret`: the key is then what each teammate
+enters under the plugin's *Model secrets*, the same one its env secrets use, and
+its `${VAR}` `apiKey` is used only while that secret is unset. With the credential
+broker on, the secret is not read, as for env secrets. A Worca without
+`apiKeySecret` ignores it and uses the `${VAR}`.
 
 ## Claude Code
 
