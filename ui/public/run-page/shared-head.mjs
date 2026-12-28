@@ -103,7 +103,7 @@ export function createSharedHead({ deps }) {
       noRemote: !!rec && recHasNoRemote(rec),
       mergedIn,
       push: !mergedIn && !!rec && !!rec.sameAsSource && rec.target !== 'workspace' && rec.mergeBack?.merged === true && !!rec.sourceBranch,
-      notMergedBack: !!rec && !!rec.sameAsSource && rec.mergeBack?.merged === false,
+      notMergedBack: !mergedIn && !!rec && !!rec.sameAsSource && rec.mergeBack?.merged === false,
       notMergedWhy: notMergedWhyOf(rec),
       pushState: (rec && rec.push) || null,
       published: ws ? null : published, baseLine: ws ? null : baseLine,

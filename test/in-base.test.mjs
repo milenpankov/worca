@@ -1,4 +1,4 @@
-import { test, before, after, afterEach } from 'node:test';
+import { test, before, after, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
@@ -23,7 +23,7 @@ before(async () => {
   g('checkout', '-q', 'dev');
 });
 after(async () => { await rm(repo, { recursive: true, force: true }); });
-afterEach(() => _testing.reset());
+afterEach(() => { _testing.reset(); mock.timers.reset(); });
 
 test('a branch not in dev yet: null', async () => {
   assert.equal(await workInBase({ repoDir: repo, feature: 'worca-cc/slice-1', source: 'dev', startSha: start }), null);
@@ -83,4 +83,42 @@ test('a recorded commit answers without its branch; one git does not hold is unk
   assert.equal(await ask({ commit: start }), null, 'the run added nothing');
   assert.equal(await ask({ commit: '1'.repeat(40) }), null);
   assert.equal(await ask({ source: 'worca-cc/no-such-branch' }), null);
+});
+
+test('a commit git no longer holds is asked for once in ten minutes, however many bases there are', async () => {
+  mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-06-01T00:00:00Z') });
+  const calls = [];
+  const real = _testing.runner();
+  _testing.setRunner((args, cwd) => { calls.push(args[0]); return real(args, cwd); });
+  const ask = () => workInBase({ repoDir: repo, commit: '1'.repeat(40), source: 'dev', startSha: start });
+  const asked = () => calls.splice(0).filter((c) => c !== 'for-each-ref');
+  assert.equal(await ask(), null);
+  assert.deepEqual(asked(), ['merge-base', 'cat-file']);
+  assert.equal(await ask(), null);
+  assert.deepEqual(asked(), []);
+  mock.timers.tick(10 * 60_000 + 1);
+  assert.equal(await ask(), null);
+  assert.deepEqual(asked(), ['merge-base', 'cat-file']);
+});
+
+test('a git that fails or times out is asked again on the next call', async () => {
+  const commit = g('rev-parse', 'worca-cc/slice-1');
+  const ask = () => workInBase({ repoDir: repo, commit, source: 'dev', startSha: start });
+  const real = _testing.runner();
+  for (const code of [-1, 128]) {
+    _testing.setRunner((args, cwd) => (args[0] === 'merge-base' ? { ok: false, code, stdout: '' } : real(args, cwd)));
+    assert.equal(await ask(), null);
+    _testing.setRunner(real);
+    assert.deepEqual(await ask(), { base: 'dev' }, String(code));
+    _testing.reset();
+  }
+});
+
+test('a branch and a recorded commit must both be in the base', async () => {
+  const [slice, open] = ['worca-cc/slice-1', 'worca-cc/open'].map((b) => g('rev-parse', b));
+  g('update-ref', 'refs/remotes/origin/dev', 'dev');
+  const ask = (over) => workInBase({ repoDir: repo, feature: 'worca-cc/slice-1', source: 'dev', startSha: start, ...over });
+  assert.deepEqual(await ask({ commit: slice }), { base: 'dev' });
+  assert.equal(await ask({ commit: open }), null);
+  assert.equal(await ask({ feature: 'worca-cc/open', commit: slice }), null);
 });

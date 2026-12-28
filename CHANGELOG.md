@@ -6,6 +6,7 @@
 
 - A finished run without a pull request shows **Merged · in main** once its work is in the branch the first run of its chain started from, also when it started from another run's branch or was a later round merged back into one. Before, such a run kept a plain green check. The run page then offers no Push and no pull request, and the run card in a chat says the same.
 - Work that only reached a feature branch of the chain no longer reads as merged: the run keeps its green check until that branch is in the main line. A squash merge or a rebase still cannot be seen without a pull request.
+- The commit the run recorded must be in the main line too. A run whose branch was deleted no longer reads as merged when a later run uses the same branch name, and a branch amended or rebased by hand after the run shows no mark without a merged pull request.
 
 ### Promo video: brand input, a prerequisites check, and the product's own mascot
 

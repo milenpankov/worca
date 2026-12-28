@@ -1,4 +1,4 @@
-import { test, before, after, afterEach } from 'node:test';
+import { test, before, after, afterEach, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
@@ -22,7 +22,7 @@ after(async () => {
   if (prevHome === undefined) delete process.env.WORCA_HOME; else process.env.WORCA_HOME = prevHome;
   for (const d of [home, ...repos]) await rm(d, { recursive: true, force: true });
 });
-afterEach(() => _testing.reset());
+afterEach(() => { _testing.reset(); mock.timers.reset(); });
 
 function repoOf() {
   const dir = tmpDir('worca-cc-chain-');
@@ -112,9 +112,46 @@ test('a merge back that was refused and landed by hand is checked by the commit 
   const rec = await roundOn(r, 'feat/a');
   const refused = { merged: false, kind: 'diverged', reason: 'x', at: 't' };
   const c = await r.run({ ...rec, mergeBack: refused });
+  const agentOnly = await r.run({ ...rec, commit: undefined, tipSha: rec.commit, mergeBack: refused });
   const unknown = await r.run({ ...rec, commit: undefined, mergeBack: refused });
   r.mergeInto('main', 'feat/a');
-  assert.deepEqual([await r.inBase(c), await r.inBase(unknown)], [{ base: 'main' }, null]);
+  assert.deepEqual([await r.inBase(c), await r.inBase(agentOnly), await r.inBase(unknown)], [{ base: 'main' }, { base: 'main' }, null]);
+});
+
+test('a refused round merged straight into the main line is merged, though its source never got it', async () => {
+  const r = repoOf();
+  await r.run(await r.work('feat/a', 'main'));
+  const rec = await r.work('feat/a-round', 'feat/a');
+  const c = await r.run({ ...rec, tipSha: rec.commit, sameAsSource: true, mergeBack: { merged: false, kind: 'diverged', reason: 'x', at: 't' } });
+  assert.equal(await r.inBase(c), null, 'only on its own branch');
+  r.mergeInto('main', 'feat/a-round');
+  assert.deepEqual(await r.inBase(c), { base: 'main' });
+});
+
+test('a run whose work was thrown away is not merged when its branch name is used again and merged', async () => {
+  for (const from of ['main', 'feat/a']) {
+    const r = repoOf();
+    await r.run(await r.work('feat/a', 'main'));
+    const lost = await r.work('feat/b', from);
+    const byWorca = await r.run(lost);
+    const byAgent = await r.run({ ...lost, commit: undefined, tipSha: lost.commit });
+    const noWork = await r.run({ ...lost, commit: undefined });
+    r.g('checkout', '-q', 'main'); r.g('branch', '-D', 'feat/b');
+    await writeFile(join(r.dir, 'other.txt'), 'other\n'); r.g('add', '-A'); r.g('commit', '-qm', 'main goes on');
+    r.g('checkout', '-q', '-b', 'feat/b', from); await writeFile(join(r.dir, 'again.txt'), 'again\n'); r.g('add', '-A'); r.g('commit', '-qm', 'again');
+    const again = await r.run({ source: from, feature: 'feat/b', baseSha: r.g('rev-parse', from), commit: r.g('rev-parse', 'HEAD') });
+    r.mergeInto('main', 'feat/b');
+    assert.deepEqual([await r.inBase(byWorca), await r.inBase(byAgent), await r.inBase(noWork)], [null, null, null], from);
+    assert.deepEqual(await r.inBase(again), { base: 'main' }, from);
+  }
+});
+
+test('a run\'s own commit in the main line is not enough while its branch holds more', async () => {
+  const r = repoOf();
+  const a = await r.run(await r.work('feat/a', 'main'));
+  r.mergeInto('main', 'feat/a');
+  r.g('checkout', '-q', 'feat/a'); r.g('commit', '-q', '--allow-empty', '-m', 'more');
+  assert.equal(await r.inBase(a), null);
 });
 
 test('a run that added no commits is never merged, also when later work moved its branch', async () => {

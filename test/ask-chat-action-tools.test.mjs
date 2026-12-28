@@ -41,7 +41,7 @@ function tools({ pin = null, composer = false } = {}) {
       },
     },
     prState: (id) => (id === 'aaaa0005' ? { url: 'https://x/pull/9' } : null),
-    inBase: async (r) => (r.id === 'aaaa0013' ? { base: 'main' } : null),
+    inBase: async (r) => (['aaaa0005', 'aaaa0013'].includes(r.id) ? { base: 'main' } : null),
     resumeBlocker: (r) => (r.id === 'aaaa0004' ? 'the run reached its cost limit ($5.00) — ask the user to press Resume on the run\'s card beside the chat to confirm' : null),
     directionMaxChars: 50,
   };
@@ -135,7 +135,7 @@ test('run controls: refuse what the row shows, pass a live run id through, and o
     { name: 'propose_pull_request', run: async () => {
       assert.deepEqual((await call('propose_pull_request', { runId: 'aaaa0006' })).requested, { kind: 'pull-request', runId: 'aaaa0006' });
       assert.deepEqual((await call('propose_pull_request', { pipelineId: 'aaaa0006' })).requested, { kind: 'pull-request', runId: 'aaaa0006' }, 'pipelineId works too');
-      assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0005' }), { ok: false, error: 'the run already has a pull request: https://x/pull/9' });
+      assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0005' }), { ok: false, error: 'the run already has a pull request: https://x/pull/9' }, 'its own pull request comes before the mark');
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0001' }), { ok: false, error: 'the run is running; a pull request is for a finished run' });
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0007' }), { ok: false, error: 'the run has no feature branch' });
       assert.deepEqual(await call('propose_pull_request', { runId: 'aaaa0012' }), { ok: false, error: 'the run has no feature branch' }, 'its branch was dropped as unchanged');

@@ -45,7 +45,11 @@ export function runBranches() {
         before = maker.at || before;
       }
     },
-    hasRounds: (projectKey, name) => index().roundsOn.has(branchKey(projectKey, name)),
+    movedByOthers({ id, projectKey, name, startedAt }) {
+      const key = branchKey(projectKey, name);
+      const at = Date.parse(startedAt || '') || 0;
+      return index().roundsOn.has(key) || (index().makers.get(key) || []).some((m) => m.id !== id && m.at >= at);
+    },
   };
 }
 
@@ -58,13 +62,13 @@ export async function workInMainLine(row, { repoDir, survived = false, mergeBack
     return base && !(mergeBack && base === localName(br.source))
       ? workInBase({ repoDir, source: base, startSha: br.baseSha, ...work }) : null;
   };
+  const ownWork = br.tipSha || br.commit;
   if (mergeBack) {
-    if (mergeBack.merged !== true || br.mergeBack?.commits === 0) return null;
-    const commit = landedBack(br) ? br.mergeBack.sha : br.commit;
+    if (!br.mergeBack || br.mergeBack.commits === 0) return null;
+    const commit = landedBack(br) ? br.mergeBack.sha : ownWork;
     return commit ? ask({ commit }) : null;
   }
   if (!survived || !br.feature) return null;
-  const ownWork = br.commit || br.tipSha;
-  if (!ownWork && branches.hasRounds(projectKey, br.feature)) return null;
-  return ask({ feature: br.feature });
+  if (!ownWork && branches.movedByOthers({ id: row.id, projectKey, name: br.feature, startedAt: row.started_at })) return null;
+  return ask({ feature: br.feature, commit: ownWork });
 }
