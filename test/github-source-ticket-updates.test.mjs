@@ -1,6 +1,3 @@
-// test/github-source-ticket-updates.test.mjs — github-source's Ticket updates (plans/ticket-updates-design.md D1, D4, D6, D9,
-// D11, §3; plans/ticket-updates-pr2-plan.md decisions 1, 2 and 4) against a fake GitHub Issues API: the capability, the repos
-// as projects, the old setting, the three statuses, the ticket's project, and (Task 5) reportResult with a move.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -14,7 +11,6 @@ function site(o = {}) {
     log: (level, msg) => { logs.push(`${level} ${msg}`); }, state: { get: async () => null, set: async () => {} } };
   return { gh, logs, src: createTaskSource(ctx, { fetch: gh.fetch }) };
 }
-/** `n` repositories, the most recently updated first. */
 const repos = (n) => Array.from({ length: n }, (_, i) => ({ full_name: `Acme/r${i + 1}` }));
 
 test('capabilities: ticketUpdates; write-back as before', () => {
@@ -42,7 +38,6 @@ test('the repositories are paged through, in the updated order, and every reques
 });
 
 test('a repository seen on two pages is listed once; past 1,000 it stops after ten requests and says so', async () => {
-  // the order shifted between the two requests: r100 came back on page 2, in another case
   const shifted = site({ repos: [...repos(100), { full_name: 'ACME/R100' }, { full_name: 'Acme/last' }] });
   assert.deepEqual((await shifted.src.listProjects()).map((p) => p.value), [...repos(100).map((r) => r.full_name), 'Acme/last']);
   const whole = site({ repos: repos(1000) });
@@ -92,10 +87,8 @@ test("getTask: meta.project is the issue's repository as GitHub names it, whatev
   assert.deepEqual(t.meta, { repo: 'acme/api', project: 'Acme/API', number: 7, labels: [], assignee: null });
 });
 
-// ---- reportResult with a move (Task 5) ----
 const RESULT = { status: 'completed', summary: 'All done', links: [{ title: 'PR', url: 'https://github.com/Acme/API/pull/9' }] };
 const BODY = 'All done\n\n- [PR](https://github.com/Acme/API/pull/9)\n';
-/** One report against a fresh fake holding Acme/API#7 in `state` (closed with `reason`). */
 async function report(move, { state = 'open', reason = null, ...more } = {}) {
   const s = site({ issues: [{ repo: 'Acme/API', number: 7, state, state_reason: reason }], ...more });
   const out = await s.src.reportResult('Acme/API#7', { ...RESULT, move });

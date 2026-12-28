@@ -1,19 +1,5 @@
-// test/helpers/fake-github-issues.mjs — a fake GitHub Issues REST API for github-source's Ticket updates
-// (plans/ticket-updates-pr2-plan.md): in memory, every request recorded. The connector's host (https://api.github.com) is fixed
-// and it takes an injected `fetch`, so the fake is that fetch: it answers real `Response` objects and opens no port. Not
-// test/helpers/fake-github.mjs, which serves git data for the git-free transports. Never a real GitHub.
-
-/**
- * @param {{token?:string, repos?:Array<{full_name:string, name?:string}>,
- *   issues?:Array<{repo:string, number:number, state:'open'|'closed', state_reason?:string|null}>,
- *   refusePatch?:{status:number, body:any, headers?:object}|null,
- *   failPage?:{page:number, status:number, body?:any, headers?:object}|null}} o
- * `/user/repos` pages as GitHub does (`page`, `per_page`, `Link`). The `next` link points at another host on purpose: the
- * connector counts pages itself, so a followed link (and the token with it) would show in the recorded `origin`.
- */
 export function fakeGithubIssues(o = {}) {
   const opt = { token: 'tok', repos: [{ full_name: 'Acme/API' }, { full_name: 'Acme/Web' }], issues: [], refusePatch: null, failPage: null, ...o };
-  // GitHub reads owner/repo case-insensitively in a URL and answers its canonical name
   const keyOf = (repo, number) => `${String(repo).toLowerCase()}#${number}`;
   const issues = new Map(opt.issues.map((i) => [keyOf(i.repo, i.number), { state_reason: null, ...i, comments: [] }]));
   const requests = [];
@@ -51,7 +37,6 @@ export function fakeGithubIssues(o = {}) {
       if (opt.refusePatch) return answer(opt.refusePatch.status, opt.refusePatch.body, opt.refusePatch.headers);
       const was = i.state;
       i.state = body.state || i.state;
-      // 'reopened' is what GitHub says of a closed issue that was opened; an open one keeps its own reason
       if (i.state !== 'open') i.state_reason = body.state_reason ?? 'completed';
       else if (was === 'closed') i.state_reason = 'reopened';
       return answer(200, view(i));

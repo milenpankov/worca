@@ -1,6 +1,3 @@
-// test/api-sources-op-limit.test.mjs — the source panel's wait point: POST /api/sources/call runs an op under the
-// source's manifest `timeoutMs`, with nothing in front of callSource giving up sooner. A file of its own: only a real
-// child killed at that value proves it, and api-sources.test.mjs runs in mock mode, where no timer is armed.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -23,7 +20,6 @@ const MANIFEST = {
   taskSources: [{ id: 'main', module: './connector/index.mjs', timeoutMs: 5000, inputs: [{ key: 'task', type: 'task-browser' }] }],
 };
 const CONNECTOR = 'export default () => ({ listTasks() { return new Promise(() => {}); }, listProjects() { return []; } });\n';
-// The list ops have a 60 s floor of their own, too long to wait out: read the armed kill timer instead.
 const ROOMY = { name: 'roomy-src', version: '0.1.0', taskSources: [{ id: 'main', module: './connector/index.mjs', timeoutMs: 90_000,
   inputs: [{ key: 'project', type: 'remote-select', optionsFrom: 'listProjects' }, { key: 'task', type: 'task-browser' }] }] };
 
@@ -43,7 +39,7 @@ before(async () => {
   spyFile = join(roomyDir, 'timer-spy.mjs');
   await writeFile(spyFile, 'const real = globalThis.setTimeout;\n'
     + "globalThis.setTimeout = (fn, ms, ...a) => { if (ms >= 60_000) process.stderr.write(`armed ${ms}\\n`); return real(fn, ms, ...a); };\n");
-  const { app } = await import('../ui/server.mjs'); // imported => no port bind
+  const { app } = await import('../ui/server.mjs');
   srv = appServer(app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   base = `http://127.0.0.1:${srv.address().port}`;

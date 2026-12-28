@@ -1,7 +1,3 @@
-// test/marketplace-ticket-updates-trackers.test.mjs — PR 1's Ticket updates section, unchanged, for azure-boards-source and
-// github-source (plans/ticket-updates-pr2-plan.md decision 5): a single-profile source, owner/repo keys in the statuses URL, a
-// long one that wraps (plans/mocks/ticket-updates-long-keys.html), a carried-over yes/no setting, and a select-type old field
-// that gives way to "Moved to Ticket updates.".
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { useDomRelease } from './helpers/jsdom-release.mjs';
@@ -88,7 +84,6 @@ test('azure-boards-source: closeOnComplete no carries nothing over: no note, All
   assert.equal(tu.dirty(), false);
 });
 
-// ---- inside the manage sheet: the old select field ----
 const GCONFIG = { sources: [{ id: 'github', multiProfile: false, profile: null, profiles: [],
   schema: [{ key: 'token', type: 'text', label: 'GitHub token', secret: true, required: false, default: null, help: null, options: [] },
     { key: 'closeOnComplete', type: 'select', label: 'Close issue on completion', secret: false, required: false, default: 'no',
