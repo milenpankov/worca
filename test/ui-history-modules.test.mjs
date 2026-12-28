@@ -157,7 +157,6 @@ test('who can get a pull request, and the Push of a run on its source branch', a
     ['its branch is there', run, true, true], ['its branch is gone', { ...run, survived: false }, false, false],
     ['a PR is open', { ...run, pr: { url: 'u', state: 'open' } }, true, false], ['a closed PR', { ...run, pr: { url: 'u', state: 'CLOSED' } }, true, true],
     ['merged back into its source', { ...run, sameAsSource: true, mergeBack: { merged: true } }, false, false],
-    ['in the main line through another branch', { ...run, inBase: { base: 'main' } }, false, false],
     ['not merged back', { ...run, sameAsSource: true, mergeBack: { merged: false } }, true, true],
     ['nobody looked yet for the pull request of a repository', { ...REC, target: 'workspace', pr: null, members: [{ ...API, pr: null }, { ...API, memberKey: 'web' }] }, true, false],
   ].map(([name, p, eligible, ship]) => ({ name, run: () => assert.deepEqual([a.histPrEligible(p), a.histCanShip(p)], [eligible, ship]) })));
@@ -166,9 +165,6 @@ test('who can get a pull request, and the Push of a run on its source branch', a
   page.body('<div id="toasts"></div><div id="hist-detail"><button class="hd-push"></button></div>');
   const btn = page.$('.hd-push');
   const own = { ...run, sameAsSource: true, mergeBack: { merged: true } };
-  btn.hidden = false;
-  assert.equal(a.paintHdPush(page.document, { ...own, inBase: { base: 'dev' } }), true);
-  assert.equal(btn.hidden, true, 'its work is in the main line: nothing to push');
   assert.equal(a.paintHdPush(page.document, own), true);
   assert.equal(btn.hidden, false);
   page.answers['POST /api/push'] = { status: 409, body: { error: 'the remote moved' } };

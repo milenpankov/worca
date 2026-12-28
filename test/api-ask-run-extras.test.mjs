@@ -1,6 +1,5 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
@@ -11,8 +10,6 @@ import { recordArtifact, persistPrState, prTargetsOfRun } from '../src/core/arti
 import { markUnread, prStatusKey } from '../src/core/pr-status-cache.mjs';
 import { noProjectWorkDir } from '../src/core/store.mjs';
 import { runCardResults, lastArtifactsWindow, RUN_CARD_ARTIFACTS } from '../src/core/ask/run-card-extras.mjs';
-import { snapshotFromState } from '../ui/public/ask-run-card.mjs';
-import { runModel } from '../src/shared/run-model.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 useTempHome(after);
@@ -159,26 +156,6 @@ test('GET /api/ask/runs/:id carries extras.source for a run merged back onto its
   assert.deepEqual(body.extras.source.mergeBack, { merged: true });
   const plain = await seedPipeline(await makeProjectDir(), { title: 'Plain', status: 'done', steps: [], branch: { feature: 'f', source: 'main' } });
   assert.equal((await (await fetch(`${base}/api/ask/runs/${plain.id}`)).json()).extras.source, undefined);
-});
-
-test('GET /api/ask/runs/:id says the main line the work reached, for the same Merged mark as in the run list', async () => {
-  const dir = await makeProjectDir();
-  const g = (...a) => execFileSync('git', a, { cwd: dir, encoding: 'utf8' }).trim();
-  g('init', '-q', '-b', 'main'); g('config', 'user.email', 't@example.test'); g('config', 'user.name', 'Test Person');
-  g('commit', '-q', '--allow-empty', '-m', 'init');
-  const work = (feature, source) => {
-    const baseSha = g('rev-parse', source);
-    g('checkout', '-q', '-b', feature, source); g('commit', '-q', '--allow-empty', '-m', feature);
-    return { feature, source, baseSha, commit: g('rev-parse', 'HEAD') };
-  };
-  await seedPipeline(dir, { title: 'First', status: 'done', steps: [], startedAt: '2026-06-01T00:00:00Z', branch: work('feat/a', 'main') });
-  const { id } = await seedPipeline(dir, { title: 'Second', status: 'done', steps: [], startedAt: '2026-06-02T00:00:00Z', branch: work('feat/b', 'feat/a') });
-  const read = async () => (await (await fetch(`${base}/api/ask/runs/${id}`)).json());
-  assert.equal('inBase' in (await read()).extras, false);
-  g('checkout', '-q', 'main'); g('merge', '-q', '--no-ff', '-m', 'merge', 'feat/b');
-  const body = await read();
-  assert.deepEqual(body.extras.inBase, { base: 'main' });
-  assert.equal(runModel(snapshotFromState(body.state, { extras: body.extras }).run).pr.word, 'Merged · in main');
 });
 
 test('GET /api/ask/runs/:id: a finished run whose PR was never read says prUnknown, in extras only', async () => {

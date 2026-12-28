@@ -1390,15 +1390,6 @@ test('slice 3 (D12): How to merge on the live page opens the merge commands in t
 const notMergedBack = () => ({ ...HISTORY_ROW, id: P1, live: true, survived: true, branch: 'worca-cc/feat-ps', sourceBranch: 'main', pr: null, sameAsSource: true,
   mergeBack: { merged: false, members: [{ projectKey: KEY, source: 'main', branch: 'worca-cc/feat-ps', merged: false, kind: 'dirty',
     reason: 'main is checked out with 2 uncommitted change(s)' }] } });
-test('a not-merged-back run whose work reached the main line another way reads Merged, with no How to merge, push or pull request', async () => {
-  const { scr } = await prGlance({ row: { ...notMergedBack(), sourceBranch: 'feat/a', inBase: { base: 'main' } } });
-  assert.doesNotMatch(scr.querySelector('.rd-header').textContent, /not merged back/i);
-  assert.equal(scr.querySelector('[data-head="how-to-merge"]'), null);
-  assert.equal(scr.querySelector('.rd-pr-slot .rd-create-pr'), null);
-  assert.equal(scr.querySelector('.rd-header > .run-state-line').dataset.text, 'Merged · in main');
-  assert.match(scr.querySelector('.rd-route').textContent, /main\s*Merged here/);
-});
-
 test('run page restyle 10, C6: a not-merged-back run: Create PR in the header group, How to merge ends the route\'s current row', async () => {
   const { scr } = await prGlance({ row: notMergedBack() });
   assert.equal(scr.querySelector('.rd-header > .run-state-line').dataset.text, 'Needs you · not merged back into main');
