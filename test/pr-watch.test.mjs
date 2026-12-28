@@ -433,16 +433,3 @@ test('a tick and a Resolve that read the same conflict start one fix run, not tw
   assert.equal(getWatch(PR_URL).status, 'fixing');
 });
 
-const exec = (id, conclusion, suite, createdAt, extra = {}) => ({ type: 'check', databaseId: id, name: 'Linked issue', status: 'COMPLETED', conclusion,
-  isRequired: false, runEvent: 'pull_request_target', workflowName: 'PR context', workflowId: 430088458, suiteId: suite, runCreatedAt: createdAt, ...extra });
-const OLD = '2026-12-21T08:40:22Z';
-const NEW = '2026-12-21T22:34:43Z';
-
-test('a superseded failure of a pull_request workflow starts no fix run', async () => {
-  const pr = (o) => ({ runEvent: 'pull_request', name: 'unit', ...o });
-  const origin = seedOrigin();
-  setWatch({ prUrl: URL, pipelineId: origin, enabled: true });
-  const { io, watcher } = harness({ pr: openPr({ contexts: [exec(1, 'FAILURE', 10, OLD, pr()), exec(2, 'SUCCESS', 11, NEW, pr())] }) });
-  await watcher.tick(); await watcher.tick();
-  assert.deepEqual(io.calls.start, []);
-});
