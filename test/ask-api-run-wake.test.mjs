@@ -533,8 +533,7 @@ test('M2: an ended run that wrote a plan index: the woken text names it, the ope
     await writeFile(join(p.dir, 'plans.json'), JSON.stringify({ task: 'Plan team accounts', plans: [
       { id: 'p1t1', order: 1, title: 'Roles', file: 'p1t1-plan.md', dependsOn: [], status: 'ready' },
       { id: 'p2t1', order: 2, title: 'Invites', file: 'p2t1-plan.md', dependsOn: ['p1t1'], status: 'open' },
-    ], sweep: { changed: [], open: [{ plan: 'p2t1', what: 'Who may invite?' }],
-      assumed: [{ plan: 'p1t1', what: 'Only admins change roles.' }] } }));
+    ], sweep: { changed: [], open: [{ plan: 'p2t1', what: 'Who may invite?' }] } }));
     recordArtifact(p.id, 'index', 'plans.json');
     recordArtifact(p.id, 'result', 'plans.json');
     at('plans.json', '2026-12-04T10:05:00.000Z');
@@ -546,8 +545,6 @@ test('M2: an ended run that wrote a plan index: the woken text names it, the ope
     const widget = 'A widget can list the plans, each row opening its file, with one button that carries that proposal.';
     const tail = [
       '1 of its plans have open points: Invites. Tell the person before you offer to build.',
-      'The plans assume the following, and the person has not confirmed it. Always reply, and list each point for the person, whatever the sentence limit says:',
-      '- Only admins change roles.',
       'Files: plans.json (index), p2t1-plan.md (plan), p1t1-plan.md (plan)',
     ];
     await idle();

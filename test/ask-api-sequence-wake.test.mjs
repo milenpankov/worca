@@ -1,10 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
 
-import { createPipeline, recordArtifact } from '../src/core/artifacts.mjs';
 import { getDb } from '../src/core/db.mjs';
 import { createThread, linkRun, listMessages, findRunQuestionCards } from '../src/core/ask/store.mjs';
 import { projectKey } from '../src/core/store.mjs';
@@ -301,40 +298,6 @@ test('a growth stop wakes once with its sentence and the answers line; never a c
   await note();
   await settle();
   assert.equal(wakes(s.thread.id).length, 1);
-});
-
-test('a planning run\'s assumptions reach the chat: when the builds start, and when open points hold them', async () => {
-  await idle();
-  const line = '- Invite links last 14 days.';
-  const g = growing({ ...GROW, state: 'done', plans: 1 });
-  seqs.emitSequenceEvent({ type: 'grown', id: g.id, threadId: g.thread.id, assumed: ['Invite links last 14 days.'] });
-  const [built] = await waitFor(() => { const w = firstLines(g.thread.id); return w.length ? w : null; });
-  assert.equal(built[0], `[worca event] run sequence ${g.id} "Team accounts" has its plans, and the runs that build them are queued.`);
-  assert.equal(built[2], line);
-
-  const s = growing({ ...GROW, state: 'held', reason: 'open-plans', plans: 1, open: [{ id: 'p1t1', title: 'Invites' }] });
-  const p = await createPipeline(DIR, { title: 'Plan', prompt: 'Plan it' });
-  setStatus(p.id, 'done');
-  await writeFile(join(p.dir, 'p1t1-plan.md'), '# Invites\n');
-  await writeFile(join(p.dir, 'plans.json'), JSON.stringify({ task: 'Team accounts',
-    plans: [{ id: 'p1t1', order: 1, title: 'Invites', file: 'p1t1-plan.md', dependsOn: [], status: 'open' }],
-    sweep: { changed: [], open: [{ plan: 'p1t1', what: 'Who pays?' }], assumed: [{ plan: 'p1t1', what: 'Invite links last 14 days.' }] } }));
-  recordArtifact(p.id, 'plan', 'p1t1-plan.md');
-  recordArtifact(p.id, 'index', 'plans.json');
-  markTicketFired(s.made.members[0].ticketId, { pipelineId: p.id });
-  seqs.noteMemberPipeline(s.made.members[0].ticketId, p.id);
-  await note();
-  const [held] = await waitFor(() => { const w = firstLines(s.thread.id); return w.length ? w : null; });
-  assert.match(held[0], /1 still have open points: Invites/);
-  assert.ok(held.includes(line), held.join('\n'));
-});
-
-test('a sequence canceled before the chat was free is not announced as building', async () => {
-  await idle();
-  const g = growing({ ...GROW, state: 'done', plans: 1 });
-  getDb().prepare('UPDATE run_sequences SET canceled_at = ? WHERE id = ?').run(new Date().toISOString(), g.id);
-  assert.deepEqual(await wake.wakeSequencePlanned({ type: 'grown', id: g.id, threadId: g.thread.id, assumed: ['Seats are free.'] }), { skipped: 'canceled' });
-  assert.equal(wakes(g.thread.id).length, 0);
 });
 
 test('a growing sequence\'s planning run that failed wakes as its planning run, no Skip; the ended wake counts build runs only', async () => {

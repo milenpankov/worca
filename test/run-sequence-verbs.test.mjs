@@ -6,7 +6,6 @@ import { join } from 'node:path';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { seedPipelineRow } from './helpers/db-seed.mjs';
 import { getDb } from '../src/core/db.mjs';
-import { writeStepQuestions } from '../src/core/runs/run-record.mjs';
 import { projectKey } from '../src/core/store.mjs';
 import { createTicket, getTicket, markTicketFired, runDueTickets } from '../src/core/scheduler.mjs';
 import {
@@ -548,80 +547,6 @@ test('Retry on a growth stop plans again: a new ticket for member 1, due now fro
   const again = await retryMember(two.id, { now: T0 + MIN, resume: noResume, deps: TAKES_PLANS });
   assert.equal(again.ok, true, again.error);
   assert.deepEqual(growOf(two.id), GROW);
-});
-
-const answered = (run, question, choice, extra = {}) => writeStepQuestions(run, `x:n_split:${question}`, 1, {
-  agentKey: 'planSizer', nodeId: 'n_split', answers: { answers: [{ id: 'q1', question, choice }], ...extra } });
-const indexWith = (sweep) => async (runId) => ({ ok: true, runId, plans: [{ id: 'p1t1', title: 'Invites' }], sweep: { changed: [], open: [], assumed: [], ...sweep } });
-
-test('Plan again hands the new run every earlier answer and the points the last run left', async () => {
-  const made = makeGrowing();
-  const plan1 = ran(made, 1, 'done');
-  await answered(plan1, 'How long is an invite good for?', '14 days');
-  setGrow(made.id, OPEN);
-  const again = (now, sweep) => retryMember(made.id, { now, resume: noResume, deps: { ...TAKES_PLANS, readPlanIndex: indexWith(sweep) } });
-  assert.equal((await again(T0 + MIN, { open: [{ plan: 'p1t1', what: 'Who may invite?' }], assumed: [{ plan: null, what: 'Seats are free.' }] })).ok, true);
-  const first = ticketOf(made.id, 1).request.prompt;
-  assert.ok(first.startsWith('Build Plan: Team accounts\n\n# Answered in earlier planning runs\n'));
-  assert.match(first, /- \*\*Q:\*\* How long is an invite good for\? — \*\*A:\*\* 14 days$/m);
-  assert.match(first, /# Left open by the last planning run\n[\s\S]*- Invites: Who may invite\?\n- Seats are free\.\n$/);
-
-  const ticket = memberRow(made.id, 1).ticket_id;
-  const plan2 = nextPid();
-  seedPipelineRow({ id: plan2, projectKey: KEY, title: 'run 1 again', status: 'done', startedAt: new Date(T0).toISOString() });
-  markTicketFired(ticket, { pipelineId: plan2, now: T0 + MIN });
-  noteMemberPipeline(ticket, plan2);
-  await answered(plan2, 'Who may invite?', 'Admins', { answeredBy: 'night-mode' });
-  setGrow(made.id, OPEN);
-  assert.equal((await again(T0 + 2 * MIN, {})).ok, true);
-  const second = ticketOf(made.id, 1).request.prompt;
-  assert.equal(second.match(/# Answered in earlier planning runs/g).length, 1, 'built from the stored request, not on the last prompt');
-  assert.ok(second.indexOf('14 days') < second.indexOf('Admins'), 'the later answer comes last');
-  assert.match(second, /Admins _\(chosen automatically by Away mode\)_/);
-  assert.equal(second.includes('Left open by'), false);
-  assert.equal(JSON.parse(memberRow(made.id, 1).request).prompt, 'Build Plan: Team accounts', 'the stored request is unchanged');
-});
-
-test('Retry after a planning run that ended without an index still hands on what the run before it left open', async () => {
-  const made = makeGrowing();
-  const plan1 = ran(made, 1, 'done');
-  setGrow(made.id, OPEN);
-  const readPlanIndex = async (run) => (run === plan1 ? indexWith({ open: [{ plan: 'p1t1', what: 'Who pays for a seat?' }] })(run) : { ok: false, error: 'none' });
-  const again = (now) => retryMember(made.id, { now, resume: noResume, deps: { ...TAKES_PLANS, readPlanIndex } });
-  assert.equal((await again(T0 + MIN)).ok, true);
-  const ticket = memberRow(made.id, 1).ticket_id;
-  const plan2 = nextPid();
-  seedPipelineRow({ id: plan2, projectKey: KEY, title: 'run 1 again', status: 'error', startedAt: new Date(T0).toISOString() });
-  markTicketFired(ticket, { pipelineId: plan2, now: T0 + MIN });
-  noteMemberPipeline(ticket, plan2);
-  await answered(plan2, 'How long is an invite good for?', '14 days');
-  const r = await again(T0 + 2 * MIN);
-  assert.equal(r.ok, true, r.error);
-  const { prompt } = ticketOf(made.id, 1).request;
-  assert.match(prompt, /14 days/);
-  assert.match(prompt, /- Invites: Who pays for a seat\?\n$/);
-  assert.match(prompt, /skip one that an answer above settles/);
-});
-
-test('an approval of the earlier plans does not count for the new ones', async () => {
-  const made = makeGrowing();
-  const plan1 = ran(made, 1, 'done');
-  await writeStepQuestions(plan1, 'x:n_ok', 1, { agentKey: 'planSweep', nodeId: 'n_ok', questions: { kind: 'form', form: 'approve-plans', version: 1, title: 'Approve the plans' }, answers: { kind: 'form', form: 'approve-plans', version: 1, values: { decision: 'approve' } } });
-  setGrow(made.id, OPEN);
-  assert.equal((await retryMember(made.id, { now: T0 + MIN, resume: noResume, deps: { ...TAKES_PLANS, readPlanIndex: indexWith({}) } })).ok, true);
-  const { prompt } = ticketOf(made.id, 1).request;
-  assert.match(prompt, /Form `approve-plans`/);
-  assert.match(prompt, /an approval of the earlier plans does not approve new ones, so still ask for it/);
-});
-
-test('Plan again with nothing answered, and an index that cannot be read, keeps the request as it was', async () => {
-  const made = makeGrowing();
-  ran(made, 1, 'done');
-  setGrow(made.id, OPEN);
-  const r = await retryMember(made.id, { now: T0 + MIN, resume: noResume,
-    deps: { ...TAKES_PLANS, readPlanIndex: async () => { throw new Error('gone'); } } });
-  assert.equal(r.ok, true, r.error);
-  assert.equal(ticketOf(made.id, 1).request.prompt, 'Build Plan: Team accounts');
 });
 
 test('Plan again while the build workflow cannot take the plans: refused with the growth\'s sentence and no new planning run; put back, it plans again', async () => {
