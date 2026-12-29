@@ -8,6 +8,11 @@
 - Work that only reached a feature branch of the chain no longer reads as merged: the run keeps its green check until that branch is in the main line. A squash merge or a rebase still cannot be seen without a pull request.
 - The commit the run recorded must be in the main line too. A run whose branch was deleted no longer reads as merged when a later run uses the same branch name, and a branch amended or rebased by hand after the run shows no mark without a merged pull request.
 
+### Hosted instances stay up for automation work that is about to start
+
+- The heartbeat no longer says `suspendable: true` while an automation has work due soon: an issue in its quiet time, a queued event that can start, a finished run whose result is not posted yet, or a comment to post again. Before, a platform that stops idle instances could stop one in that gap, and the issue waited until something else started the instance.
+- An event that waits for its rule's daily run limit is reported in `nextScheduledAt` (the next UTC midnight), so the instance can sleep until then.
+
 ### Promo video: brand input, a prerequisites check, and the product's own mascot
 
 - **Brand.** The setup form asks for the brand: creative freedom (the new brand step offers a few directions to pick from) or your brand guide or reference (a file, a link or a video, copied into the run first). The brand step writes `promo/brand.md`, which the script, capture, mascot and scenes steps follow, and lists the elements the film may use beyond the product's own screens, captions and cards. It runs locked down: Read, Write and Glob only, no shell, no web, no MCP, no secret files, and writes only its own file.
