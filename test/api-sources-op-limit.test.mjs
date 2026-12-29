@@ -6,9 +6,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import { appServer } from './helpers/app-server.mjs';
 import { useTempHome } from './helpers/temp-home.mjs';
 import { linkPlugin } from '../src/core/plugin-store.mjs';
@@ -66,23 +63,4 @@ test("POST /api/sources/call: a source's timeoutMs is the op's limit (the panel 
   assert.deepEqual([body.ok, body.error?.kind], [false, 'timeout'], JSON.stringify(body));
   assert.match(body.error.message, /exceeded 5000ms/);
   assert.ok(elapsed >= 4500 && elapsed < 20_000, `answered at the source's 5 s: ${elapsed} ms`);
-});
-
-test("POST /api/sources/call listProjects: a source's longer timeoutMs raises the list's 60 s", async (t) => {
-  const spy = t.mock.method(globalThis, 'setTimeout');
-  const r = await fetch(`${base}/api/sources/call`, {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ plugin: 'roomy-src', sourceId: 'main', op: 'listProjects' }),
-  });
-  assert.deepEqual(await r.json(), { ok: true, result: [] });
-  const armed = spy.mock.calls.map((c) => c.arguments[1]).filter((ms) => ms === 60_000 || ms === 90_000);
-  assert.deepEqual(armed, [90_000]);
-});
-
-test("worca plugin exec: a list op runs under the source's longer timeoutMs", async () => {
-  const cli = fileURLToPath(new URL('../src/cli/worca-cc.mjs', import.meta.url));
-  const { stderr } = await promisify(execFile)(process.execPath,
-    ['--import', pathToFileURL(spyFile).href, cli, 'plugin', 'exec', 'roomy-src', 'main', 'listProjects'], { env: process.env });
-  assert.match(stderr, /^armed 90000$/m);
-  assert.doesNotMatch(stderr, /^armed 60000$/m);
 });

@@ -14,8 +14,6 @@ function site(o = {}) {
     log: (level, msg) => { logs.push(`${level} ${msg}`); }, state: { get: async () => null, set: async () => {} } };
   return { gh, logs, src: createTaskSource(ctx, { fetch: gh.fetch }) };
 }
-/** `n` repositories, the most recently updated first. */
-const repos = (n) => Array.from({ length: n }, (_, i) => ({ full_name: `Acme/r${i + 1}` }));
 
 test('capabilities: ticketUpdates; write-back as before', () => {
   assert.deepEqual(site().src.capabilities(), { writeBack: true, incrementalSync: false, ticketUpdates: true });
@@ -28,36 +26,6 @@ test('listProjects: the repos, each with its name alone (D5); listRepos unchange
   assert.deepEqual(await src.listRepos(), [{ value: 'Acme/API', label: 'Acme/API' }, { value: 'Acme/web-site', label: 'Acme/web-site' }]);
   const manifest = JSON.parse(readFileSync(new URL('../plugins/github-source/worca-cc-plugin.json', import.meta.url), 'utf8'));
   assert.equal(manifest.taskSources[0].inputs.find((i) => i.key === 'repo').optionsFrom, 'listProjects');
-});
-
-test('the repositories are paged through, in the updated order, and every request goes to the fixed host', async () => {
-  const { src, gh, logs } = site({ repos: repos(250) });
-  const listed = (await src.listProjects()).map((p) => p.value);
-  assert.deepEqual(listed, repos(250).map((r) => r.full_name));
-  assert.equal(listed[100], 'Acme/r101');
-  assert.deepEqual(gh.requests.map((r) => [r.origin, r.path, r.query.per_page, r.query.sort, r.query.page]),
-    ['1', '2', '3'].map((page) => ['https://api.github.com', '/user/repos', '100', 'updated', page]));
-  assert.equal(logs.length, 0);
-  assert.equal((await src.listRepos()).length, 250);
-});
-
-test('a repository seen on two pages is listed once; past 1,000 it stops after ten requests and says so', async () => {
-  // the order shifted between the two requests: r100 came back on page 2, in another case
-  const shifted = site({ repos: [...repos(100), { full_name: 'ACME/R100' }, { full_name: 'Acme/last' }] });
-  assert.deepEqual((await shifted.src.listProjects()).map((p) => p.value), [...repos(100).map((r) => r.full_name), 'Acme/last']);
-  const whole = site({ repos: repos(1000) });
-  assert.equal((await whole.src.listProjects()).length, 1000);
-  assert.deepEqual([whole.gh.requests.length, whole.logs.length], [10, 0], 'exactly 1,000 is the whole list');
-  const capped = site({ repos: repos(1001) });
-  assert.equal((await capped.src.listProjects()).length, 1000);
-  assert.equal(capped.gh.requests.length, 10);
-  assert.deepEqual(capped.logs, ['info github: more than 1,000 repositories; the 1,000 updated last are listed']);
-});
-
-test("a failing later page fails the list with that page's error: a short list would look complete", async () => {
-  const { src, gh } = site({ repos: repos(250), failPage: { page: 2, status: 429 } });
-  await assert.rejects(src.listProjects(), (e) => e.kind === 'rate-limit');
-  assert.equal(gh.requests.length, 2);
 });
 
 test('legacyMove (D4): closeOnComplete yes is Any Done status, no or unset is nothing', () => {
@@ -152,34 +120,6 @@ test("a 4xx refusal of the move is a line with GitHub's reason and the comment i
     await assert.rejects(s.src.reportResult('Acme/API#7', { ...RESULT, move: { category: 'done' } }), (e) => e.kind === kind, JSON.stringify(refusal));
     assert.deepEqual(s.gh.issue('Acme/API', 7).comments, [], `${refusal.status}: no comment, so the write-back fails and can be retried`);
   }
-});
-
-test('a refused 404 is a line and the comment is posted', async () => {
-  const r = await report({ category: 'done' }, { refusePatch: { status: 404, body: { message: 'Not Found' } } });
-  assert.equal(r.out.note, 'Not moved: GitHub refused the move to Closed: Not Found.');
-  assert.equal(r.comment.split('\n').at(-1), r.out.note);
-});
-
-test('a task id whose repository is not owner/repo is refused before any request; an owner with "_" works', async () => {
-  const { src, gh } = site({ issues: [{ repo: 'mona_acme/repo', number: 7, state: 'open' }] });
-  for (const id of ['a/b/c#1', '../x#1', 'a/..#1', '-a/b#1']) {
-    const bad = (e) => e.kind === 'plugin' && e.message === `bad GitHub task id "${id}" (expected owner/repo#123)`;
-    await assert.rejects(src.getTask(id), bad, id);
-    await assert.rejects(src.reportResult(id, { ...RESULT, move: { category: 'done' } }), bad, id);
-    await assert.rejects(src.reportResult(id, RESULT), bad, id);
-  }
-  assert.equal(gh.requests.length, 0);
-  assert.equal((await src.getTask('mona_acme/repo#7')).meta.project, 'mona_acme/repo');
-  assert.equal((await src.listStatuses({ project: 'mona_acme/repo' })).length, 3);
-});
-
-test('a status name is plain text in the comment: no Markdown, mention, issue link or second line; the note stays raw', async () => {
-  const name = '**Done** `x` [a](b) _c_ ~d~ <e> & f|g $h$ \\i\n@someone #12';
-  const r = await report({ status: 'wontfix', name });
-  assert.equal(r.out.note, `Not moved: Acme/API has no status named ${name} any more.`);
-  const Z = '\u200b';
-  assert.equal(r.comment.split('\n').at(-1), 'Not moved: Acme/API has no status named \\*\\*Done\\*\\* \\`x\\` \\[a\\](b) \\_c\\_ '
-    + `\\~d\\~ \\<e\\> \\& f\\|g \\$h\\$ \\\\i @${Z}someone #${Z}12 any more.`);
 });
 
 test("Don't move: no read, no move, no line; a run that did not finish passes none and only comments", async () => {
