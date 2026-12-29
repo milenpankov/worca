@@ -236,6 +236,10 @@ Restarts and missed polls start nothing twice: the waiting time, the newest acti
 owed follow-up are stored with the item, a comment no newer than that activity is ignored (so a webhook and a poll
 that both see it change nothing), and every start claims its row on the exact due time it read.
 
+A hosting platform that stops idle instances sees this waiting work in the
+[heartbeat](remote-access.md#heartbeat-to-a-control-plane-optional), so an issue in its quiet time is not left until
+someone opens the instance.
+
 ## Workspaces
 
 A workspace page has its own **Automations** tab with the same switches and rules. It watches the repository of every
@@ -280,7 +284,8 @@ needs it; open it in the Workflows view and edit it like any other. Worca never 
 | Approved plan → implement and open a draft PR | The fix after an approval: Implement ⇄ Review on the approved plan, no planner |
 | PR → review | Automatic review |
 
-None of them has a Clarify step: nobody is watching an event run.
+None of them has a Clarify step: nobody is watching an event run. The two that open a draft PR end with the card
+**Discard tests**, so the PR brings no new test files ([Tests of a run](runs.md#tests-of-a-run)).
 
 ## Delivery
 

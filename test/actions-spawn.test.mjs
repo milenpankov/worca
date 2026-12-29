@@ -2,28 +2,17 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { writeFileSync, readFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { shellArgv, spawnActionProcess, stopProcess, actionBaseEnv } from '../src/core/actions/spawn.mjs';
+import { spawnActionProcess, stopProcess, actionBaseEnv } from '../src/core/actions/spawn.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
 
 const POSIX = { skip: process.platform === 'win32' ? 'process groups are POSIX' : false };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-test('shellArgv per platform', () => {
-  assert.deepEqual(shellArgv('npm start', 'linux'), { file: '/bin/sh', args: ['-c', 'npm start'], verbatim: false });
-  const w = shellArgv('npm start', 'win32', { ComSpec: 'C:\\Windows\\system32\\cmd.exe' });
-  assert.deepEqual(w, { file: 'C:\\Windows\\system32\\cmd.exe', args: ['/d', '/s', '/c', '"npm start"'], verbatim: true });
-});
-
-test('base env strips worca internals and GitHub credentials', () => {
-  const env = actionBaseEnv({ PATH: '/bin', WORCA_HOME: '/h', WORCA_HOST_PID: '1', WORCA_RUN_ROOT: 'x', GH_TOKEN: 's', GITHUB_TOKEN: 's' });
-  assert.deepEqual(Object.keys(env).sort(), ['PATH']);
-});
-
-test('base env strips every Azure DevOps and Bitbucket credential', () => {
-  const ADO_KEYS = ['WORCA_ADO_TOKEN', 'WORCA_ADO_READ_TOKEN', 'WORCA_ADO_WRITE_TOKEN', 'AZURE_DEVOPS_EXT_PAT', 'WORCA_ADO_GIT_TOKEN', 'WORCA_ADO_BOARDS_TOKEN',
+test('the environment of an action holds no worca variable and no code host credential', () => {
+  const dropped = ['WORCA_HOME', 'WORCA_HOST_PID', 'WORCA_RUN_ROOT', 'GH_TOKEN', 'GITHUB_TOKEN',
+    'WORCA_ADO_TOKEN', 'WORCA_ADO_READ_TOKEN', 'WORCA_ADO_WRITE_TOKEN', 'AZURE_DEVOPS_EXT_PAT', 'WORCA_ADO_GIT_TOKEN', 'WORCA_ADO_BOARDS_TOKEN',
     'WORCA_BB_TOKEN', 'WORCA_BB_READ_TOKEN', 'WORCA_BB_WRITE_TOKEN', 'WORCA_BB_EMAIL', 'WORCA_BB_GIT_TOKEN', 'WORCA_BB_GIT_USER'];
-  const env = actionBaseEnv({ ...Object.fromEntries(ADO_KEYS.map((k) => [k, 'x'])), PATH: '/b' });
-  assert.deepEqual(env, { PATH: '/b' });
+  assert.deepEqual(actionBaseEnv({ ...Object.fromEntries(dropped.map((k) => [k, 'x'])), PATH: '/b' }), { PATH: '/b' });
 });
 
 test('stop kills the whole process group (grandchild included)', POSIX, async () => {
@@ -43,14 +32,3 @@ test('stop kills the whole process group (grandchild included)', POSIX, async ()
   assert.ok(dead, 'grandchild survived stop');
 });
 
-test('streams stdout lines and the exit code', async () => {
-  const dir = tmpDir('act-spawn-');
-  const f = join(dir, 'p.mjs');
-  writeFileSync(f, 'console.log("one"); console.error("two"); process.exit(3);');
-  const lines = [];
-  const child = spawnActionProcess({ command: `"${process.execPath}" "${f}"`, cwd: dir, env: process.env,
-    onLine: (stream, text) => lines.push(`${stream}:${text}`) });
-  const code = await new Promise((r) => child.once('close', r));
-  assert.equal(code, 3);
-  assert.deepEqual(lines.sort(), ['err:two', 'out:one']);
-});

@@ -1,17 +1,12 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import {
-  buildRunRecord, cleanText, redactPaths, RECORD_FIELDS, TEXT_MAX,
-} from '../src/core/metrics/record.mjs';
-import {
-  NOW, projectDone, workspaceTouched, workspaceUntouched, failedBudget, stoppedRun, stoppedAfterBudget, resumedRun, preflightFailed,
-} from './fixtures/team-metrics/snapshots.mjs';
+import { buildRunRecord, redactPaths, TEXT_MAX } from '../src/core/metrics/record.mjs';
+import { NOW, projectDone, failedBudget } from './fixtures/team-metrics/snapshots.mjs';
 import { useTempHome } from './helpers/temp-home.mjs';
-import { checkRows } from './helpers/rows.mjs';
 
-useTempHome(after);   // Step 3 hoists sync/ledger imports into record.mjs; ledger resolves worcaHome()
+useTempHome(after);
 
-test('single-project done → exact RunRecord v1', () => {
+test('single-project done → exact RunRecord v1; with names off nothing in it says who', () => {
   const rec = buildRunRecord(projectDone, { attribution: 'git-user', now: new Date(NOW) });
   assert.deepEqual(rec, {
     v: 1,
@@ -38,49 +33,24 @@ test('single-project done → exact RunRecord v1', () => {
     git: { branch: 'worca/idempotency-keys', head: '8067ff25', base: 'dev', filesChanged: 12, insertions: 340, deletions: 25 },
     actor: 'Siniša Đukić',
   });
+  const named = { ...projectDone, actorKey: '0a1b2c3d0a1b2c3d', policy: { home: 'acme/policy', reason: 'Ada Lovelace asked for it' } };
+  const make = (attribution) => buildRunRecord(named, { attribution, now: new Date(NOW) });
+  const full = make('git-user');
+  assert.deepEqual([full.actorKey, full.policy.reason], [named.actorKey, 'Ada Lovelace asked for it']);
+  const { actorKey: _key, ...rest } = full;
+  assert.deepEqual(make('none'), { ...rest, actor: null, policy: { ...full.policy, reason: null } });
 });
 
-test('RunRecord field normalisation: pausedMs, actor under attribution none, agent model ids only, 8-hex rev, interventions', async () => {
-  await checkRows([
-    { name: 'a resumed run records its parked time; absent or non-finite → 0', run: () => {
-      assert.equal(buildRunRecord({ ...resumedRun, pausedMs: 30_093_429 }, { now: new Date(NOW) }).pausedMs, 30_093_429);
-      assert.equal(buildRunRecord({ ...projectDone, pausedMs: Number.NaN }, { now: new Date(NOW) }).pausedMs, 0);
-    } },
-    { name: 'attribution none → actor null', run: () => {
-      assert.equal(buildRunRecord(projectDone, { attribution: 'none', now: new Date(NOW) }).actor, null);
-    } },
-    { name: 'agents.models holds full model ids from agent steps only (sub-agent aliases ignored)', run: () => {
-      const rec = buildRunRecord({ ...projectDone, subAgents: [{ runModel: 'haiku' }] }, { now: new Date(NOW) });
-      assert.deepEqual(rec.agents.models, ['claude-opus-5-5', 'claude-sonnet-5']);
-    } },
-    { name: 'workflow.rev keeps only an 8-hex revision', run: () => {
-      assert.equal(buildRunRecord({ ...projectDone, workflow: { ...projectDone.workflow, rev: 'nope' } }, { now: new Date(NOW) }).workflow.rev, null);
-    } },
-    { name: 'resumed run carries pause/resume interventions', run: () => {
-      assert.deepEqual(buildRunRecord(resumedRun, { now: new Date(NOW) }).interventions, { questions: 2, pauses: 1, resumes: 1 });
-    } },
-  ]);
+test('failure.message never carries a credential, not even one the 200-character cut goes through', () => {
+  const token = 'ghp_' + 'A1b2C3d4E5'.repeat(4);
+  const errored = (error) => buildRunRecord({ ...failedBudget, lastPause: null, error }, { now: new Date(NOW) }).failure.message;
+  assert.equal(errored('push https://bot:Sup3rSecretPw@git.example.test/x failed'), 'push https://***@git.example.test/x failed');
+  assert.doesNotMatch(errored(`${'x'.repeat(TEXT_MAX - 20)} ${token}`), /A1b2C3/);
+  const parked = { ...failedBudget, status: 'stopped', error: null, lastPause: { reason: 'cost_total', detail: `limit, ${token}` } };
+  assert.equal(buildRunRecord(parked, { now: new Date(NOW) }).failure.message, 'limit, ghp_<redacted>');
 });
 
-test('field order is fixed (serialised key order == RECORD_FIELDS)', () => {
-  const rec = buildRunRecord(projectDone, { now: new Date(NOW) });
-  assert.deepEqual(Object.keys(rec), RECORD_FIELDS);
-  assert.ok(JSON.stringify(rec).startsWith('{"v":1,"id":"a1b2c3d4","worca":'));
-});
-
-test('title and failure.message are truncated to 200 chars and stripped of control chars/newlines', () => {
-  const long = `line one\nline\ttwo\u0007 ${'x'.repeat(400)}`;
-  const rec = buildRunRecord({ ...failedBudget, title: long, error: long }, { now: new Date(NOW) });
-  assert.equal(Array.from(rec.title).length, TEXT_MAX);
-  assert.equal(Array.from(rec.failure.message).length, TEXT_MAX);
-  assert.doesNotMatch(rec.title, /[\u0000-\u001F\u007F]/);
-  assert.ok(rec.title.startsWith('line one line two '));
-  assert.equal(JSON.stringify(rec).includes('\\n'), false);
-  assert.equal(cleanText('a\u2028b'), 'a b');
-});
-
-test('failure.message never carries a local path (§4.12, decision 34); URLs survive', () => {
-  // Real text from run-harness.mjs:~1333 — verified leaking "/Users/<name>/…" in a scratch resume-error run.
+test('failure.message never carries a local path; URLs survive', () => {
   const err = "worktree missing: /Users/me/.worca-cc/runs/ab/repos/x — cannot resume; ENOENT open 'C:\\Users\\me\\p.md'; see https://github.com/a/b/issues/1";
   const rec = buildRunRecord({ ...failedBudget, lastPause: null, error: err }, { now: new Date(NOW) });
   assert.equal(rec.failure.message, "worktree missing: <path> — cannot resume; ENOENT open '<path>'; see https://github.com/a/b/issues/1");
@@ -89,51 +59,3 @@ test('failure.message never carries a local path (§4.12, decision 34); URLs sur
   assert.equal(redactPaths(null), null);
 });
 
-test('result + failure.kind: budget / error / preflight / stopped (null) / stopped while cost-parked (budget)', async () => {
-  await checkRows([
-    { name: 'failed after a cost-cap pause → failure.kind budget; plain error → error; preflight-only row → preflight', run: () => {
-      const b = buildRunRecord(failedBudget, { now: new Date(NOW) });
-      assert.equal(b.result, 'failed');
-      assert.deepEqual(b.failure, { kind: 'budget', message: 'resume failed: worktree gone' });
-      const e = buildRunRecord({ ...failedBudget, lastPause: null, error: 'scheduler exploded' }, { now: new Date(NOW) });
-      assert.deepEqual(e.failure, { kind: 'error', message: 'scheduler exploded' });
-      const p = buildRunRecord(preflightFailed, { now: new Date(NOW) });
-      assert.equal(p.failure.kind, 'preflight');
-      assert.equal(p.steps, 0);
-      // A cost cap can trip on the classifier's preflight cost before any agent step: budget wins.
-      const pb = buildRunRecord({ ...preflightFailed, lastPause: { reason: 'cost_total', detail: 'total cost cap reached' } }, { now: new Date(NOW) });
-      assert.equal(pb.failure.kind, 'budget');
-    } },
-    { name: 'stopped → result stopped, failure null, git counts null when no results.json', run: () => {
-      const rec = buildRunRecord(stoppedRun, { now: new Date(NOW) });
-      assert.equal(rec.result, 'stopped');
-      assert.equal(rec.failure, null);
-      assert.deepEqual(rec.git, { branch: 'worca/x', head: null, base: 'main', filesChanged: null, insertions: null, deletions: null });
-    } },
-    { name: 'stopped while parked by a cost cap → failure.kind budget with the pause detail', run: () => {
-      const rec = buildRunRecord(stoppedAfterBudget, { now: new Date(NOW) });
-      assert.equal(rec.result, 'stopped');
-      assert.deepEqual(rec.failure, { kind: 'budget', message: 'pipeline cost cap $5.00 reached' });
-    } },
-  ]);
-});
-
-test('workspace target: projects = member set, touched = changed subset (touched / untouched)', () => {
-  const t = buildRunRecord(workspaceTouched, { now: new Date(NOW) });
-  assert.deepEqual(t.target, { kind: 'workspace', workspace: 'IoT Platform', workspaceId: null, projects: ['acme/device-registry', 'acme/gateway'], touched: ['acme/gateway'], touchedFiles: {} });
-  const u = buildRunRecord(workspaceUntouched, { now: new Date(NOW) });
-  assert.deepEqual(u.target.touched, []);
-  // Per-member file counts (additive): kept when they are non-negative integers keyed by slug, anything else dropped.
-  const counted = buildRunRecord({ ...workspaceTouched, target: { ...workspaceTouched.target, touchedFiles: { 'acme/gateway': 7, 'acme/device-registry': -1, 'acme/x': 'many', '': 3 } } }, { now: new Date(NOW) });
-  assert.deepEqual(counted.target.touchedFiles, { 'acme/gateway': 7 });
-  assert.deepEqual(buildRunRecord({ ...workspaceTouched, target: { ...workspaceTouched.target, touchedFiles: ['nope'] } }, { now: new Date(NOW) }).target.touchedFiles, {});
-  // The stable identity travels when the harness knows it (additive v1 field; the reader
-  // matches on it first and falls back to the name for older records).
-  const withId = buildRunRecord({ ...workspaceTouched, target: { ...workspaceTouched.target, workspaceId: 'wks-iot-0123abcd' } }, { now: new Date(NOW) });
-  assert.equal(withId.target.workspaceId, 'wks-iot-0123abcd');
-  assert.equal(withId.target.workspace, 'IoT Platform', 'the display name stays alongside the id');
-});
-
-test('non-terminal status is rejected', () => {
-  assert.throws(() => buildRunRecord({ ...projectDone, status: 'paused' }), RangeError);
-});

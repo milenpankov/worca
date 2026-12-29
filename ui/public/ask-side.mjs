@@ -1,21 +1,13 @@
-// ui/public/ask-side.mjs — Ask worca beside the page: the side column's controller (aside#ask-side under the top bar,
-// beside main.main). It shows and hides the column (the person's choice is remembered across pages and reloads; a page
-// without the column hides it without forgetting), sizes it (360-680px from its left edge, remembered), plays the
-// 320 ms slide, and answers the rail question app.js asks (railCollapsed). The chat itself is app.js's: onShow moves
-// the ONE Ask panel in (told whether the header button asked), onHide closes it. Where the column covers the page
-// (<= 1080px), uncover() steps it aside for a page the chat itself opened (a run card, a link).
-
 export const SIDE_MIN = 360;
 export const SIDE_MAX = 680;
 export const SIDE_DEFAULT = 440;
 export const SIDE_MS = 320;
 export const PAGE_MIN = 640;
-export const MENU_W = 224;   // the fold threshold of the DEFAULT menu; a wider chosen menu is capped by menuRoom instead
+export const MENU_W = 224;
 export const OPEN_KEY = 'worca-cc.askSide.open';
 export const WIDTH_KEY = 'worca-cc.askSide.width';
 const STEP = 20;
 
-/** A stored or dragged width as the column takes it: nothing usable → the default; else rounded into 360-680. */
 export function clampWidth(px) {
   if (px === null || px === undefined || px === '') return SIDE_DEFAULT;
   const n = Number(px);
@@ -23,7 +15,6 @@ export function clampWidth(px) {
   return Math.min(SIDE_MAX, Math.max(SIDE_MIN, Math.round(n)));
 }
 
-/** > 1080px the column pushes the page; 761-1080px it covers the main column; ≤ 760px it is full width under the bar. */
 export function sideTier(innerWidth) {
   const w = Number(innerWidth) || 0;
   if (w > 1080) return 'push';
@@ -31,27 +22,18 @@ export function sideTier(innerWidth) {
   return 'full';
 }
 
-/** The sidebar folds to its rail while a pushing column would leave the page narrower than 640px (never stored). */
 export function railForced({ innerWidth, sideW, termW = 0, shown }) {
   return !!shown && sideTier(innerWidth) === 'push' && (Number(innerWidth) || 0) - MENU_W - (Number(sideW) || 0) - (Number(termW) || 0) < PAGE_MIN;
 }
 
-/** The widest the full menu may render beside a pushing column so the page keeps its 640px (Infinity: no column).
- *  Wherever railForced is false this is at least MENU_W, so the menu's own 180px floor never stalls it. */
 export function menuRoom({ innerWidth, sideW, termW = 0, shown }) {
   if (!shown || sideTier(innerWidth) !== 'push') return Infinity;
   return (Number(innerWidth) || 0) - (Number(sideW) || 0) - (Number(termW) || 0) - PAGE_MIN;
 }
 
-/**
- * @param {{ doc: Document, win: Window, storage: Storage|null, aside: HTMLElement, button: HTMLElement,
- *   getTermW?: () => number, onShow?: (o: { focus: boolean, button: boolean }) => void, onHide?: () => void, onLayout?: () => void }} o
- */
 export function createAskSide({ doc, win, storage, aside, button, getTermW = () => 0, onShow = () => {}, onHide = () => {}, onLayout = () => {} }) {
   const read = (k) => { try { return storage ? storage.getItem(k) : null; } catch { return null; } };
-  const write = (k, v) => { try { if (storage) storage.setItem(k, v); } catch { /* private mode: a remembered choice is a nicety */ } };
-  // parked: stepped aside for a page the chat opened (uncover): routes leave it aside until a page has no column; the
-  // person's show() reveals it whatever the flag says.
+  const write = (k, v) => { try { if (storage) storage.setItem(k, v); } catch {} };
   const st = { available: false, shown: false, width: clampWidth(read(WIDTH_KEY)), timer: null, drag: null, dead: false, parked: false };
   const body = doc.body;
   const reduced = () => {
@@ -59,7 +41,6 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
   };
   const wanted = () => read(OPEN_KEY) === '1';
 
-  // The left edge's grab zone: a keyboard separator too (ArrowLeft widens, ArrowRight narrows).
   const grip = doc.createElement('div');
   grip.className = 'ask-side-grip';
   grip.setAttribute('role', 'separator');
@@ -99,7 +80,6 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
   }
   function conceal({ animate = true } = {}) {
     if (!st.shown) {
-      // A hide still sliding out when the route takes the column away (Chat, Workflows): gone at once, as promised.
       if (!animate && aside.classList.contains('is-leaving')) { clearMotion(); aside.hidden = true; body.classList.remove('ask-side-open'); }
       return;
     }
@@ -119,8 +99,6 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
       st.timer = win.setTimeout(done, SIDE_MS);
     } else done();
   }
-  /** The person's: remembered. Shown at once where the column is available, else on the next page that has it.
-   *  `button`: the header button asked (onShow then lands on the chat whose reply lit its dot, as the Chat row does). */
   function show({ focus = false, button: viaButton = false } = {}) {
     write(OPEN_KEY, '1');
     if (st.available) reveal({ focus, button: viaButton });
@@ -129,26 +107,20 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
     write(OPEN_KEY, '0');
     const hadFocus = aside.contains(doc.activeElement);
     conceal();
-    if (hadFocus) { try { button.focus(); } catch { /* detached */ } }   // a keyboard Hide chat lands on the toggle, never <body>
+    if (hadFocus) { try { button.focus(); } catch {} }
   }
   function toggle() {
     if (st.shown) hide();
     else show({ focus: true, button: true });
   }
-  /** A run card or a page link in the chat opens a page: where the column covers the page (<= 1080px) it steps aside
-   *  so that page shows, the choice kept; the button, an entry point or a page without the column ends it. Above
-   *  1080px the page is beside the chat already (L9). */
   function uncover() {
     if (!st.shown || sideTier(win.innerWidth) === 'push') return;
     st.parked = true;
-    // A focus in the column, or one the opener's own close already dropped on <body> (a topic row or Manage in Connectors
-    // closes its menu first), goes to the toggle; a focus on the page or in the bar stays where it is.
     const f = doc.activeElement;
     const hadFocus = !f || f === doc.body || aside.contains(f);
     conceal();
-    if (hadFocus) { try { button.focus(); } catch { /* detached */ } }   // the link or card that opened the page goes with the column
+    if (hadFocus) { try { button.focus(); } catch {} }
   }
-  /** The route's: Chat and Workflows have no column (hidden at once, the choice kept); every other page shows it when wanted. */
   function setAvailable(on) {
     st.available = !!on;
     if (!st.available) { st.parked = false; conceal({ animate: false }); }
@@ -159,7 +131,7 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
   const onResize = () => onLayout();
   const onMove = (e) => {
     if (!st.drag) return;
-    if (!e.buttons) { onUp(); return; }                // a release this document never saw (over an iframe)
+    if (!e.buttons) { onUp(); return; }
     const right = aside.getBoundingClientRect().right;
     setWidth(right - e.clientX);
   };
@@ -176,7 +148,7 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
     if (e.button !== 0 || st.drag) return;
     e.preventDefault();
     st.drag = { id: e.pointerId };
-    try { grip.setPointerCapture?.(e.pointerId); } catch { /* synthetic pointer */ }
+    try { grip.setPointerCapture?.(e.pointerId); } catch {}
     aside.classList.add('is-resizing');
     doc.addEventListener('pointermove', onMove);
     doc.addEventListener('pointerup', onUp);
@@ -184,7 +156,7 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
   };
   const onKey = (e) => {
     if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
-    if (e.altKey || e.ctrlKey || e.metaKey) return;  // Alt+Left is the browser's Back
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     setWidth(st.width + (e.key === 'ArrowLeft' ? STEP : -STEP), { store: true });
   };
@@ -205,7 +177,6 @@ export function createAskSide({ doc, win, storage, aside, button, getTermW = () 
     width: () => st.width,
     forcesRail: () => railForced({ innerWidth: win.innerWidth || 0, sideW: st.width, termW: getTermW(), shown: st.shown }),
     menuRoom: () => menuRoom({ innerWidth: win.innerWidth || 0, sideW: st.width, termW: getTermW(), shown: st.shown }),
-    /** Something else moved the layout (the terminal pane opened or closed): re-ask the rail question. */
     relayout: () => onLayout(),
     destroy() {
       st.dead = true;

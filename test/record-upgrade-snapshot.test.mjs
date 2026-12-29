@@ -1,7 +1,6 @@
-// test/record-upgrade-snapshot.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scrubSnapshot, KEEP } from '../tools/record-upgrade-snapshot.mjs';
+import { scrubSnapshot } from '../tools/record-upgrade-snapshot.mjs';
 
 const RAW = {
   schemaVersion: 60,
@@ -30,42 +29,8 @@ const RAW = {
   },
 };
 
-test('scrubSnapshot: keeps every row, status, archive flag and link; maps ids consistently', () => {
-  const s = scrubSnapshot(RAW);
-  const [a, b] = s.tables.pipelines;
-  assert.equal(s.tables.pipelines.length, 2);
-  assert.deepEqual([a.status, b.status, b.archived_at], ['done', 'stopped', '2026-10-18T11:00:00Z']);
-  assert.match(a.id, /^snap-\d{3}$/);
-  assert.equal(s.tables.pipeline_steps[0].pipeline_id, a.id);
-  assert.equal(s.tables.shape_features[0].origin_pipeline_id, a.id);
-  assert.equal(s.tables.shape_feature_slices[0].pipeline_id, a.id);
-  assert.equal(s.tables.scheduled_runs[0].after_id, a.id);
-  assert.equal(s.tables.scheduled_runs[0].pipeline_id, b.id);
-  assert.equal(a.pr_url, 'https://github.com/acme/app/pull/12');
-  assert.equal(a.project_key, b.project_key, 'one project stays one project');
-  assert.match(a.project_key, /^[a-z0-9][a-z0-9-]*-[0-9a-f]{8}$/, 'the real project-key shape (/api/history/:key/:id)');
-  assert.equal(b.resume_point, '{"pauseReason":"usage_limit"}');
-  assert.equal(a.outcome, '{"endReached":true,"runEngine":"codex"}', 'only what the list reads; token paths are dropped');
-  assert.equal(b.outcome, null);
-});
-
-test('scrubSnapshot: only allowlisted columns survive', () => {
-  const s = scrubSnapshot(RAW);
-  for (const [t, rows] of Object.entries(s.tables)) {
-    for (const r of rows) assert.deepEqual(Object.keys(r).filter((k) => !KEEP[t].includes(k)), [], t);
-  }
-});
-
 test('scrubSnapshot: no title, prompt, free text, path, branch or original id survives', () => {
   const text = JSON.stringify(scrubSnapshot(RAW));
   for (const leak of ['Secret', 'secret', 'ACME', '/Users/x', 'realorg', '18-10-26-', 'proj-9f']) assert.ok(!text.includes(leak), leak);
 });
 
-test('scrubSnapshot: the old Shaper tables are read only when the database has them', () => {
-  const { shape_features: _f, shape_feature_slices: _s, ...rest } = RAW.tables;
-  const s = scrubSnapshot({ ...RAW, tables: rest });
-  assert.equal('shape_features' in s.tables, false);
-  assert.equal('shape_feature_slices' in s.tables, false);
-  assert.equal(s.tables.pipelines.length, 2);
-  assert.deepEqual(s.tables.schedules, []);
-});

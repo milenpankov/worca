@@ -1,7 +1,3 @@
-// ui/public/settings-index.mjs — what the top bar search can find in Settings and among the settings inside the
-// Add-ons pages (Marketplace, Connectors, Models, whose Providers tab holds the provider rows).
-// Hand-written (the product team owns the alternative words); test/ui-settings-index.test.mjs pins every
-// tab / card id, its mode and its Labs gate to ui/public/index.html, so a moved or re-gated card fails there.
 import { flagByKey } from '../../src/shared/flags/registry.mjs';
 import { levelRank, LEVEL_INFO } from './ui-level.mjs';
 
@@ -17,7 +13,7 @@ export const TABS = Object.freeze([
   tab('experimental', 'Labs', { alts: ['experimental', 'beta', 'feature flags', 'flags', 'early access', 'features'] }),
   tab('ask', 'Chat', { min: 'advanced', alts: ['ask', 'assistant', 'conversation'] }),
   tab('guardrails', 'Guardrails', { min: 'advanced', alts: ['guardrail', 'permissions', 'safety', 'rules', 'allow', 'deny', 'sets'] }),
-  tab('memory', 'Memory', { min: 'advanced', alts: ['remember', 'notes', 'defragment', 'context'] }),
+  tab('memory', 'Memory', { alts: ['remember', 'context'] }),
 ]);
 
 export const CARDS = Object.freeze([
@@ -52,13 +48,11 @@ export const CARDS = Object.freeze([
   card('ask', 'ask-settings-card', 'Limits & access', { alts: ['limits', 'access', 'tools', 'spend', 'read only'] }),
 ]);
 
-/** Settings cards the search leaves out on purpose: shown only with a credential broker. */
 export const UNLISTED_CARDS = Object.freeze(['credentials-card']);
 
 const TAB_BY_ID = new Map(TABS.map((t) => [t.id, t]));
 const uniq = (a) => [...new Set(a.filter(Boolean))];
 
-/** Settings rows' source: tabs first, then cards, each with its effective mode and Labs gates. */
 export const SETTING_ENTRIES = Object.freeze([
   ...TABS.map((t) => ({
     id: `tab:${t.id}`, type: 'tab', title: t.title, tabTitle: '', alts: t.alts, min: t.min, flags: uniq([t.flag]),
@@ -74,21 +68,14 @@ export const SETTING_ENTRIES = Object.freeze([
   }),
 ]);
 
-/** The three Add-ons pages (the former Settings tabs), by their view name. */
 export const ADDON_PAGES = Object.freeze({ marketplace: 'Marketplace', connectors: 'Connectors', models: 'Models' });
 
 const addon = (page, key, title, href, o = {}) => ({
   id: `addon:${page}/${key}`, type: 'addon', page, title, tabTitle: ADDON_PAGES[page], meta: '', alts: [], min: 'simple', flags: [],
   href, card: '', ...o,
 });
-/** A provider row on the Models page's Providers tab. Its id keeps `addon:providers/<key>`; the meta names the tab
- *  (the page title alone would read "Models"); the alt "providers" lets the old page name still find it. */
 const provider = (key, title, row, alts) => addon('models', key, title, `#models/providers/${row}`,
   { id: `addon:providers/${key}`, meta: 'Models · Providers', alts });
-/** The settings INSIDE the Add-ons pages (the pages themselves are in the left menu). A row on a static card locks by
- *  that card's own mode (`card` names it); a row naming a Models › Jobs block ('#models/jobs/<part>', built at runtime
- *  by models/jobs-view.mjs) locks by that block's level; every other row is page-level and never locks (A-9: the
- *  page's own banner says when it is above the mode). test/ui-settings-index.test.mjs pins all three. */
 export const ADDON_ENTRIES = Object.freeze([
   addon('marketplace', 'browse', 'Browse plugins', '#marketplace', { alts: ['plugins', 'extensions', 'store', 'install', 'catalog', 'add-ons'] }),
   addon('marketplace', 'installed', 'Installed plugins', '#marketplace/installed', { alts: ['plugins', 'update', 'uninstall', 'remove', 'enable', 'disable'] }),
@@ -100,7 +87,7 @@ export const ADDON_ENTRIES = Object.freeze([
   addon('models', 'roles', 'Roles', '#models/jobs/roles', { alts: ['model roles', 'default model', 'fallback model', 'llm'] }),
   addon('models', 'engines', 'Step models', '#models/jobs/steps', { min: 'advanced', alts: ['engine', 'default engine', 'step models', 'models per engine', 'claude', 'codex'] }),
   addon('models', 'helper-jobs', 'Helper job models', '#models/jobs/helpers', { min: 'advanced',
-    alts: ['helper model', 'helper jobs', 'utility model', 'titles', 'title model', 'classifier', 'auto workflow model', 'pr description', 'memory defragment', 'workspace scan'] }),
+    alts: ['helper model', 'helper jobs', 'utility model', 'titles', 'title model', 'classifier', 'auto workflow model', 'pr description', 'workspace scan'] }),
   provider('copilot', 'GitHub Copilot', 'copilot', ['copilot', 'sign in', 'github', 'account', 'quota', 'premium requests', 'providers']),
   provider('openai', 'OpenAI-compatible', 'openai', ['openai', 'api key', 'key', 'base url', 'endpoint', 'gpt', 'local models', 'ollama', 'lm studio', 'providers']),
   provider('openrouter', 'OpenRouter', 'openrouter', ['openrouter', 'api key', 'key', 'free models', 'openai-compatible', 'providers']),
@@ -112,9 +99,6 @@ export const ADDON_ENTRIES = Object.freeze([
 
 const MODEL_SOURCE = Object.freeze({ global: 'Your model', plugin: 'From a plugin', policy: 'Team policy' });
 const named = (v) => typeof v === 'string' && v !== '';
-/** Add-ons rows built from data the app already has (global-search.mjs sources): one "<plugin> settings" row per
- *  installed plugin that has settings (its manage sheet at Settings), one row per MCP server, one per own, plugin or
- *  team-policy model (built-ins are found through the catalogue and card rows). Page-level: never locked. */
 export function addonEntriesFrom({ plugins = [], connectors = [], models = [] } = {}) {
   const list = (v) => (Array.isArray(v) ? v.filter(Boolean) : []);
   const out = [];
@@ -137,8 +121,6 @@ export function addonEntriesFrom({ plugins = [], connectors = [], models = [] } 
   return out;
 }
 
-/** What still stands between the user and `entry`: a mode lock first, then each Labs flag that is off.
- *  A missing or unknown level reads as Expert (ui-level.mjs normalizeLevel): nothing is mode-locked. */
 export function locksFor(entry, { level, flags } = {}) {
   const locks = [];
   if (levelRank(level) < levelRank(entry.min)) locks.push({ type: 'mode', min: entry.min });
@@ -148,7 +130,6 @@ export function locksFor(entry, { level, flags } = {}) {
   return locks;
 }
 
-/** The row's unlock note: "Switch to Advanced mode · Turn on Labs: Cost tags, Run labels". */
 export function lockNote(locks) {
   const mode = locks.find((l) => l.type === 'mode');
   const flags = locks.filter((l) => l.type === 'flag').map((l) => l.title);

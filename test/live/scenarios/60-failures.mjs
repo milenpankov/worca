@@ -1,8 +1,3 @@
-// test/live/scenarios/60-failures.mjs
-// Failure paths on the Claude harness: what a user sees when the model id is
-// wrong, the endpoint refuses the credential, the CLI is signed out, worca's MCP
-// registry is damaged, or a Codex model id lands on a Claude run. Each must end
-// fast and readably — never a hang, never a silent fallback.
 import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { SUBTRACT_TASK, checkCalcRun, checkRunDone } from '../lib/checks.mjs';
@@ -11,7 +6,6 @@ import { fakeGateway, flagOf, implementOnly, nodeTaps, retargetTapHome, waitTerm
 const FAST_MS = 3 * 60 * 1000;
 const NOOP_PROMPT = 'Reply with the single word OK. Do not use any tool and do not modify any file.';
 
-/** Everything a user could read about why the run stopped. */
 function why(res, run) {
   return [res?.stdout?.slice(-1500), res?.stderr?.slice(-800), run?.pauseReason, JSON.stringify(run?.pauseDetail ?? '')].filter(Boolean).join(' ‖ ');
 }
@@ -107,7 +101,6 @@ export default [
     title: 'a Codex model id (gpt-5.5) on a Claude run: refused or a clear error, never a silent fallback (R3)',
     tier: 'core', models: ['gpt-5.5'], diff: true,
     async run(t) {
-      // CLI path.
       const r = await implementOnly(t, NOOP_PROMPT, { timeoutMs: 10 * 60 * 1000 });
       const taps = nodeTaps(t.sb);
       const used = taps.map((tp) => ({ argv: flagOf(tp, '--model'), init: tp.wire?.mainInit?.model || null }));
@@ -116,21 +109,20 @@ export default [
       t.check('CLI: no silent fallback (a done run whose nodes ran on another model)', !silent, JSON.stringify(used));
       t.check('CLI: refused, errored, or really ran gpt-5.5 as asked', r.res.code !== 0 || r.run?.status !== 'done' || used.every((u) => u.argv === 'gpt-5.5'), JSON.stringify(used));
 
-      // Server path: a defragment run is the one start that takes a model pair (checkStartPair).
       const srv = await t.sb.server();
       try {
         await registerProject(srv, r.proj);
         const before = new Set(t.sb.runs().map((x) => x.id));
-        const start = await srv.api('POST', '/api/run', { projectDir: r.proj, workflowId: 'wf_memory_defrag', memoryScope: 'project', model: 'gpt-5.5', prompt: 'Defragment project memory.', title: 'live defrag gpt' });
-        t.note(`API defrag start with model gpt-5.5: ${start.status} ${start.text.slice(0, 200)}`);
+        const start = await srv.api('POST', '/api/run', { projectDir: r.proj, workflowId: r.wf, model: 'gpt-5.5', prompt: NOOP_PROMPT, title: 'live api gpt' });
+        t.note(`API start with model gpt-5.5: ${start.status} ${start.text.slice(0, 200)}`);
         if (start.status >= 200 && start.status < 300) {
           const row = await waitTerminal(t.sb, null, { timeoutMs: 15 * 60 * 1000 });
           const fresh = t.sb.runs().find((x) => !before.has(x.id));
           const seen = new Set(taps.map((x) => x.seq));
-          const dtaps = t.sb.agentTaps().filter((tp) => !seen.has(tp.seq) && /\| task: /.test(tp.site));
-          const dused = dtaps.map((tp) => flagOf(tp, '--model'));
-          t.note(`API defrag run ${fresh?.id} → ${row?.status}; node --model: ${dused.join(',') || '(no agent spawn)'}`);
-          t.check('API: accepted defrag run does not silently run another model', !(fresh?.status === 'done' && dused.some((m) => m && m !== 'gpt-5.5')), dused.join(','));
+          const apiTaps = t.sb.agentTaps().filter((tp) => !seen.has(tp.seq) && /\| task: /.test(tp.site));
+          const apiUsed = apiTaps.map((tp) => flagOf(tp, '--model'));
+          t.note(`API run ${fresh?.id} → ${row?.status}; node --model: ${apiUsed.join(',') || '(no agent spawn)'}`);
+          t.check('API: an accepted run does not silently run another model', !(fresh?.status === 'done' && apiUsed.some((m) => m && m !== 'gpt-5.5')), apiUsed.join(','));
         } else {
           t.check('API: refusal names the model', /gpt-5\.5|model|codex/i.test(start.text), start.text.slice(0, 300));
         }

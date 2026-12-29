@@ -64,6 +64,10 @@ disabled until each one is fixed:
   Below Advanced, where that tab is hidden, the card says to delete the preset from the **⋯** menu
   beside Preset, or to switch to Advanced to edit its scope.
 
+A source branch that is not in the project's list of branches any more stays in the form as *release/2 (not found)*, at
+every interface level. Pick another one: the start is refused when neither the project nor its remote has that branch.
+In a workspace, such a project starts from its default branch instead.
+
 The server checks again when the run starts (`POST /api/run` with `presetId`) and refuses a
 broken setup with 409 `preset-broken`, naming the same items.
 
@@ -134,7 +138,8 @@ worca run --preset "Quick fix" [--prompt "…"] (--plan PATH | --plan-run ID:PAT
 
 `worca run` starts a run from a preset with just a prompt, or a plan to build as written: `--plan`
 names a file of the project (relative to the current directory), `--plan-run` a file an ended run
-left. With a prompt too, the prompt is the request. A workspace takes `--plan-run` only. The
+left. A preset with [Hindsight](memory.md#hindsight) needs neither, because Hindsight writes its own task. With a prompt too,
+the prompt is the request. A workspace takes `--plan-run` only. The
 preset's workflow must take a plan (Auto, or one whose Task step does); the server refuses it otherwise. It sends the run to the running Worca
 server, so start one first with `worca ui`. The name matches in any case, among the *Any project*
 presets and the ones pinned to the project (the current directory, or `--project`) or to
@@ -144,7 +149,7 @@ presets and the ones pinned to the project (the current directory, or `--project
 |---|---|
 | 0 | The run started |
 | 1 | No preset by that name here (the in-scope names are listed), the preset is pinned to another project or workspace, the preset cannot start (one line per broken item), no Worca server is running, or run presets are turned off |
-| 2 | A usage error: no `--preset`, neither `--prompt` nor a plan, `--plan` and `--plan-run` together, a `--plan` path outside the project, `--plan` with `--workspace`, or an unknown option |
+| 2 | A usage error: no `--preset`, neither `--prompt` nor a plan (a Hindsight preset needs none), `--plan` and `--plan-run` together, a `--plan` path outside the project, `--plan` with `--workspace`, or an unknown option |
 
 `worca run --preset` is unaffected by interface levels.
 

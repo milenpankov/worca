@@ -1,21 +1,6 @@
-// ui/public/scheduled-runs/schedule-dialog.mjs
-// The New schedule dialog (boards 6-8 of "Schedules, reimagined"): three numbered steps, What should run?, When?
-// and Check, with Cancel / Schedule. Three modes:
-//   new   all three steps; the result carries the task, the target and the workflow (it posts through `submit`);
-//   edit  a repeating schedule: step 1 is read-only text and the presets leave out Once and After a run;
-//   when  the New run form's Schedule… / Change…: no step 1; it resolves the pick for the form.
-// Every sentence and state line comes from schedule-dialog-words.mjs; the rules are checked with the same recurrence
-// module the server and the CLI use, so what the Check step says is what will run.
-//
-// openScheduleDialog(opts) -> Promise<result|null>
-//   result (once):   { scheduledFor: ISO-with-Z, ifMissed, graceMin }
-//   result (repeat): { repeat: { rule, overlap, maxFailures }, ifMissed, graceMin }
-//   result (after):  { after: { kind, id, title }, afterPolicy, sourceFromPrevious? }
-//   + sync: { beforeRun?, onDiverged? }   only when the Sync block shows, and only what was set
-//   + task, target: { kind, projectDir? | workspaceId? }, workflowId, memoryScope (a scoped workflow only; task is then '')
-//                                                                      in new mode only
-
+import { HINDSIGHT_LIST_TEXT, SCAN_DEFAULT, SCAN_SIZES, SCAN_WORDS, isScanSize } from '../../../src/shared/hindsight.mjs';
 import { normalizeRule, previewOccurrences, zonedToUtc, zonedParts, localDate, isValidTimeZone } from '../../../src/shared/schedule/recurrence.mjs';
+import { DEFAULT_WORKFLOW_ID } from '../../../src/shared/workflow-capabilities.mjs';
 import { guardModal } from '../modal-guard.mjs';
 import { layoutDialog } from '../dialog-layout.mjs';
 import { icon } from '../icons.mjs';
@@ -58,49 +43,30 @@ function selectEl(id, options, value, label) {
 const wrap = (sel) => h('div', { class: 'select-wrap' }, sel);
 const field = (id, label, ...control) => h('div', { class: 'field field-compact' }, h('label', { for: id, text: label }), ...control);
 
-/** "08:30" for "8:30"; null when not a time. */
+export function paintScanSizes(seg, picked) {
+  if (!seg.children.length) seg.append(...SCAN_SIZES.map((size) => h('button', { type: 'button', text: String(size) })));
+  for (const button of seg.children) {
+    const on = Number(button.textContent) === picked;
+    button.classList.toggle('on', on);
+    button.setAttribute('aria-pressed', String(on));
+  }
+}
+
 function hhmm(s) {
   const m = HHMM.exec(String(s || '').trim());
   if (!m || +m[1] > 23 || +m[2] > 59) return null;
   return `${pad(+m[1])}:${m[2]}`;
 }
 
-let openDialog = null; // one dialog at a time: its finish()
+let openDialog = null;
 
-/** Close the dialog if one is open (a view change must not strand it); it resolves null. */
 export function closeScheduleDialog() {
   if (openDialog) openDialog(null);
 }
 
-/**
- * @param {object} o
- * @param {'new'|'edit'|'when'} [o.mode]
- * @param {string} [o.heading]        defaults New schedule / Edit schedule / Schedule this run
- * @param {string} [o.confirmLabel]   defaults Schedule / Save / Set time
- * @param {string} [o.task]           new: the task field's text; edit: shown as text
- * @param {Array<{value:string,label:string,kind:'project'|'workspace',projectDir?:string,workspaceId?:string,folder?:boolean}>} [o.targets]
- *                                    folder: a target with no branches (a Folder project, a workspace of Folder projects only)
- * @param {string} [o.target]         the initial target's value
- * @param {string} [o.targetLabel]    edit: shown under the task
- * @param {Array<{id:string,label:string,disabled?:boolean,memoryScope?:true}>} [o.workflows]  memoryScope: the workflow
- *                                    needs a memory scope and no task (new mode asks for the scope in place of the task)
- * @param {string} [o.workflowId]
- * @param {'global'|'project'} [o.memoryScope]  the scope a scoped workflow starts on (default global)
- * @param {object} [o.initial]        { scheduledFor, ifMissed, graceMin } | { rule, overlap, maxFailures, ifMissed, graceMin,
- *                                    runsCount (edit: the runs the series has made) }
- *   | { repeat: { rule, overlap, maxFailures }, ifMissed, graceMin } | { after, afterPolicy, sourceFromPrevious? }, each with `sync`
- * @param {{graceMin:number, ifMissed:string, maxFailures:number}} [o.defaults]
- * @param {(target:object|null) => Promise<object[]>} [o.loadOptions]  the After a run options (AfterOption[])
- * @param {boolean} [o.gitOn]         new mode: show "Start on the branch that run leaves"
- * @param {{show:boolean, beforeRun:boolean|null, shownBeforeRun:boolean, onDiverged:'origin'|'fail'|null}|null} [o.sync]
- * @param {string} [o.warning]
- * @param {(result:object) => Promise<{ok:true}|{error:string}>} [o.submit]
- * @param {() => number} [o.now]
- * @param {string} [o.tz]
- */
 export function openScheduleDialog({
   mode = 'new', heading = '', confirmLabel = '', task = '', targets = [], target = null, targetLabel = '',
-  workflows = [], workflowId = null, memoryScope = 'global', initial = null, defaults = null, loadOptions = null, gitOn = false,
+  workflows = [], workflowId = null, scanRuns = null, loadScanSize = null, initial = null, defaults = null, loadOptions = null, gitOn = false,
   sync = null, warning = '', submit = null, now = Date.now, tz: tzOpt = '',
 } = {}) {
   closeScheduleDialog();
@@ -110,8 +76,6 @@ export function openScheduleDialog({
   const init = initial && typeof initial === 'object' ? initial : {};
   const dflt = { graceMin: 360, ifMissed: 'run', maxFailures: 3, ...(defaults || {}) };
   const rule0 = init.rule || init.repeat?.rule || null;
-  // The runs a stored series has already made: the server applies an 'after N runs' end against them (runsCount), so
-  // Edit must too, or Save ends the series for good. A new series has made none.
   const firedCount = isEdit ? Math.max(0, Math.floor(Number(init.runsCount)) || 0) : 0;
   const targetList = Array.isArray(targets) ? targets : [];
   const workflowList = Array.isArray(workflows) ? workflows : [];
@@ -119,11 +83,9 @@ export function openScheduleDialog({
   return new Promise((resolve) => {
     let tz = rule0 && isValidTimeZone(rule0.tz) ? rule0.tz : isValidTimeZone(tzOpt) ? tzOpt : browserTimeZone();
     const openedAt = now();
-    // The quick picks mean their words in the zone the dialog shows now: worked out again when the zone changes.
     let picks = quickPicks(openedAt, tz);
     const partsOf = (ms) => { const p = zonedParts(ms, tz); return { date: `${p.y}-${pad(p.m)}-${pad(p.d)}`, time: `${pad(p.hh)}:${pad(p.mm)}` }; };
 
-    // ── state ────────────────────────────────────────────────────────────────
     const presets = PRESETS.filter(([key]) => !isEdit || (key !== 'once' && key !== 'after'));
     const hasAfter = !isEdit && init.after !== undefined;
     const startMs = init.scheduledFor ? Date.parse(init.scheduledFor) : NaN;
@@ -139,7 +101,7 @@ export function openScheduleDialog({
       task: String(task || ''),
       target: targetList.some((t) => t.value === target) ? target : (targetList[0]?.value ?? ''),
       workflowId: workflowList.some((w) => w.id === workflowId) ? workflowId : (workflowList[0]?.id ?? null),
-      scope: memoryScope === 'project' ? 'project' : 'global',
+      scanRuns: scanRuns ?? SCAN_DEFAULT,
       quick: startOk ? (picks.find((p) => p.at === startMs)?.id ?? null) : seed?.id ?? null,
       ...(startOk ? partsOf(startMs) : seed ? partsOf(seed.at) : { date: '', time: '' }),
       at: at0,
@@ -151,7 +113,6 @@ export function openScheduleDialog({
       stepN: step0 ? (stepHours ? step0.minutes / 60 : step0.minutes) : 15,
       stepUnit: stepHours ? 'hours' : 'minutes',
       between: storedRange,
-      // A stored range comes back as it is (00:00-18:00 stays 00:00-18:00); the 09:00-18:00 default is for no range.
       from: storedRange ? step0.from : '09:00',
       to: storedRange ? step0.to : '18:00',
       endType: end0.type === 'until' || end0.type === 'count' ? end0.type : 'never',
@@ -171,22 +132,23 @@ export function openScheduleDialog({
     const targetKey = () => (isNew ? st.target : '');
     const keptFor = targetKey();
     const targetObj = () => (isNew ? targetList.find((t) => t.value === st.target) || null : null);
-    /** The picked workflow needs a memory scope and no task (Memory defragment). */
-    const scoped = () => !!workflowList.find((w) => w.id === st.workflowId)?.memoryScope;
-    /** "Start on the branch that run leaves" applies: git on, a run that makes branch work, a target with branches. */
-    const canBranch = () => showBranch && !scoped() && !targetObj()?.folder;
+    const onWorkspace = () => targetObj()?.kind === 'workspace';
+    const scans = () => (isNew ? !!workflowList.find((w) => w.id === st.workflowId)?.scansRuns : isEdit && scanRuns != null);
+    const canBranch = () => showBranch && !scans() && !targetObj()?.folder;
     let seq = 0;
     let closed = false;
 
-    // ── build: head ──────────────────────────────────────────────────────────
     const title = h('h1', { id: 'sx-ns-title', class: 'sx-ns-title', text: heading || HEADINGS[mode] });
     const closeBtn = h('button', { type: 'button', class: 'btn btn-quiet btn-pill btn-icon sx-ns-close', 'aria-label': 'Close' }, icon(document, 'x', 18));
 
-    // ── step: What should run? ───────────────────────────────────────────────
     let num = 0;
     const stepHead = (id, words) => h('h2', { id, class: 'sx-ns-step' }, h('span', { class: 'sx-ns-num', 'aria-hidden': 'true', text: String(++num) }), words);
     let taskIn = null; let projectSel = null; let workflowSel = null; let whatSec = null;
-    let scopeRow = null; let scopeBox = null; let scopeHint = null;
+    const scanSeg = h('div', { class: 'seg', role: 'group', 'aria-labelledby': 'sx-ns-scan-lab' });
+    const scanRow = h('div', { class: 'sx-ns-scan', hidden: true },
+      h('span', { id: 'sx-ns-scan-lab', class: 'sx-ns-scan-lab', text: 'Runs to scan' }), scanSeg,
+      h('p', { class: 'sx-ns-hint', text: HINDSIGHT_LIST_TEXT }));
+    const scanOff = h('p', { class: 'sx-ns-hint sx-ns-scan-off', role: 'status', hidden: true, text: SCAN_WORDS.NO_PROJECT });
     if (isNew) {
       taskIn = h('textarea', { id: 'sx-ns-task', class: 'textarea textarea-lg sx-ns-task', 'aria-labelledby': 'sx-ns-q-what', rows: '3' });
       taskIn.value = st.task;
@@ -199,27 +161,19 @@ export function openScheduleDialog({
       }
       projectSel.value = st.target;
       workflowSel = h('select', { id: 'sx-ns-workflow', class: 'select' });
-      for (const w of workflowList) workflowSel.append(h('option', { value: w.id, text: w.label, disabled: !!w.disabled }));
+      for (const w of workflowList) workflowSel.append(h('option', { value: w.id, text: w.label }));
       if (st.workflowId != null) workflowSel.value = st.workflowId;
-      // A scoped workflow (Memory defragment) asks for its memory scope in place of the task.
-      scopeBox = h('div', { class: 'sx-ns-scopes', role: 'group', 'aria-labelledby': 'sx-ns-scope-lab' },
-        [['global', 'Global'], ['project', 'This project']].map(([key, label]) =>
-          h('button', { type: 'button', class: 'filter-chip filter-chip-pill sx-ns-chip', 'aria-pressed': 'false', 'data-scope': key, text: label })));
-      scopeHint = h('p', { class: 'sx-ns-hint sx-ns-scope-hint' });
-      scopeRow = h('div', { class: 'sx-ns-scope', hidden: true },
-        h('span', { id: 'sx-ns-scope-lab', class: 'sx-ns-scope-lab', text: 'Memory' }), scopeBox, scopeHint);
       whatSec = h('section', { class: 'sx-ns-sec' }, stepHead('sx-ns-q-what', 'What should run?'), taskIn,
         h('div', { class: 'sx-ns-pick' },
           h('label', { class: 'sx-ns-lab' }, 'Project', wrap(projectSel)),
           h('label', { class: 'sx-ns-lab' }, 'Workflow', wrap(workflowSel))),
-        scopeRow);
+        scanOff, scanRow);
     } else if (isEdit) {
       whatSec = h('section', { class: 'sx-ns-sec' }, stepHead('sx-ns-q-what', 'What should run?'),
         h('p', { class: 'sx-ns-task-text', text: st.task }),
-        targetLabel ? h('p', { class: 'sx-ns-hint', text: targetLabel }) : null);
+        targetLabel ? h('p', { class: 'sx-ns-hint', text: targetLabel }) : null, scanRow);
     }
 
-    // ── step: When? ──────────────────────────────────────────────────────────
     const presetBox = h('div', { class: 'sx-ns-presets', role: 'group', 'aria-label': 'When' },
       presets.map(([key, label]) => h('button', { type: 'button', class: 'filter-chip filter-chip-pill sx-ns-chip', 'aria-pressed': 'false', 'data-preset': key, text: label })));
 
@@ -267,7 +221,6 @@ export function openScheduleDialog({
 
     const whenSec = h('section', { class: 'sx-ns-sec' }, stepHead('sx-ns-q-when', 'When?'), presetBox, repeatBox, onceBox, afterBox);
 
-    // ── step: Check, and the rules panel (Change) ────────────────────────────
     const sentenceB = h('b');
     const sentence = h('p', { class: 'sx-ns-sentence' }, 'Worca will run this ', sentenceB, '.');
     const nextBox = h('div', { class: 'sx-ns-next' });
@@ -282,7 +235,7 @@ export function openScheduleDialog({
     const tzLine = h('div', { class: 'sx-ns-tz-line' });
     const tzIn = h('input', { type: 'text', id: 'sx-ns-tz', class: 'input', spellcheck: 'false', list: 'sx-ns-tz-list', 'aria-label': 'Timezone', hidden: true });
     const tzList = h('datalist', { id: 'sx-ns-tz-list' });
-    try { for (const z of Intl.supportedValuesOf('timeZone')) tzList.append(h('option', { value: z })); } catch { /* older browser: free text */ }
+    try { for (const z of Intl.supportedValuesOf('timeZone')) tzList.append(h('option', { value: z })); } catch {}
 
     const overlapSel = selectEl('sx-ns-overlap', [['skip', 'Skip this one'], ['queue', 'Wait, then start'], ['start', 'Start anyway']], st.overlap, 'If the previous run is still going');
     const failIn = h('input', { type: 'number', id: 'sx-ns-maxfail', class: 'input', min: '0', max: '100', 'aria-label': 'Pause after failures in a row' });
@@ -297,8 +250,7 @@ export function openScheduleDialog({
     const policySel = selectEl('sx-ns-policy', [['done', 'Do not start'], ['any', 'Start anyway']], st.policy, 'If it fails');
     const policyRow = field('sx-ns-policy', 'If it fails', wrap(policySel));
 
-    // Sync block (#527): only when the host opts in and the form's sync row is showing.
-    const showSync = mode === 'when' && !!(sync && sync.show);   // the New run form's pick only
+    const showSync = mode === 'when' && !!(sync && sync.show);
     const syncInit = init.sync || {};
     const syncAutoIn = showSync ? h('input', { type: 'checkbox', id: 'sx-ns-sync-auto', class: 'sw-input' }) : null;
     let syncAutoTouched = false;
@@ -313,7 +265,6 @@ export function openScheduleDialog({
       h('div', { class: 'field field-compact' }, h('span', { class: 'label', text: 'Sync' }),
         h('label', { class: 'switch-row' }, syncAutoIn, h('span', { class: 'switch' }), h('span', { class: 'txt', text: 'Auto-sync before the run' }))),
       field('sx-ns-sync-diverged', 'If the base has diverged', wrap(divergedSel))) : null;
-    /** Only what the person chose: undefined when nothing was set, so no `sync` key at all. */
     const syncResult = () => {
       if (!showSync) return undefined;
       const out = {};
@@ -339,13 +290,11 @@ export function openScheduleDialog({
     layoutDialog(card, { head: [title, closeBtn], foot: [cancelBtn, okBtn] });
     const modal = h('div', { id: 'schedule-dialog', class: 'viewer-modal sx-ns-modal', role: 'dialog', 'aria-modal': 'true', 'aria-labelledby': 'sx-ns-title' }, card);
 
-    // ── state -> DOM (fields) ────────────────────────────────────────────────
-    atIn.value = st.at; dateIn.value = st.date; dateTimeIn.value = st.time;
+    atIn.value = st.at; dateIn.value = st.date; dateTimeIn.value = st.time; tzIn.value = tz;
     timesIn.value = st.times; stepIn.value = String(st.stepN); betweenIn.checked = st.between; fromIn.value = st.from; toIn.value = st.to;
     failIn.value = String(st.maxFailures); untilIn.value = st.until; countIn.value = String(st.count);
     if (branchIn) branchIn.checked = st.branch;
 
-    // ── the rule, the instant, the options ───────────────────────────────────
     const isRepeat = () => st.preset !== 'once' && st.preset !== 'after';
     const endOf = () => (st.endType === 'until' ? { type: 'until', until: st.until }
       : st.endType === 'count' ? { type: 'count', count: Number(st.count) } : { type: 'never' });
@@ -365,7 +314,6 @@ export function openScheduleDialog({
       return zonedToUtc({ y: +d[1], m: +d[2], d: +d[3], hh: +t[1], mm: +t[2] }, tz);
     }
 
-    /** The options the list shows: a stored pick the answer does not hold goes first, kept. */
     function allOptions() {
       if (!st.optsList) return [];
       const list = st.optsList;
@@ -379,7 +327,6 @@ export function openScheduleDialog({
       const all = allOptions();
       if (!all.some((o) => keyOf(o) === st.pick)) st.pick = all[0] ? keyOf(all[0]) : null;
     }
-    /** Ask for the options of the current target. Never paints itself (paint() calls it). */
     function load() {
       const my = ++seq;
       st.optsFor = targetKey();
@@ -394,17 +341,16 @@ export function openScheduleDialog({
         (list) => ({ list: Array.isArray(list) ? list : [] }),
         () => ({ failed: true }),
       ).then((answer) => {
-        if (closed || my !== seq) return;                    // a newer target's request owns the list
+        if (closed || my !== seq) return;
         st.optsLoading = false;
         if (answer.failed) { st.optsList = []; st.optsError = 'The list of runs could not be loaded.'; }
         else st.optsList = answer.list;
         pickDefault();
-        paint();
+        guard.fill(() => { paintOptions(); paint(); });
       });
     }
     const ensureOptions = () => { if (st.optsFor !== targetKey()) load(); };
 
-    // ── paint ────────────────────────────────────────────────────────────────
     let optsDrawnFrom; let optsDrawnKey = ''; let msgKey;
     function paintOptions() {
       const all = allOptions();
@@ -437,19 +383,41 @@ export function openScheduleDialog({
       }
     }
 
-    /** The What step: a scoped workflow shows the Memory row in place of the task. */
+    let scannedTarget = null; let scanSizeRead = null; let scanSeq = 0;
+    function pickScanRuns(size) {
+      scanSeq++;
+      scanSizeRead = null;
+      st.scanRuns = size;
+    }
+    function readScanSize() {
+      const project = scans() ? targetObj() : null;
+      if (project === scannedTarget) return;
+      scannedTarget = project;
+      pickScanRuns(SCAN_DEFAULT);
+      if (!project || typeof loadScanSize !== 'function') return;
+      const my = scanSeq;
+      scanSizeRead = Promise.resolve(project).then(loadScanSize).then((size) => {
+        if (closed || my !== scanSeq || !isScanSize(size)) return;
+        st.scanRuns = size;
+        guard.fill(paint);
+      }, () => {});
+    }
+    function settleScan() {
+      for (const w of workflowList) {
+        if (!w.scansRuns) continue;
+        const o = [...workflowSel.options].find((x) => x.value === w.id);
+        o.disabled = onWorkspace();
+        o.title = onWorkspace() ? SCAN_WORDS.NO_PROJECT : HINDSIGHT_LIST_TEXT;
+      }
+      const left = onWorkspace() && scans();
+      if (left) { st.workflowId = DEFAULT_WORKFLOW_ID; workflowSel.value = DEFAULT_WORKFLOW_ID; }
+      if (left || !onWorkspace()) scanOff.hidden = !left;
+    }
+
     function paintWhat() {
-      if (!isNew) return;
-      const on = scoped();
-      taskIn.hidden = on;
-      scopeRow.hidden = !on;
-      for (const b of scopeBox.querySelectorAll('[data-scope]')) b.setAttribute('aria-pressed', String(b.dataset.scope === st.scope));
-      // A workspace target is refused at Schedule (a defragment runs in one project): no hint names it.
-      const t = targetObj();
-      const label = t && t.kind !== 'workspace' ? t.label : '';
-      scopeHint.textContent = !label ? '' : st.scope === 'project' ? `Defragments the memory of ${label}.`
-        : `Defragments global memory; it runs on ${label}.`;
-      // A defragment makes no branch work, and a Folder target has no branches: the box hides (its value is kept).
+      if (isNew) { settleScan(); readScanSize(); taskIn.hidden = scans(); }
+      scanRow.hidden = !scans();
+      paintScanSizes(scanSeg, st.scanRuns);
       if (branchLab) branchLab.hidden = !canBranch();
     }
 
@@ -471,7 +439,6 @@ export function openScheduleDialog({
       for (const b of quickBox.querySelectorAll('[data-quick]')) b.setAttribute('aria-pressed', String(b.dataset.quick === st.quick));
       if (after) paintOptions();
 
-      // The rules panel follows the kind.
       missedRow.hidden = after; tzLine.hidden = after;
       if (after) tzIn.hidden = true;
       graceField.hidden = st.ifMissed !== 'run';
@@ -482,7 +449,6 @@ export function openScheduleDialog({
       rules.hidden = !st.rulesOpen;
       changeBtn.setAttribute('aria-expanded', String(st.rulesOpen));
 
-      // Check: the sentence, First starts and the fine print.
       let problem = '';
       let words;
       let starts = [];
@@ -513,10 +479,8 @@ export function openScheduleDialog({
       okBtn.textContent = st.busy ? (isEdit ? 'Saving…' : 'Scheduling…') : confirm;
       if (st.busy) okBtn.setAttribute('aria-busy', 'true'); else okBtn.removeAttribute('aria-busy');
     }
-    /** A person changed something: a refusal shown for the old values goes. */
     const update = () => { st.err = ''; paint(); };
 
-    // ── DOM -> state ─────────────────────────────────────────────────────────
     presetBox.addEventListener('click', (e) => {
       const b = e.target.closest('[data-preset]');
       if (b) { st.preset = b.dataset.preset; update(); }
@@ -525,7 +489,7 @@ export function openScheduleDialog({
       const b = e.target.closest('[data-day]');
       if (!b) return;
       const d = b.dataset.day;
-      if (st.days.has(d)) { if (st.days.size === 1) return; st.days.delete(d); } else st.days.add(d);   // a rule keeps one day
+      if (st.days.has(d)) { if (st.days.size === 1) return; st.days.delete(d); } else st.days.add(d);
       update();
     });
     quickBox.addEventListener('click', (e) => {
@@ -551,7 +515,6 @@ export function openScheduleDialog({
         st.sub = true; st.plan = 'times'; st.times = st.at;
         planSel.value = 'times'; timesIn.value = st.times;
       } else {
-        // Back to one time a day, keeping the first time.
         const first = st.plan === 'times' ? st.times.split(/[\s,]+/).map(hhmm).filter(Boolean).sort()[0]
           : st.between ? hhmm(st.from) : null;
         st.sub = false;
@@ -561,10 +524,10 @@ export function openScheduleDialog({
     });
     if (taskIn) taskIn.addEventListener('input', () => { st.task = taskIn.value; update(); });
     if (projectSel) projectSel.addEventListener('change', () => { st.target = projectSel.value; update(); });
-    if (workflowSel) workflowSel.addEventListener('change', () => { st.workflowId = workflowSel.value; update(); });
-    if (scopeBox) scopeBox.addEventListener('click', (e) => {
-      const b = e.target.closest('[data-scope]');
-      if (b) { st.scope = b.dataset.scope; update(); }
+    if (workflowSel) workflowSel.addEventListener('change', () => { st.workflowId = workflowSel.value; scanOff.hidden = true; update(); });
+    scanSeg.addEventListener('click', (e) => {
+      const b = e.target.closest('button');
+      if (b) { pickScanRuns(Number(b.textContent)); update(); }
     });
     optsBox.addEventListener('change', (e) => {
       const lab = e.target.closest('.sx-ns-opt');
@@ -587,8 +550,6 @@ export function openScheduleDialog({
       const z = tzIn.value.trim();
       if (isValidTimeZone(z)) {
         tz = z; tzIn.hidden = true;
-        // The picks again, in the new zone (from the instant the dialog opened with). A selected pick sets the fields
-        // from its new instant; one no longer in the list is deselected and the fields stay. Typed fields stay as typed.
         picks = quickPicks(openedAt, tz);
         drawPicks();
         const p = st.quick ? picks.find((x) => x.id === st.quick) : null;
@@ -597,12 +558,9 @@ export function openScheduleDialog({
       update();
     });
 
-    // ── Schedule ─────────────────────────────────────────────────────────────
-    /** The first reason Schedule cannot go, in the person's words; '' when it can. */
     function refusal() {
-      if (isNew && !scoped() && !st.task.trim()) return 'Describe what should run.';
+      if (isNew && !scans() && !st.task.trim()) return 'Describe what should run.';
       if (isNew && !targetObj()) return 'Schedules run in a project. Add one on the Projects page first.';
-      if (isNew && scoped() && targetObj()?.kind === 'workspace') return 'A memory defragment runs in one project. Pick a project.';
       if (st.preset === 'once') {
         const ms = onceInstant();
         if (ms == null) return 'Pick a date and a time.';
@@ -612,7 +570,6 @@ export function openScheduleDialog({
       } else {
         const norm = currentRule();
         if (!norm.ok) return ruleProblem(norm.error);
-        // Saved, a rule with no future run ends the series for good (an ended series cannot be resumed).
         if (!hasFutureRun(norm.rule)) return NO_FUTURE_RUN;
       }
       return '';
@@ -624,7 +581,6 @@ export function openScheduleDialog({
       else if (st.preset === 'after') {
         const p = picked();
         out = { after: { kind: p.kind, id: p.id, title: p.title || p.id }, afterPolicy: st.policy };
-        // Only a box that is shown, checked and usable starts the run on the branch the other run leaves.
         if (isNew && canBranch() && st.branch && !p.branchGone) out.sourceFromPrevious = true;
       } else {
         const m = st.maxFailures;
@@ -635,15 +591,15 @@ export function openScheduleDialog({
       if (chosen) out.sync = chosen;
       if (isNew) {
         const t = targetObj();
-        out.task = scoped() ? '' : st.task.trim();
+        out.task = scans() ? '' : st.task.trim();
         out.target = t.kind === 'workspace' ? { kind: 'workspace', workspaceId: t.workspaceId } : { kind: 'project', projectDir: t.projectDir };
         out.workflowId = st.workflowId;
-        if (scoped()) out.memoryScope = st.scope;
       }
+      if (scans()) out.scanRuns = st.scanRuns;
       return out;
     }
     okBtn.addEventListener('click', async (e) => {
-      if (e.detail > 1 || st.busy || closed) return;          // a double click's second click; a submit is out
+      if (e.detail > 1 || st.busy || closed) return;
       const why = refusal();
       if (why) { st.err = why; paint(); return; }
       const result = buildResult();
@@ -651,6 +607,10 @@ export function openScheduleDialog({
       st.busy = true; st.err = '';
       paint();
       let answer;
+      if (scanSizeRead) {
+        await scanSizeRead;
+        result.scanRuns = st.scanRuns;
+      }
       try { answer = await submit(result); } catch { answer = null; }
       if (closed) return;
       st.busy = false;
@@ -659,19 +619,18 @@ export function openScheduleDialog({
       paint();
     });
 
-    // ── lifecycle ────────────────────────────────────────────────────────────
     const prevFocus = document.activeElement;
     let guard = null;
     function finish(result) {
       if (closed) return;
       closed = true;
-      seq++;                                                   // an answer still out paints nothing
+      seq++;
       guard?.release();
       modal.remove();
       if (openDialog === finish) openDialog = null;
       if (prevFocus && prevFocus !== document.body && prevFocus.isConnected && !prevFocus.closest('[hidden], .hidden')
         && typeof prevFocus.focus === 'function') {
-        try { prevFocus.focus(); } catch { /* gone */ }
+        try { prevFocus.focus(); } catch {}
       }
       resolve(result);
     }
@@ -681,10 +640,10 @@ export function openScheduleDialog({
     openDialog = finish;
     document.body.append(modal);
     paint();
-    // A form: a backdrop click never closes it; Escape closes it untouched and asks once something changed (the run
-    // list it loads later is not a change). Cancel and Close discard at once. Nothing closes it while a submit is out.
-    guard = guardModal(modal, { kind: 'form', close: () => finish(null), busy: () => st.busy }).opened();
-    ((taskIn && !taskIn.hidden ? taskIn : null) || scopeRow?.querySelector('[aria-pressed="true"]')
+    const subAtOpen = st.sub;
+    guard = guardModal(modal, { kind: 'form', close: () => finish(null), busy: () => st.busy,
+      isDirty: () => guard.changed() || (isRepeat() && st.sub !== subAtOpen) }).opened();
+    ((taskIn && !taskIn.hidden ? taskIn : null) || (scanRow.hidden ? null : scanSeg.querySelector('[aria-pressed="true"]'))
       || presetBox.querySelector('[aria-pressed="true"]'))?.focus();
   });
 }

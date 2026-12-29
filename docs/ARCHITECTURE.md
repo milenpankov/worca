@@ -3,7 +3,8 @@
 You talk to Worca, Worca drives headless agent harnesses (Claude Code by
 default, or Codex, Copilot, Cursor, Antigravity, Goose, OpenCode and Qwen Code),
 and each harness talks to your model, cloud or on-prem. The host is your laptop
-or a server. Everything is a plugin.
+or a server. Plugins add task sources, agents, scripts, skills, workflow
+templates, models, chat channels and MCP servers.
 
 ![The Worca stack; clients on top, the Worca host running @worca/app and the
 headless agent harnesses (Claude Code by default) in the middle, and model
@@ -43,13 +44,19 @@ the only way to get a runner: `getEngine(name)` (blank ⇒ `claude`; an unknown 
 a hard error at run start, never a fallback; mock mode resolves every engine to the
 offline mock) and `selectRunEngine(name)` for a run's `--engine`. An adapter is
 `{name, capabilities, run, classifyError[, preflight, unenforcedRules, partialRules,
-ruleReach, ruleKind, unattachableMcp, chat]}`:
+ruleReach, ruleKind, unattachableMcp, chat]}`. Code that starts a harness calls
+`runClaude` (`src/core/claude-runner.mjs`, for every harness despite its name): it applies the
+spawn guards and asks `getEngine` for the runner.
 
 - **Events.** Every `run()` emits the engine-neutral vocabulary of
   `src/core/engines/events.mjs` (`session`, `text`, `usage`, `tool`, `result`, `limit` …),
-  which is all the orchestrator, the run log and the UI read. Claude's stream-json is
-  normalized once in the registry (`claude-events.mjs`); every other adapter
-  normalizes its own CLI's output.
+  which is all the orchestrator, the run log and the UI read. One normalizer reads
+  Claude's stream-json (`claude-events.mjs`): the registry applies it to every Claude and
+  mock run, the Qwen adapter to its own CLI's frames (the same format), and a session host
+  to the raw frames it asks for, turn by turn. The run harness, the chat reducer
+  (`src/core/ask/events.mjs`) and the one-shot helper calls run it too, for a raw envelope
+  only: an event that is already normalized passes through. Every other adapter normalizes
+  its own CLI's output.
 - **Capabilities** (`src/core/engines/capabilities.mjs`) are declared, never probed at
   spawn: a missing key means capable, and a literal `false` swaps in the fallback that
   `CAPABILITY_FALLBACKS` names and writes to the run log; no `resume` ⇒ interrupted
@@ -107,7 +114,11 @@ point with the pending proposal, so a pause, a cost cap or a server restart resu
 into the same proposal without a second classifier call; Accept re-checks for a twin
 before saving a row. The recipe guide (`src/core/auto/recipes.mjs`) is an additive
 ladder (implementer only, + reviewer, + clarify/planner, + refiner) with the web
-test pair, the decomposer and the plan reviewer as signal-gated modifiers.
+test pair, the decomposer and the plan reviewer as signal-gated modifiers. A stage of a
+shape names an agent, or a script with fixed ports (`{ "script": "<key>" }`). The
+classifier may not choose a script: Worca itself adds `discardTests` as the last stage
+when an agent of the shape has `sideEffect: 'code'`, unless the classifier answered
+`testsWanted: true` (`finishShape`, `src/core/auto/recipes.mjs`).
 
 **Which harness decides.** The classifier is a helper job, like titles and summaries:
 it runs on the run's default harness when that harness runs helpers (Claude Code, Codex,

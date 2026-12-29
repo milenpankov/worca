@@ -41,6 +41,7 @@ worca resume <pipelineId>
 worca runs
 worca runs --status paused
 worca runs <pipelineId>    # one run in detail (any unique prefix; --json for machines)
+# a paused run says why in the app's words, "paused (cost limit)"; --json keeps the code (cost_pipeline)
 
 # read a run's live log from the terminal; -f follows (Ctrl-C detaches, the run continues)
 worca logs <pipelineId>
@@ -101,10 +102,17 @@ worca flags on smartRunNaming   # a Labs feature, off by default
 - The project registry: `add`, `list` and `remove`. These are top-level, so it's `worca list`, not
   `worca projects list`.
 - The rest: `ui`, `run --preset`, `resume`, `runs`, `logs`, `stop`, `pause`, `schedule`, `workflow`, `script`,
-  `plugin`, `marketplace`, `models`, `config`, `flags`, `metrics`, `policy`, `memory team`, `container`, `broker`,
-  `proxy`, `exec-env`, `e2b`, `secrets`, `setup`, `extension`, `readiness`, `doctor` and `version`.
+  `plugin`, `marketplace`, `models`, `config`, `flags`, `metrics`, `policy`, `memory`, `hindsight`,
+  `container`, `broker`, `proxy`, `exec-env`, `e2b`, `secrets`, `setup`, `extension`, `readiness`, `doctor` and `version`.
+- `memory` prints the lines every agent gets at its start, for this project and for all projects. `memory forget <id>` takes a
+  line out and `memory back <id>` brings it back; `--everywhere` means the list for all projects. See
+  [Memory](memory.md#from-the-command-line).
+- `hindsight` scans this project's finished runs and updates its memory. `--scan-runs 10|20|50|100` says how many; without
+  it you are asked, and `--yes` asks nothing. It exits 0 also when nothing is new, 1 when a scan is running already. To
+  repeat it: `worca --workflow wf_hindsight --every "mon 09:00" --scan-runs 50`. See [Hindsight](memory.md#hindsight).
 - `worca container up --hardened` starts the [Hardened box](hardened-box.md), and `worca container status`
-  then prints its posture report.
+  then prints its posture report. `container` and `readiness` take a value as `--option value` or `--option=value`. A
+  switch such as `--hardened` takes none.
 - `exec-env spec` shows, sets or clears a project's environment spec. See
   [Project environment spec](environment-spec.md).
 - `exec-env list|status|build` lists the execution environments, shows a project's builds as the running server sees

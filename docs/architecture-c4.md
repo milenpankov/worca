@@ -27,7 +27,7 @@ Status: shipped. The workflow is seeded as a built-in (`wf_architecture_c4`, sch
 |---|---|---|
 | Viewer | `ui/public/c4/c4-view.mjs` | Parser, view resolution, two layouts, SVG renderer, `<worca-c4>`, `renderToSVG()` for Node |
 | Layout engine | `ui/public/c4/dagre.min.js` | Vendored `@dagrejs/dagre` 3.1.1 (MIT; THIRD_PARTY_NOTICES.md), loaded in Node by `scripts/c4-dagre.mjs` |
-| Artifacts tab | `ui/public/artifact-view-c4.mjs` | Adds the `c4` viewer kind on top of `artifact-view-media.mjs`; loads the component and dagre on first use. `app.js` imports it in place of the media layer; the viewer modal gained **Full screen** |
+| Artifacts tab | `ui/public/artifacts/render.mjs` | Every artifact viewer, one per kind. A `.c4`, `.likec4` or `.c4.json` file, and any artifact of kind `c4`, opens in the component; it and dagre load on first use. The viewer modal has **Full screen** |
 | Standalone page | `docs/architecture/viewer.html` | Drop zone, view picker, theme switch, SVG/JPEG download; built into the docs site as `/architecture/` with Worca's own model |
 | Worca's model | `docs/architecture/architecture.c4` | Worca described in the subset below; kept by this pipeline |
 | Discover card | `scripts/c4-discover.mjs` (`c4Discover`) | Lists `.c4` / `.likec4` files in the checkout or every workspace member, with views and bands; builds the setup form's data and the architect's check command |
@@ -138,7 +138,7 @@ The run ends with the file (and the committed renders) on the run branch, the re
 - `await el.export({ format: 'jpeg' | 'png', scale: 2, view?: 'id' })` returns a Blob; `el.toSVG()` returns the markup.
 - Theme is read from the host's tokens (`--panel`, `--ink`, `--line-2`, the colour families) at render time, with Worca's light and dark values as fallback, so the component follows the app's `data-theme` and the OS setting. Fonts are the page's: Poppins and JetBrains Mono when the host loads them, system fonts otherwise. A JPEG uses the fonts the browser has; pass `font: { family, dataUrl }` to `export()` to embed one.
 
-In the app, `artifact-view-c4.mjs` adds the `c4` viewer kind so a `.c4` artifact opens in the component inside the existing Artifacts dialog, which widens for it and offers **Full screen** (the browser's full screen, or the whole window where that is refused). The docs site serves `docs/architecture/viewer.html` at `/architecture/`, which also serves as the drop-anything playground.
+In the app, `artifacts/render.mjs` has a `c4` viewer kind, so a `.c4` artifact opens in the component inside the existing Artifacts dialog, which widens for it and offers **Full screen** (the browser's full screen, or the whole window where that is refused). The docs site serves `docs/architecture/viewer.html` at `/architecture/`, which also serves as the drop-anything playground.
 
 ## 8. Style
 
@@ -169,8 +169,8 @@ The viewer uses Worca's tokens and nothing else: `--panel` cards with `--line-2`
 ## 12. Verification done
 
 - The parser and view resolution were checked against `likec4 export json` on Worca's own `architecture.c4` (94 elements, 118 relationships, 14 views): identical node and edge sets on every view.
-- Unit tests: `test/c4-pipeline.test.mjs` (check rules, the check card's verdict shape, discovery and its form data on a workspace, paths, render plan precedence, browser candidates per OS, the offline architect, the V55 seed) and `test/c4-view.test.mjs` (every view of Worca's model headless with and without dagre, the frame-edge regression, sheet layout, parsing, artifact kinds).
+- Unit tests at the time (most went with the test cut of December 2026): the pipeline (check rules, the check card's verdict shape, discovery and its form data on a workspace, paths, render plan precedence, browser candidates per OS, the offline architect, the V55 seed) and the view (every view of Worca's model headless with and without dagre, the frame-edge regression, sheet layout, parsing, artifact kinds).
 - Mock runs in a scratch Worca (UI and CLI): create (no file found), update (file found, PNG, artifacts-only images), and a two-project workspace with *My own* bands including a nested frame and the deployment sheet only. The `.c4` opens from the Artifacts tab in the viewer, and Full screen fills the window.
 - Real runs (Claude Opus 5.5): **update** of Worca's own model (`--yes`, 8 min, $13.20 (the architect added the C4 pipeline itself, the broker client and 11 more elements, fixed six stale facts, and reported what it could not verify); **create** on a small ACME demo app (Away mode answered the card with its defaults; 1.5 min, $0.86); **update** on the same app with the card answered by hand (scope = the task, PNG of the deployment sheet only, a note placing Slack in the External band; $0.81) the architect placed it there and tagged it `#unverified` because the code has no Slack call yet).
-- The first real run exposed a layout crash (an edge into a frame); it is fixed and pinned by a test.
-- Not done: a run on native Windows (the browser search and the paths are unit-tested for win32; the VM was unavailable).
+- The first real run exposed a layout crash (an edge into a frame); it is fixed.
+- Not done: a run on native Windows (the browser search and the paths had unit tests for win32 at the time; the VM was unavailable).

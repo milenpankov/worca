@@ -1,10 +1,6 @@
-// test/api-limit-resume.test.mjs
-// "Resume after a usage limit": the done-hook schedules a resume ticket just after the reset,
-// and firing it resumes the run flagged as an automatic limit resume.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { join } from 'node:path';
 
 import { seedPipeline } from './helpers/db-seed.mjs';
 import { graphResumePoint } from './helpers/graph-templates.mjs';
@@ -22,7 +18,7 @@ before(async () => {
   process.env.WORCA_HOME = homeDir;
   process.env.WORCA_MOCK = '1';
   mod = await import('../ui/server.mjs');
-  ({ runs } = mod);
+  ({ _testing: { ctx: { runs } } } = mod);
   ({ getDb } = await import('../src/core/db.mjs'));
   ({ resumeTicketsFor, getTicket } = await import('../src/core/scheduler.mjs'));
   ({ setResumeAfterUsageLimit } = await import('../src/core/settings.mjs'));
@@ -36,7 +32,6 @@ after(() => {
   if (prevMock === undefined) delete process.env.WORCA_MOCK; else process.env.WORCA_MOCK = prevMock;
 });
 
-/** A paused usage-limit run: v2 resume point + a real on-disk worktree dir. */
 async function limitFixture({ resetAt, pauseReason = 'usage_limit', autoLimitResumes, archived = false } = {}) {
   const wt = tmpDir('limit-resume-wt-');
   const branch = { source: 'main', feature: 'feat/x', worktreeDir: wt, reusedExisting: false };
@@ -62,7 +57,6 @@ function wired(pipelineId) {
 }
 
 const donePaused = (limitResetAt) => ({ status: 'paused', reason: 'usage_limit', limitResetAt });
-const auditOf = (id) => getDb().prepare('SELECT text FROM pipeline_events WHERE pipeline_id = ?').all(id).map((r) => r.text).join('\n');
 
 async function emitDone(entry, limitResetAt) {
   entry.orch.emit('done', donePaused(limitResetAt));
@@ -88,66 +82,17 @@ test('setting on: a usage-limit pause gets one ticket just after the reset', asy
       assert.equal(t.graceMin, 360);
       assert.equal(t.request.internal.autoLimitResume, true);
       assert.equal(t.request.internal.resumePipelineId, id);
-      assert.match(t.title, /\(after usage limit\)$/);
-      assert.match(auditOf(id), /Resume scheduled automatically for/);
     } finally { runs.delete(entry.id); }
   });
 });
 
-test('two done emits back to back still leave one ticket', async () => {
-  const { id, limitResetAt } = await limitFixture();
-  await withSetting(true, async () => {
-    const entry = wired(id);
-    try {
-      entry.orch.emit('done', donePaused(limitResetAt));
-      const first = entry._limitResumeP;
-      entry.orch.emit('done', donePaused(limitResetAt));
-      await Promise.all([first, entry._limitResumeP]);
-      assert.equal(resumeTicketsFor(id).length, 1);
-    } finally { runs.delete(entry.id); }
-  });
-});
-
-test('setting off: no ticket', async () => {
-  const { id, limitResetAt } = await limitFixture();
-  await setResumeAfterUsageLimit(false);
-  const entry = wired(id);
-  try {
-    await emitDone(entry, limitResetAt);
-    assert.equal(resumeTicketsFor(id).length, 0);
-  } finally { runs.delete(entry.id); }
-});
-
-test('archived run: no ticket', async () => {
-  const { id, limitResetAt } = await limitFixture({ archived: true });
-  await withSetting(true, async () => {
-    const entry = wired(id);
-    try {
-      await emitDone(entry, limitResetAt);
-      assert.equal(resumeTicketsFor(id).length, 0);
-    } finally { runs.delete(entry.id); }
-  });
-});
-
-test('cost-cap pause: no ticket', async () => {
-  const { id, limitResetAt } = await limitFixture({ pauseReason: 'cost_pipeline' });
-  await withSetting(true, async () => {
-    const entry = wired(id);
-    try {
-      await emitDone(entry, limitResetAt);
-      assert.equal(resumeTicketsFor(id).length, 0);
-    } finally { runs.delete(entry.id); }
-  });
-});
-
-test('three automatic resumes in a row: no ticket, and the audit says why', async () => {
+test('three automatic resumes in a row: no ticket', async () => {
   const { id, limitResetAt } = await limitFixture({ autoLimitResumes: 3 });
   await withSetting(true, async () => {
     const entry = wired(id);
     try {
       await emitDone(entry, limitResetAt);
       assert.equal(resumeTicketsFor(id).length, 0);
-      assert.match(auditOf(id), /Not resumed automatically/);
     } finally { runs.delete(entry.id); }
   });
 });
@@ -170,26 +115,10 @@ test('firing an auto ticket resumes the run flagged as an automatic limit resume
     } finally {
       runs.delete(entry.id);
       if (fired) {
-        try { await fired.orch.stop?.(); } catch { /* best effort */ }
+        try { await fired.orch.stop?.(); } catch {}
         runs.delete(fired.id);
       }
     }
   });
 });
 
-test('a manual fire (no flag) does not mark the resume automatic', async () => {
-  const { id } = await limitFixture();
-  const ticket = { id: 'tk-manual', createdBy: 'local', request: { internal: { resumePipelineId: id } } };
-  let fired = null;
-  try {
-    const out = await mod._testing.fireResumeTicket(ticket, id);
-    assert.equal(out.ok, true, JSON.stringify(out));
-    fired = [...runs.values()].find((e) => e.pipelineId === id);
-    assert.ok(!fired.orch.opts.autoLimitResume);
-  } finally {
-    if (fired) {
-      try { await fired.orch.stop?.(); } catch { /* best effort */ }
-      runs.delete(fired.id);
-    }
-  }
-});

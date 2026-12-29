@@ -28,7 +28,12 @@ Open **Chat** from the first sidebar row or the worca logo. It's also the last r
 Ctrl K).
 
 Chat answers from Worca's own records: runs with their diffs, progress and clarify answers, workflows and agents,
-schedules, team metrics and policy, models, Actions, and tasks from installed trackers.
+schedules, team metrics and policy, models, Actions, and tasks from installed trackers. For a run that is slow it reads
+the run's log (`get_run_logs`), one step's messages and tool calls (`get_step_transcript`) and a timeline of the steps
+with the time of each one's last activity (`get_run_timeline`), so it can tell a step that is working from one that is
+looping or waiting on a long command. It also reports whether a direction you sent was **sent** (posted), **delivered**
+(an agent step answered with it in its prompt) or **consumed** (the agent said it acted on it), with the times. These
+are Worca's own records: tool output and prompts are not in them, and secrets are removed by pattern only.
 
 It reads code in read-only, detached worktrees, with an allowlisted `git` (`log`, `diff`, `blame`, `grep`…). You can
 attach files of any type. Chat has no file-editing tools of its own. In agent mode (below) it changes
@@ -81,7 +86,7 @@ The card waits for your **Start** instead when the first of these holds:
   or a web search, a browser tab, a tracker's issue, a command's output, another MCP server's tool, or an answer from
   a model provider's or the team's server. A run whose task came from outside counts like its issue: a run started
   from a tracker's issue or a Git event, a Watch PR fix run, and a rerun or a round of one of them, when the chat reads
-  it (its task, progress, files, changes or diff comments) or when it wakes the chat. A run started from your own words
+  it (its task, progress, log, step transcript, timeline, files, changes or diff comments) or when it wakes the chat. A run started from your own words
   or file does not, so "when the run ends, do the next thing" still starts by itself. A message sent from the
   [browser extension](browser-extension.md) counts too (it carries the page's text), and so does a message that quotes
   another message's file. Text from outside could have written the proposal. The card says "This chat read a web page
@@ -268,7 +273,7 @@ note that its card offers Retry, Skip and Cancel the rest, which only the person
 done: 4 of 4 runs built.", with how many were skipped). A member you stopped, and a sequence that was canceled, wake
 nothing. After a restart Worca no longer knows who stopped a member, and treats it as stopped by you.
 
-A woken reply may read (runs, their files and diffs, the chat's own files, Worca's setup), post cards and set
+A woken reply may read (runs, their logs, files and diffs, the chat's own files, Worca's setup), post cards and set
 widgets. Every other tool answers "Not applied: a reply to a run event does not act. Ask again in this chat.", and no
 MCP server is loaded. Each reply takes at most 12 steps and $0.50; a run wakes its chat at most 6 times an hour, and
 a chat wakes at most 20 times an hour. Events that come while the chat is replying wait for it, and a newer event of
@@ -307,7 +312,8 @@ up, Chat says so and offers Local.
 
 Chat changes a project's sandbox with cards you apply:
 
-- **the environment spec**: pinned tools and apt packages. Set or clear it.
+- **the environment spec**: pinned tools and apt packages. Set or clear it. The card is refused when the spec was
+  edited after the card was made.
 - **a build** of the project's template or image from its spec. It runs on the Worca server.
 - **the sandbox settings**: the network (open or allow) and the template or image.
 
@@ -539,19 +545,21 @@ once.
 
 ## Memory
 
-Say "remember …" or state a lasting preference, and Ask saves it to Worca's memory. Global memory is for how you
-work. Project memory is for facts about one repository. Pipeline agents load the same memory. You can view, edit or
-delete a note, and restore an earlier snapshot of the notes, on Settings › **Memory** and on a project's **Memory**
-tab. More in [Memory](memory.md).
+Worca's memory is two short lists: **This project** and **Everywhere**. The chat gets both with every message, and so do
+the agents of a run. Say "remember that…" and the chat writes one line. Say "forget that…" and it takes one out. It does
+so only when you ask for it. More in [Memory](memory.md).
 
-- A run loads memory as it was when the run started, and a resume loads that same set. Each step records which set
-  it loaded (a sha256 in the step record; the files are in the run's `memory.json`).
-- A pipeline agent writes its notes into memory itself, after each step of the run. A run in a sandbox (Docker or
-  E2B) proposes them instead: they wait under **Waiting for approval** on the Memory page (or
-  `worca memory proposals`) until you approve or reject them.
-- A note with `roles: reviewer` (agent keys, comma-separated; `ask` is the chat) loads only into those agents.
+- **The card.** After each change the chat shows a small card, for example "Remembered for shop", with **Undo**. **Everywhere
+  instead** moves the line to the other list. In a chat about a workspace it first asks which project you mean.
+- **A full list.** A list holds 40 lines. When it is full, the card asks which one goes and names two. **None, leave it**
+  changes nothing.
+- **A wrong line.** When the chat's own work shows that a line is wrong, it corrects the line and says why. The card has
+  **Change back**, or **Bring back** for a line it took out. After that no agent may touch the line.
+- **"Scan my runs"** gives a card for [Hindsight](memory.md#hindsight) with the number of runs to scan. It starts by itself
+  only when you said the number. Ask for a repeating scan and you get a card for a schedule.
+- After a change to a list, the next message of an open chat costs more, once.
 - **Run without memory** on the New run page (`--no-memory`, or `noMemory: true` in `POST /api/run`) starts a run
-  that loads none and writes none, to compare runs with and without it.
+  whose agents get no lines and correct none, to compare runs with and without it.
 - Pipeline agents on Claude load only the project's own Claude Code settings, not your `~/.claude` hooks, plugins or
   skills. The project setting **Runs load my Claude Code setup** brings them back.
 

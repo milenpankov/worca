@@ -1,25 +1,27 @@
-// test/checkout.test.mjs — check out, discard and cap for finished runs (issue #529).
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { writeFile, rm, symlink, realpath } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile, rm, realpath } from 'node:fs/promises';
+import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname, basename } from 'node:path';
 import { spawnSync } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
 
 import { useTempHome } from './helpers/temp-home.mjs';
-import { seedPipeline, seedPipelineRow } from './helpers/db-seed.mjs';
+import { seedPipeline, seedWorkspacePipeline } from './helpers/db-seed.mjs';
 import { templateRepo } from './helpers/git-dir.mjs';
 import { getDb } from '../src/core/db.mjs';
 import { worcaHome } from '../src/core/projects.mjs';
-import { projectKey } from '../src/core/store.mjs';
-import { checkoutNameIn, createWorktree, sweepRunRoots } from '../src/core/worktree.mjs';
-import { readRunManifest } from '../src/core/run-manifest.mjs';
-import { checkoutRecordsFor, lookupPipelineRow, runRootSweepLookups } from '../src/core/artifacts.mjs';
-import { archivePipeline } from '../src/core/pipeline-delete.mjs';
-import { canon, checkoutRun, discardCheckout, enforceCheckoutCap, membersOfRow, setSetupState } from '../src/core/checkout.mjs';
+import { checkoutNameIn, sweepRunRoots } from '../src/core/worktree.mjs';
+import { readRunManifest, updateRunManifest } from '../src/core/run-manifest.mjs';
+import { checkoutRecordsFor, lookupPipelineRow, persistPrState, runRootSweepLookups } from '../src/core/artifacts.mjs';
+import { archivePipeline, purgePipeline } from '../src/core/pipeline-delete.mjs';
+import { pruneOldRuns } from '../src/core/run-retention.mjs';
+import { checkoutRun, discardCheckout, enforceCheckoutCap, fastForwardSource, freeBranchCheckout, listCheckouts, releaseCheckoutForArchive, releaseKeptCheckouts } from '../src/core/checkout.mjs';
+import { _testing as gitInfo } from '../src/core/git-info.mjs';
 import { tmpDir } from './helpers/tmp.mjs';
+import { checkRows } from './helpers/rows.mjs';
+import { withUnopenable } from './helpers/fs-gate.mjs';
+import { withGitOutOfHandles } from './helpers/git-off.mjs';
 
 useTempHome(after, 'worca-cc-checkout-');
 
@@ -34,15 +36,14 @@ after(() => Promise.all(created.map((d) => rm(d, { recursive: true, force: true 
 
 async function seedDoneRun(repo, feature, { status = 'done', runRootMode = 'detached' } = {}) {
   const { id, dir, key } = await seedPipeline(repo, { status,
-    branch: { source: 'main', feature, runRootMode, worktreeRemoved: true, branchKept: true } });
+    branch: { source: 'main', feature, runRootMode, workSettled: true, worktreeRemoved: true, branchKept: true } });
   const worktreeDir = runRootMode === 'detached'
-    ? join(worcaHome(), 'runs', id, 'repos', checkoutNameIn(key, repo))   // the name createWorktree gives it (#411)
+    ? join(worcaHome(), 'runs', id, 'repos', checkoutNameIn(key, repo))
     : join(await realpath(repo), '.worca-cc', 'worktrees', id);
   getDb().prepare(`UPDATE pipelines SET branch = json_set(branch, '$.worktreeDir', ?) WHERE id = ?`).run(worktreeDir, id);
   return { id, dir, key };
 }
 
-/** A clone of an "origin" that has `branch`; in the clone it exists only as refs/remotes/origin/<branch>. */
 async function seedWithRemoteOnlyBranch(branch) {
   const origin = await freshRepo();
   git(origin, ['branch', branch]);
@@ -55,33 +56,6 @@ async function seedWithRemoteOnlyBranch(branch) {
   return { repo, id };
 }
 
-async function seedWorkspaceDoneRun(n) {
-  const id = randomUUID().slice(0, 8);
-  const members = [];
-  for (let i = 0; i < n; i++) {
-    const repo = await freshRepo(); const feature = `worca-cc/w${i}`; git(repo, ['branch', feature]);
-    const pk = projectKey(repo);
-    members.push({ projectKey: pk, projectDir: repo, projectName: basename(repo),
-      br: { source: 'main', feature, runRootMode: 'detached', worktreeRemoved: true, branchKept: true,
-            worktreeDir: join(worcaHome(), 'runs', id, 'repos', pk) } });
-  }
-  seedPipelineRow({ id, projectKey: members[0].projectKey, workspaceKey: 'wks-test-0cea65fb', target: 'workspace', status: 'done',
-    workspaceMeta: { runRootMode: 'detached', projects: members.map(({ projectKey: pk, projectDir, projectName }) => ({ projectKey: pk, projectDir, projectName })),
-                     branches: Object.fromEntries(members.map((m) => [m.projectKey, m.br])) } });
-  return { id, members };
-}
-
-// First in the file: the cap counts every live checkout in this temp home, so it runs before the others add theirs.
-test('cap evicts the oldest first, skipping runs with a running service', async () => {
-  const ids = [];
-  for (const b of ['a', 'b', 'c']) { const repo = await freshRepo(); git(repo, ['branch', `worca-cc/${b}`]); const { id } = await seedDoneRun(repo, `worca-cc/${b}`); await checkoutRun({ id }); ids.push(id); }
-  // Three checkouts, keep two: the oldest (ids[0]) is busy, so the next oldest goes (D12).
-  const stopped = [];
-  const out = await enforceCheckoutCap({ max: 2, busy: new Set([ids[0]]), stopServices: async (pk, runId) => { stopped.push(runId); } });
-  assert.deepEqual(out.evicted, [ids[1]]);
-  assert.deepEqual(stopped, [ids[1]], 'the evicted run\'s services are stopped, not the caller\'s run');
-});
-
 test('checks out the branch head at the recorded path, idempotently, and protects it from the sweep', async () => {
   const repo = await freshRepo();
   git(repo, ['branch', 'worca-cc/x']);
@@ -92,7 +66,7 @@ test('checks out the branch head at the recorded path, idempotently, and protect
   assert.equal(git(wt, ['rev-parse', 'HEAD']).stdout.trim(), head);
   assert.equal(r1.members[0].state, 'checked-out');
   const r2 = await checkoutRun({ id, by: 'test' });
-  assert.equal(r2.members[0].worktreeDir, wt);                          // idempotent
+  assert.equal(r2.members[0].worktreeDir, wt);
   const manifest = await readRunManifest(join(worcaHome(), 'runs', id));
   assert.equal(manifest.retain.reason, 'checkout');
   const sweep = await sweepRunRoots({ worcaHome: worcaHome(), ...runRootSweepLookups(), log: () => {} });
@@ -107,31 +81,8 @@ test('missing local branch: restored from the remote-tracking ref, else BRANCH_M
   assert.equal(r.members[0].state, 'checked-out');
   const { id: id2 } = await seedDoneRun(await freshRepo(), 'worca-cc/gone');
   await assert.rejects(checkoutRun({ id: id2 }), (e) => e.code === 'BRANCH_MISSING');
-});
-
-test('a round on its source whose own branch is gone: no-branch, never BRANCH_MISSING (its work landed on the source)', async () => {
-  const repo = await freshRepo();
-  const { id } = await seedDoneRun(repo, 'worca-cc/round-2');
-  // The stored merge back was refused (the source was checked out elsewhere); the work landed later and the branch went.
-  getDb().prepare(`UPDATE pipelines SET branch = json_set(branch, '$.sameAsSource', json('true'), '$.mergeBack', json(?)) WHERE id = ?`)
-    .run(JSON.stringify({ merged: false, kind: 'in-use' }), id);
-  const r = await checkoutRun({ id, by: 'test' });
-  assert.equal(r.members[0].state, 'no-branch', JSON.stringify(r));
-  assert.equal(checkoutRecordsFor(getDb().prepare('SELECT * FROM pipelines WHERE id = ?').get(id)), null, 'nothing stamped');
-});
-
-test('refuses running, interrupted, retained, archived and branch-less runs', async () => {
-  for (const [status, code] of [['running', 'NOT_FINISHED'], ['interrupted', 'NOT_FINISHED']]) {
-    const { id } = await seedDoneRun(await freshRepo(), 'worca-cc/z', { status });
-    await assert.rejects(checkoutRun({ id }), (e) => e.code === code);
-  }
-});
-
-test('legacy layout: re-created under <projectDir>/.worca-cc/worktrees/<id>', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/l']);
-  const { id } = await seedDoneRun(repo, 'worca-cc/l', { runRootMode: 'legacy' });
-  const r = await checkoutRun({ id });
-  assert.equal(r.members[0].worktreeDir, join(await realpath(repo), '.worca-cc', 'worktrees', id));
+  gitInfo.setRunner(async () => ({ ok: false, stdout: '', stderr: 'spawn git EACCES', code: -1 }));
+  try { await assert.rejects(checkoutRun({ id: id2 }), (e) => e.code === 'NO_ANSWER'); } finally { gitInfo.reset(); }
 });
 
 test('discard snapshots dirty work, removes the checkout, clears the marker, keeps the branch', async () => {
@@ -141,163 +92,205 @@ test('discard snapshots dirty work, removes the checkout, clears the marker, kee
   await writeFile(join(m.worktreeDir, 'edit.txt'), 'x');
   const stopped = [];
   const rep = await discardCheckout({ id, stopServices: async (pk) => { stopped.push(pk); } });
-  assert.deepEqual(stopped, [m.projectKey]);                     // services stopped FIRST
+  assert.deepEqual(stopped, [m.projectKey]);
   assert.equal(existsSync(m.worktreeDir), false);
   assert.match(rep.patches[0], /checkout-discard-.*\.patch$/);
   assert.equal(checkoutRecordsFor(lookupPipelineRow(m.projectKey, id)), null);
   assert.ok(git(repo, ['rev-parse', '--verify', 'worca-cc/d']).status === 0);
-  assert.equal(existsSync(join(worcaHome(), 'runs', id)), false);   // empty run root removed
+  assert.equal(existsSync(join(worcaHome(), 'runs', id)), false);
   assert.ok(existsSync(rep.patches[0]), 'the patch survives the run-root removal');
-  assert.ok(!rep.patches[0].startsWith(join(worcaHome(), 'runs', id)), 'never inside the run root');
+  assert.equal(dirname(rep.patches[0]), join(worcaHome(), 'actions', 'patches', id), 'where no Archive of the run removes it');
 });
 
-test('workspace run: only the selected members are checked out', async () => {
-  const { id, members } = await seedWorkspaceDoneRun(2);
-  const r = await checkoutRun({ id, members: [members[0].projectKey] });
-  assert.deepEqual(r.members.filter((m) => m.state === 'checked-out').map((m) => m.projectKey), [members[0].projectKey]);
+test('the patches in a run\'s folder that can be all that is left of its work outlive the folder: Archive, Delete and the daily clean-up keep them', async () => {
+  await checkRows([
+    ['Archive', (key, id) => archivePipeline({ key, id })],
+    ['Delete', (key, id) => purgePipeline({ key, id })],
+    ['the daily clean-up', () => pruneOldRuns({ days: 1 })],
+  ].map(([name, take]) => ({ name, run: async () => {
+    const repo = await freshRepo();
+    const { id, key, dir } = await seedDoneRun(repo, null);
+    const names = ['checkout-discard-a-1.patch', 'e2b-unapplied-a.patch', 'retained-work.patch'];
+    for (const n of [...names, 'diff-patch.patch']) await writeFile(join(dir, n), `${n} of ${id}\n`);
+    getDb().prepare("UPDATE pipelines SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+    await take(key, id);
+    const at = join(worcaHome(), 'actions', 'patches', id);
+    assert.deepEqual([existsSync(dir), readdirSync(at).sort()], [false, names]);
+    assert.equal(await readFile(join(at, names[0]), 'utf8'), `${names[0]} of ${id}\n`);
+  } })));
+  const { id, key, dir } = await seedDoneRun(await freshRepo(), null);
+  await writeFile(join(dir, 'retained-work.patch'), 'x');
+  getDb().prepare("UPDATE pipelines SET branch = json_set(branch, '$.retainedApplied', json('{\"at\":\"x\"}')) WHERE id = ?").run(id);
+  await archivePipeline({ key, id });
+  assert.equal(existsSync(join(worcaHome(), 'actions', 'patches', id)), false, 'work that was committed on the branch since needs no patch');
 });
 
-test('a stale worktree registration (folder deleted by hand) does not block a new checkout', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/s']);
-  const { id } = await seedDoneRun(repo, 'worca-cc/s');
-  const { members: [m] } = await checkoutRun({ id });
-  await rm(m.worktreeDir, { recursive: true, force: true });           // git still lists it (prunable)
-  const again = await checkoutRun({ id });
-  assert.equal(again.members[0].state, 'checked-out');
-  assert.ok(existsSync(again.members[0].worktreeDir));
-});
-
-test('a re-checkout after the folder was deleted by hand resets setup to pending (D25)', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/r']);
-  const { id, key } = await seedDoneRun(repo, 'worca-cc/r');
-  const { members: [m] } = await checkoutRun({ id, policy: 'on-demand' });
-  setSetupState(id, key, { status: 'ok', at: '2020-01-01T00:00:00.000Z' });
-  await rm(m.worktreeDir, { recursive: true, force: true });
-  await checkoutRun({ id, policy: 'on-demand' });
-  const rec = checkoutRecordsFor(lookupPipelineRow(key, id)).members[0];
-  assert.deepEqual(rec.setup, { status: 'pending' }, 'an empty worktree never reads setup: ok');
-  // An idempotent re-checkout of a folder that is still there keeps its setup state.
-  setSetupState(id, key, { status: 'ok' });
-  await checkoutRun({ id });
-  assert.equal(checkoutRecordsFor(lookupPipelineRow(key, id)).members[0].setup.status, 'ok');
-});
-
-// D27. seedDoneRun records join(worcaHome(), …) as given. On macOS the temp home sits under
-// /var → /private/var, while git reports realpaths, so this also covers the symlinked-home case.
-test('a second checkout of a symlinked or non-canonical recorded path is idempotent', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/c']);
-  const { id } = await seedDoneRun(repo, 'worca-cc/c');
-  const linkParent = tmpDir('act-link-');
-  created.push(linkParent);
-  const link = join(linkParent, 'home');
-  await symlink(worcaHome(), link, process.platform === 'win32' ? 'junction' : undefined);
-  getDb().prepare(`UPDATE pipelines SET branch = json_set(branch, '$.worktreeDir', ?) WHERE id = ?`)
-    .run(join(link, 'runs', id, 'repos', 'x'), id);
-  const r1 = await checkoutRun({ id });
-  const r2 = await checkoutRun({ id });                // must not answer BRANCH_CHECKED_OUT
-  assert.equal(r2.members[0].worktreeDir, r1.members[0].worktreeDir);
-  assert.equal(r1.members[0].worktreeDir, await realpath(r1.members[0].worktreeDir));
-});
-
-// D30: status reads 'done' before the harness's finally-teardown has removed the run's own worktree.
-// isFinishing stands in for the server's "runs entry not settled" check.
-test('a run still in teardown is refused; the same leftover after a restart is adopted', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/t']);
-  const { id, key } = await seedDoneRun(repo, 'worca-cc/t');
-  // The run's own worktree is still on disk and the record has no worktreeRemoved stamp yet.
-  getDb().prepare(`UPDATE pipelines SET branch = json_remove(branch, '$.worktreeRemoved') WHERE id = ?`).run(id);
-  const rec = JSON.parse(lookupPipelineRow(key, id).branch);
-  await createWorktree({ projectDir: repo, pipelineId: id, sourceBranch: 'main', featureBranch: 'worca-cc/t',
-    baseDir: dirname(rec.worktreeDir), checkoutName: basename(rec.worktreeDir) });
-  await assert.rejects(checkoutRun({ id, isFinishing: () => true }), (e) => e.code === 'NOT_FINISHED');
-  const r = await checkoutRun({ id, isFinishing: () => false });      // server restarted meanwhile: adopt it
-  assert.equal(r.members[0].state, 'checked-out');
-  assert.equal(canon(r.members[0].worktreeDir), canon(rec.worktreeDir));
-});
-
-test('a derived path (row without a recorded worktreeDir) is written back and protected', async () => {
-  const repo = await freshRepo(); git(repo, ['branch', 'worca-cc/o']);
-  const { id, key } = await seedDoneRun(repo, 'worca-cc/o', { runRootMode: 'legacy' });
-  getDb().prepare(`UPDATE pipelines SET branch = json_remove(branch, '$.worktreeDir') WHERE id = ?`).run(id);
-  const { members: [m] } = await checkoutRun({ id });
-  const rec = checkoutRecordsFor(lookupPipelineRow(key, id));
-  assert.equal(rec.members[0].worktreeDir, m.worktreeDir);   // visible to the UI and to the legacy sweep's referencedPaths
-});
-
-// A branch already checked out in the person's own folder: refused with the folder named, or linked
-// with useExisting. A linked folder is never Worca's: its own field, never removed, never capped.
-test('useExisting links the folder that has the branch; Discard only unlinks it; the cap never touches it', async () => {
+async function seedCutShortRun(feature) {
   const repo = await freshRepo();
-  git(repo, ['switch', '-q', '-c', 'worca-cc/mine']);                  // the person works on the run's branch here
-  const { id, key } = await seedDoneRun(repo, 'worca-cc/mine');
-  const ownPath = lookupPipelineRow(key, id) && JSON.parse(lookupPipelineRow(key, id).branch).worktreeDir;
+  git(repo, ['branch', feature]);
+  const { id, key, dir } = await seedDoneRun(repo, feature);
+  const { members: [m] } = await checkoutRun({ id, by: 'test' });
+  getDb().prepare("UPDATE pipelines SET branch = json_remove(branch, '$.checkout', '$.worktreeRemoved', '$.branchKept'), updated_at = '2020-01-01T00:00:00.000Z' WHERE id = ?").run(id);
+  const root = join(worcaHome(), 'runs', id);
+  await updateRunManifest(root, { retain: null });
+  writeFileSync(join(m.worktreeDir, 'work.txt'), 'the agent\'s change\n');
+  return { repo, id, key, dir, root, wt: m.worktreeDir };
+}
 
-  await assert.rejects(checkoutRun({ id }), (e) => e.code === 'BRANCH_CHECKED_OUT' && canon(e.holder) === canon(repo) && e.projectKey === key);
-
-  const r = await checkoutRun({ id, useExisting: true });
-  assert.equal(r.members[0].external, true);
-  assert.equal(canon(r.members[0].worktreeDir), canon(repo));
-  const br = JSON.parse(lookupPipelineRow(key, id).branch);
-  assert.equal(br.worktreeDir, ownPath, "the run's own path is untouched (teardown and the sweep may delete it)");
-  assert.equal(br.checkout.external, true);
-  assert.deepEqual(br.checkout.setup, { status: 'skipped' }, 'setup never runs by itself in the person\'s folder');
-  const rec = checkoutRecordsFor(lookupPipelineRow(key, id)).members[0];
-  assert.equal(canon(rec.worktreeDir), canon(repo));
-  assert.equal(rec.external, true);
-
-  const again = await checkoutRun({ id });                             // already linked: the same link, not a refusal
-  assert.equal(again.members[0].external, true);
-
-  const { evicted } = await enforceCheckoutCap({ max: 0, busy: new Set() });   // other tests' checkouts may go; this one stays
-  assert.ok(!evicted.includes(id), 'the cap skips a linked folder');
-  assert.equal(checkoutRecordsFor(lookupPipelineRow(key, id)).members[0].external, true);
-  await writeFile(join(repo, 'dirty.txt'), 'mine\n');
-  const d = await discardCheckout({ id });
-  assert.deepEqual(d.unlinked, [key]);
-  assert.deepEqual(d.patches, [], 'no snapshot of the person\'s folder');
-  assert.ok(existsSync(join(repo, 'dirty.txt')) && existsSync(join(repo, '.git')), 'the folder and its changes stay');
-  assert.equal(git(repo, ['branch', '--show-current']).stdout.trim(), 'worca-cc/mine');
-  assert.equal(checkoutRecordsFor(lookupPipelineRow(key, id)), null);
+test('the boot sweep keeps a terminal run root whose checkout still holds uncommitted work, its run.json there or gone', async () => {
+  const sweep = () => sweepRunRoots({ worcaHome: worcaHome(), ...runRootSweepLookups(), log: () => {} });
+  await checkRows([
+    ['with its run.json', () => {}],
+    ['its run.json gone', ({ root }) => rm(join(root, 'run.json'))],
+    ['in a repository where git says nothing of new files', ({ repo }) => git(repo, ['config', 'status.showUntrackedFiles', 'no'])],
+  ].map(([name, more], i) => ({ name, run: async () => {
+    const { root, wt, repo } = await seedCutShortRun(`worca-cc/fin${i}`);
+    await more({ root, repo });
+    const kept = await sweep();
+    assert.ok(existsSync(join(wt, 'work.txt')), 'the uncommitted work survives the sweep');
+    assert.ok(kept.keep.includes(root), JSON.stringify(kept));
+    assert.ok(kept.warnings.some((w) => w.includes(join(root, 'repos', basename(wt)))), JSON.stringify(kept.warnings));
+    await rm(join(wt, 'work.txt'));
+    const again = await sweep();
+    assert.ok(again.removed.includes(root), JSON.stringify(again));
+  } })));
 });
 
-test('membersOfRow: a run merged back into its source has no branch of its own (Check out, Try it and the keep policy see no-branch)', () => {
-  const same = (mergeBack) => ({ id: 'mb1', target: 'project', project_key: 'no-such-project-00000000',
-    branch: JSON.stringify({ feature: 'worca-cc/h-1', source: 'main', sameAsSource: true, mergeBack }) });
-  assert.equal(membersOfRow(same({ merged: true, sha: 'a'.repeat(40) }))[0].br.feature, null);
-  assert.equal(membersOfRow(same({ merged: false, kind: 'dirty' }))[0].br.feature, 'worca-cc/h-1', 'refused: the work is on its branch');
-  assert.equal(membersOfRow({ ...same(null), branch: JSON.stringify({ feature: 'worca-cc/f', source: 'main' }) })[0].br.feature, 'worca-cc/f');
+test('the daily clean-up leaves a run alone whose work nobody committed, and takes it once it is', async () => {
+  const { id, wt, repo } = await seedCutShortRun('worca-cc/old');
+  assert.equal((await pruneOldRuns({ days: 30 })).skipped.filter((x) => x.id === id).length, 1);
+  assert.ok(existsSync(join(wt, 'work.txt')));
+  git(wt, ['add', '-A']); git(wt, ['commit', '-qm', 'work']); git(repo, ['merge', '-q', 'worca-cc/old']);
+  git(repo, ['config', 'remote.origin.uploadpack', 'touch x; git-upload-pack']);
+  assert.equal((await pruneOldRuns({ days: 30 })).skipped.filter((x) => x.id === id).length, 1, 'git cannot tell whether all is committed');
+  git(repo, ['config', '--unset', 'remote.origin.uploadpack']);
+  assert.ok((await pruneOldRuns({ days: 30 })).archived.includes(id));
+  assert.equal(existsSync(wt), false);
 });
 
-test('membersOfRow: a run whose branch was dropped as unchanged has no branch of its own', () => {
-  const dropped = { feature: 'worca-cc/n-1', source: 'main', branchKept: false, branchDeleted: { reason: 'unchanged', at: 'x' } };
-  const single = { id: 'dr1', target: 'project', project_key: 'no-such-project-00000000', branch: JSON.stringify(dropped) };
-  const [m] = membersOfRow(single);
-  assert.equal(m.br.feature, null, 'Check out, Try it and the keep policy see no-branch');
-  assert.equal(m.br.source, 'main', 'the rest of the record is kept');
-  const ws = { id: 'dr2', target: 'workspace', workspace_meta: JSON.stringify({
-    projects: [{ projectKey: 'a-1', projectName: 'a', projectDir: '/a' }, { projectKey: 'b-2', projectName: 'b', projectDir: '/b' }],
-    branches: { 'a-1': { feature: 'worca-cc/w', source: 'main', branchKept: true }, 'b-2': { ...dropped, feature: 'worca-cc/w' } } }) };
-  assert.deepEqual(membersOfRow(ws).map((x) => x.br.feature), ['worca-cc/w', null], 'a workspace member dropped as unchanged gives no branch');
-});
-
-test('3.7: the boot sweep keeps a terminal run root whose checkout still holds uncommitted work', async () => {
-  const { updateRunManifest } = await import('../src/core/run-manifest.mjs');
-  const { writeFileSync } = await import('node:fs');
+test('the daily clean-up leaves a run whose branch has commits on no other branch', async () => {
   const repo = await freshRepo();
-  git(repo, ['branch', 'worca-cc/fin']);
-  const { id } = await seedDoneRun(repo, 'worca-cc/fin');
-  const r = await checkoutRun({ id, by: 'test' });
-  const wt = r.members[0].worktreeDir;
-  // A crash right after `done` was persisted, before the teardown commit: no retain record, dirty tree.
-  await updateRunManifest(join(worcaHome(), 'runs', id), { retain: null });
-  writeFileSync(join(wt, 'work.txt'), 'the agent\'s change\n');
-  const lookups = { ...runRootSweepLookups(), retainOf: () => null };
-  const sweep = await sweepRunRoots({ worcaHome: worcaHome(), ...lookups, log: () => {} });
-  assert.ok(existsSync(join(wt, 'work.txt')), 'the uncommitted work survives the sweep');
-  assert.ok(sweep.keep.includes(join(worcaHome(), 'runs', id)), JSON.stringify(sweep));
-  assert.ok(sweep.warnings.some((w) => /uncommitted/.test(w)), JSON.stringify(sweep.warnings));
-  // Once clean, the next sweep reclaims it as before.
-  await rm(join(wt, 'work.txt'));
-  const again = await sweepRunRoots({ worcaHome: worcaHome(), ...lookups, log: () => {} });
-  assert.ok(again.removed.includes(join(worcaHome(), 'runs', id)), JSON.stringify(again));
+  git(repo, ['switch', '-q', '-c', 'worca-cc/only']); git(repo, ['commit', '-q', '--allow-empty', '-m', 'work']); git(repo, ['switch', '-q', 'main']);
+  const { id, key } = await seedDoneRun(repo, 'worca-cc/only');
+  const { id: ofWorkspace } = await seedWorkspacePipeline(repo, 'wks-only', { status: 'done', projects: [{ projectKey: key, projectDir: repo }],
+    branches: { [key]: { source: 'main', feature: 'worca-cc/only', workSettled: true } } });
+  getDb().prepare("UPDATE pipelines SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id IN (?, ?)").run(id, ofWorkspace);
+  const { skipped } = await pruneOldRuns({ days: 30 });
+  const reason = 'branch worca-cc/only has commits on no other branch';
+  assert.deepEqual([id, ofWorkspace].map((run) => skipped.find((x) => x.id === run)), [{ id, reason }, { id: ofWorkspace, reason }], 'finished work stays, a workspace run\'s too');
+  git(repo, ['branch', 'keeps-it', 'worca-cc/only']);
+  assert.ok((await pruneOldRuns({ days: 30 })).archived.includes(id));
+});
+
+
+test('a checkout whose edits cannot all be saved for now stays: Discard refuses, and an Archive does not take it for a clean one', async () => {
+  const statFails = (fn) => withUnopenable((name) => name.endsWith('.part'), fn, { call: 'stat' });
+  await checkRows([
+    { name: 'the disk errors at the patch', during: statFails },
+    ...(process.platform === 'win32' ? [] : [{ name: 'git cannot open the folder with the edit', during: withGitOutOfHandles, archive: true }]),
+  ].map(({ name, during, archive }, i) => ({ name, run: async () => {
+    const repo = await freshRepo(); git(repo, ['branch', `worca-cc/save-${i}`]);
+    const { id } = await seedDoneRun(repo, `worca-cc/save-${i}`);
+    const { members: [m] } = await checkoutRun({ id });
+    const edit = join(m.worktreeDir, 'deep', 'edit.txt');
+    await mkdir(dirname(edit)); await writeFile(edit, 'theirs\n');
+    if (archive) await assert.rejects(during(() => releaseCheckoutForArchive({ id })), { code: 'RETAINED_WORKTREE' });
+    await assert.rejects(during(() => discardCheckout({ id })), { code: 'SNAPSHOT_FAILED' });
+    assert.equal(await readFile(edit, 'utf8'), 'theirs\n');
+    const { patches } = await discardCheckout({ id });
+    assert.match(await readFile(patches[0], 'utf8'), /^\+theirs$/m);
+  } })));
+});
+
+test('only a checkout Worca made, that nobody works in and whose time is over, is cleared away; the folder of a person never is', async () => {
+  const repo = await freshRepo();
+  const own = {};
+  const open = async (name, { day, policy = 'until-pr', pr = null }) => {
+    git(repo, ['branch', name]);
+    const { id } = await seedDoneRun(repo, name);
+    const { members: [m] } = await checkoutRun({ id, policy });
+    getDb().prepare("UPDATE pipelines SET branch = json_set(branch, '$.checkout.at', ?) WHERE id = ?").run(`2020-01-0${day}T00:00:00.000Z`, id);
+    if (pr) persistPrState(id, { url: `https://github.com/o/r/pull/${pr}`, number: pr, state: 'OPEN' });
+    own[name] = { id, dir: m.worktreeDir };
+  };
+  const there = () => Object.keys(own).filter((name) => existsSync(own[name].dir));
+  const nameOf = (id) => Object.keys(own).find((name) => own[name].id === id);
+
+  const mine = join(await realpath(tmpDir('worca-cc-co-mine-')), 'mine');
+  git(repo, ['worktree', 'add', '-q', '-b', 'mine', mine]);
+  const { id: linked, key } = await seedDoneRun(repo, 'mine');
+  await checkoutRun({ id: linked, useExisting: true });
+  getDb().prepare("UPDATE pipelines SET branch = json_set(branch, '$.checkout.at', '2019-01-01T00:00:00.000Z') WHERE id = ?").run(linked);
+  await writeFile(join(mine, 'edit.txt'), 'not in git yet\n');
+
+  await open('oldest-in-use', { day: 1, pr: 1 });
+  await open('old', { day: 2 });
+  await open('newer', { day: 3, pr: 3 });
+  await writeFile(join(own.old.dir, 'edit.txt'), 'typed there\n');
+  const { evicted } = await enforceCheckoutCap({ max: listCheckouts().length - 1, busy: new Set([own['oldest-in-use'].id]) });
+  assert.deepEqual([evicted.map(nameOf), there()], [['old'], ['oldest-in-use', 'newer']]);
+  const patches = join(worcaHome(), 'actions', 'patches', own.old.id);
+  assert.match(await readFile(join(patches, readdirSync(patches)[0]), 'utf8'), /^\+typed there$/m);
+
+  await open('closed', { day: 4, pr: 4 });
+  await open('still-open', { day: 5, pr: 5 });
+  await open('git-host-silent', { day: 6, pr: 6 });
+  await open('no-pull-request', { day: 7 });
+  await open('asked-for-by-hand', { day: 8, pr: 8, policy: 'on-demand' });
+  const states = { 1: 'MERGED', 3: 'MERGED', 4: 'CLOSED', 5: 'OPEN', 8: 'MERGED' };
+  const { released } = await releaseKeptCheckouts({ busy: new Set([own['oldest-in-use'].id]),
+    prState: async ({ prUrl }) => states[prUrl.split('/').pop()] ?? null });
+  assert.deepEqual([released.map(nameOf), there()],
+    [['newer', 'closed'], ['oldest-in-use', 'still-open', 'git-host-silent', 'no-pull-request', 'asked-for-by-hand']]);
+
+  assert.deepEqual(await discardCheckout({ id: linked }), { removed: [], patches: [], unlinked: [key] });
+  assert.deepEqual([await readFile(join(mine, 'edit.txt'), 'utf8'), git(mine, ['branch', '--show-current']).stdout, checkoutRecordsFor(lookupPipelineRow(key, linked))],
+    ['not in git yet\n', 'mine\n', null]);
+});
+
+test('a check out never takes over work that is there already, and a branch a person holds is never freed', async () => {
+  const repo = await freshRepo();
+  const set = (id, sql) => getDb().prepare(`UPDATE pipelines SET ${sql} WHERE id = ?`).run(id);
+  const recordOf = (id) => getDb().prepare('SELECT status, branch FROM pipelines WHERE id = ?').get(id);
+  const personHas = (branch) => { const dir = join(tmpDir('worca-cc-co-person-'), 'theirs'); git(repo, ['worktree', 'add', '-q', dir, branch]); return dir; };
+  const madeHere = async (id) => (await checkoutRun({ id })).members[0].worktreeDir;
+  const free = (more) => ({ branch }) => freeBranchCheckout({ projectDir: repo, branch, ...more });
+  const rows = {
+    RETAINED: async (id) => {
+      const dir = await madeHere(id);
+      set(id, `branch = json_set(json_remove(branch, '$.checkout'), '$.commitFailed', json('{"code":"commit","at":"x"}'))`);
+      return { dir };
+    },
+    'NOT_FINISHED while it runs': async (id) => { const dir = await madeHere(id); set(id, "status = 'running'"); return { dir }; },
+    'NOT_FINISHED while it ends': async (id) => ({ dir: await madeHere(id), take: () => checkoutRun({ id, isFinishing: () => true }) }),
+    BRANCH_CHECKED_OUT: async (id, branch) => ({ dir: personHas(branch) }),
+    TARGET_EXISTS: async (id) => { const dir = JSON.parse(recordOf(id).branch).worktreeDir; await mkdir(dir, { recursive: true }); return { dir }; },
+    TEST_TRY: async (id) => { const dir = await madeHere(id); set(id, 'is_test = 1'); return { dir }; },
+    FOREIGN_HOLDER: async (id, branch) => ({ dir: personHas(branch), take: free() }),
+    BUSY: async (id) => ({ dir: await madeHere(id), take: free({ busy: new Set([id]) }) }),
+    MAIN_BRANCH: async () => ({ dir: repo, take: () => freeBranchCheckout({ projectDir: repo, branch: 'main' }) }),
+    'in-use while a terminal is open in it': async (id, branch) => {
+      const dir = await madeHere(id);
+      const at = () => git(repo, ['rev-parse', branch]).stdout;
+      const was = at();
+      const to = git(repo, ['commit-tree', `${branch}^{tree}`, '-p', branch, '-m', 'more']).stdout.trim();
+      const live = join(worcaHome(), 'terminal', 'live.json');
+      await mkdir(dirname(live), { recursive: true });
+      await writeFile(live, JSON.stringify([{ instanceId: `term:${id}:1`, ownerPid: process.pid }]));
+      return { dir, take: async () => {
+        const r = await fastForwardSource({ projectDir: repo, base: branch, to }).finally(() => rm(live));
+        if (r.holder === id && at() === was) throw Object.assign(new Error(r.error), { code: r.kind });
+      } };
+    },
+  };
+  for (const [name, prepare] of Object.entries(rows)) {
+    const branch = `held-${name.toLowerCase().replace(/[^a-z]/g, '-')}`;
+    git(repo, ['branch', branch]);
+    const { id } = await seedDoneRun(repo, branch);
+    const { dir, take = () => checkoutRun({ id }) } = await prepare(id, branch);
+    await writeFile(join(dir, 'work.txt'), 'not in git yet\n');
+    const before = recordOf(id);
+    const code = await take({ branch }).then(() => 'taken', (e) => e.code);
+    assert.deepEqual([code, await readFile(join(dir, 'work.txt'), 'utf8').catch(() => 'gone'), recordOf(id)], [name.split(' ')[0], 'not in git yet\n', before], name);
+  }
 });

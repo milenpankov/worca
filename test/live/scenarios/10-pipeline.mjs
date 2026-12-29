@@ -1,5 +1,3 @@
-// test/live/scenarios/10-pipeline.mjs
-// Pipelines end to end through the CLI on the calc fixture.
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { SUBTRACT_TASK, checkCalcRun, checkRunBookkeeping, checkRunDone, checkWire, oracle, runIdFrom, SUBTRACT_ORACLE } from '../lib/checks.mjs';
@@ -18,7 +16,6 @@ async function codingRun(t, { workflow = 'wf_default', extra = [], expectModel =
   return { id, run, proj, res };
 }
 
-/** Export a built-in workflow, let `edit` change its v2 graph, import it; returns the new id. */
 function importEdited(t, fromId, name, edit) {
   const ex = t.sb.cliSync(['workflow', 'export', fromId, '--format', 'json']);
   if (ex.status !== 0) throw new Error(`export ${fromId}: ${ex.stderr}`);
@@ -65,7 +62,6 @@ export default [
     tier: 'core', models: ['mixed'],
     async run(t) {
       const plan = {
-        // efforts each model accepts: src/core/config.mjs (haiku-4-5: medium|high)
         n_clarify: { model: 'claude-haiku-4-5', effort: 'high' },
         n_plan: { model: 'claude-opus-5-5', effort: 'xhigh' },
         n_refine: { model: 'claude-sonnet-5-5', effort: 'medium' },
@@ -128,13 +124,13 @@ export default [
     },
   },
   {
-    id: 'pipeline.memory-defrag',
-    title: 'wf_memory_defrag (project scope) after a coding run left memory behind',
+    id: 'pipeline.hindsight',
+    title: 'wf_hindsight scans the coding run that just finished',
     tier: 'full', models: 'cheap',
     async run(t) {
       const { proj } = await codingRun(t);
-      const res = await t.sb.cli(['--project', proj, '--workflow', 'wf_memory_defrag', '--memory-scope', 'project', '--yes', '--model', t.model]);
-      t.check('defrag: exit 0', res.code === 0, `${res.stderr.slice(-500)} ${res.stdout.slice(-700)}`);
+      const res = await t.sb.cli(['--project', proj, '--workflow', 'wf_hindsight', '--scan-runs', '10', '--yes', '--model', t.model]);
+      t.check('scan: exit 0', res.code === 0, `${res.stderr.slice(-500)} ${res.stdout.slice(-700)}`);
       const id = runIdFrom(t.sb, res);
       if (id) checkRunDone(t, t.sb, id);
       checkWire(t, t.sb.agentTaps(), { expectModel: true });

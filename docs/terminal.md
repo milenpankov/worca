@@ -176,7 +176,7 @@ browser tab, as before, and file paths stay text. The chat cannot change this se
 - **Refused.** Absolute paths, `~`, drive letters, UNC paths, `..`, control characters, `.git`, symlinks leaving the
   folder (and any symlink on a branch), credential files (the rule `show_files` uses: keys, `.env`-style files,
   `.ssh`, `.aws`, `.gnupg`, `.kube`, `.docker`, `.azure`, `.worca-cc`, worca's databases) and worca's own files
-  (`.claude/rules/worca/`, `.claude/skills/readiness-rubric/`). A refused path is never a link, the same as one that
+  (`.claude/skills/readiness-rubric/`). A refused path is never a link, the same as one that
   is not there.
 - **Web links.** A plain click on an `http(s)` link opens a Browser tab of the chat (or brings forward the tab
   already showing that address). These keep the browser's own new tab: a click with Ctrl, Cmd, Shift or Alt, or a
@@ -222,8 +222,9 @@ else (often your own checkout), the branch folder is a **detached** copy of its 
 commits made there are not on the branch. Worca never deletes the branch. These folders follow **Keep
 checkouts** (Settings › Runs › Actions): with `never` a clean folder goes when its last terminal closes;
 otherwise it stays until `DELETE /api/projects/<key>/terminal/worktrees` removes it. **Max checkouts**
-caps how many stay. A folder with uncommitted changes, or a detached copy holding commits no branch,
-remote or tag reaches, is never removed automatically; the DELETE needs `force: true` for it.
+caps how many stay. A folder with uncommitted changes or with a folder in it that git may not open, or a
+detached copy holding commits no branch, remote or tag reaches, is never removed automatically; the DELETE
+needs `force: true` for it. Make such a folder accessible first: nobody can delete what is in it.
 
 ## Sessions
 

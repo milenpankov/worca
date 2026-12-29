@@ -1,19 +1,15 @@
-// src/core/automation-templates.mjs — the ready-made workflows of Git event automations (#711).
-// Each is a NORMAL saved workflow (a row in `workflows`), written the first time an automation needs it, so a person
-// can open and edit it in the Workflows view like any other. Worca never overwrites one that exists: an edited
-// template keeps its edits, and a deleted one comes back only when an automation needs it again.
-// No Clarify node in any of them: nobody is watching an event run (wf_pr_fix's posture).
 import { readWorkflow, writeGraphWorkflow } from './workflows.mjs';
 
 const w = (id, from, fromPort, to, toPort, config) => ({ id, from: { node: from, port: fromPort }, to: { node: to, port: toPort },
   ...(config ? { config } : {}) });
 const task = { id: 'n_task', kind: 'task', x: 40, y: 200, config: {} };
 const end = (x) => ({ id: 'n_end', kind: 'end', x, y: 200, config: {} });
+const discard = (x) => ({ id: 'n_discard', kind: 'script', key: 'discardTests', x, y: 200, config: {} });
 
-const ROOT_CAUSE_HINTS = 'This is a bug report. Reproduce it first where you can (a failing test is best), then find the root cause '
-  + 'and say how you confirmed it. The plan starts with "## Root cause" and ends with the fix and the test that proves it.';
+const ROOT_CAUSE_HINTS = 'This is a bug report. Reproduce it first where you can, then find the root cause '
+  + 'and say how you confirmed it. The plan starts with "## Root cause" and ends with the fix and how to see that it works.';
 const PLAN_ONLY_HINTS = 'Write the plan for a person to approve before any code changes: what is wrong or missing, the change, '
-  + 'the files it touches and the tests. Keep it short enough to read in an issue comment.';
+  + 'the files it touches and how to see that it works. Keep it short enough to read in an issue comment.';
 const TRIAGE_HINTS = 'Triage the issue for the people who will work on it. Change no code. Your plan is the issue comment itself: '
   + 'short, friendly, what is clear and what is missing, then the fenced value block the task asks for, as its last lines.';
 const REVIEW_HINTS = 'You review a pull request someone else wrote. Nothing was implemented in this run: review the diff the task '
@@ -34,7 +30,6 @@ export const AUTOMATION_TEMPLATES = Object.freeze({
     wires: [w('w1', 'n_task', 'task', 'n_plan', 'task'), w('w2', 'n_plan', 'plan', 'n_refine', 'plan'),
       w('w3', 'n_refine', 'revise', 'n_refine', 'revise', { maxCycles: 2 }), w('w4', 'n_refine', 'plan', 'n_end', 'result')],
   },
-  // One planner whose plan is the round's comment (with its value block): the triage rule posts it and sets the labels.
   triage: {
     id: 'wf_auto_issue_triage', name: 'Issue → triage comment and labels', domain: 'coding', codeGraph: false,
     nodes: [task, { id: 'n_plan', kind: 'agent', key: 'planner', x: 320, y: 200, config: { promptHints: TRIAGE_HINTS } }, end(600)],
@@ -46,25 +41,22 @@ export const AUTOMATION_TEMPLATES = Object.freeze({
       { id: 'n_plan', kind: 'agent', key: 'planner', x: 320, y: 200, config: {} },
       { id: 'n_refine', kind: 'agent', key: 'refiner', x: 600, y: 200, config: {} },
       { id: 'n_impl', kind: 'agent', key: 'implementer', x: 880, y: 200, config: {} },
-      { id: 'n_review', kind: 'agent', key: 'reviewer', x: 1160, y: 200, config: {} }, end(1440)],
+      { id: 'n_review', kind: 'agent', key: 'reviewer', x: 1160, y: 200, config: {} }, discard(1440), end(1720)],
     wires: [w('w1', 'n_task', 'task', 'n_plan', 'task'), w('w2', 'n_plan', 'plan', 'n_refine', 'plan'),
       w('w3', 'n_refine', 'revise', 'n_refine', 'revise', { maxCycles: 2 }), w('w4', 'n_refine', 'plan', 'n_impl', 'plan'),
       w('w5', 'n_refine', 'plan', 'n_review', 'plan'), w('w6', 'n_impl', 'done', 'n_review', 'done'),
-      w('w7', 'n_review', 'review', 'n_impl', 'fix', { maxCycles: 3 }), w('w8', 'n_review', 'pass', 'n_end', 'result')],
+      w('w7', 'n_review', 'review', 'n_impl', 'fix', { maxCycles: 3 }), w('w8', 'n_review', 'pass', 'n_discard', 'done'),
+      w('w_discard', 'n_discard', 'pass', 'n_end', 'result')],
   },
-  // The fix after a person approved a proposed plan: no planner, the task (which quotes the approved plan) feeds both
-  // plan ports, as in Watch PR's wf_pr_fix. Re-planning would only re-confirm what was approved.
   approvedFix: {
     id: 'wf_auto_approved_fix', name: 'Approved plan → implement and open a draft PR', domain: 'coding',
     nodes: [task,
       { id: 'n_impl', kind: 'agent', key: 'implementer', x: 320, y: 200, config: {} },
-      { id: 'n_review', kind: 'agent', key: 'reviewer', x: 600, y: 200, config: {} }, end(880)],
+      { id: 'n_review', kind: 'agent', key: 'reviewer', x: 600, y: 200, config: {} }, discard(880), end(1160)],
     wires: [w('w1', 'n_task', 'task', 'n_impl', 'plan'), w('w2', 'n_task', 'task', 'n_review', 'plan'),
       w('w3', 'n_impl', 'done', 'n_review', 'done'), w('w4', 'n_review', 'review', 'n_impl', 'fix', { maxCycles: 3 }),
-      w('w5', 'n_review', 'pass', 'n_end', 'result')],
+      w('w5', 'n_review', 'pass', 'n_discard', 'done'), w('w_discard', 'n_discard', 'pass', 'n_end', 'result')],
   },
-  // The reviewer's blocking `review` output is deliberately unwired: there is no implementer to loop back to, so a
-  // review with findings ends the run (done) and its verdict is what Worca posts.
   review: {
     id: 'wf_auto_pr_review', name: 'PR → review', domain: 'coding', codeGraph: false,
     nodes: [task, { id: 'n_review', kind: 'agent', key: 'reviewer', x: 320, y: 200, config: { promptHints: REVIEW_HINTS } }, end(600)],
@@ -72,10 +64,8 @@ export const AUTOMATION_TEMPLATES = Object.freeze({
   },
 });
 
-/** Which template an action runs (a "run" rule names its own workflow). */
 export const TEMPLATE_FOR_ACTION = Object.freeze({ propose: 'rootCause', fix: 'fix', review: 'review', triage: 'triage' });
 
-/** The template's workflow id, writing the row first when it does not exist. */
 export async function ensureAutomationTemplate(key) {
   const tpl = AUTOMATION_TEMPLATES[key];
   if (!tpl) throw new Error(`unknown automation template "${key}"`);
@@ -85,7 +75,6 @@ export async function ensureAutomationTemplate(key) {
   return saved.id;
 }
 
-/** The template list for the rule editor: { key, id, name }. */
 export function listAutomationTemplates() {
   return Object.entries(AUTOMATION_TEMPLATES).map(([key, t]) => ({ key, id: t.id, name: t.name }));
 }

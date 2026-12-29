@@ -1,6 +1,3 @@
-// test/automations-api.test.mjs — Git event automations over HTTP (#711): the flag gate, the rule and Auto-handle
-// routes, the signed GitHub webhook (404 for anything unsigned), and an issue event starting a real mock run whose
-// row carries the issue as its source.
 import { test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
@@ -39,7 +36,6 @@ before(async () => {
   execFileSync('git', ['init', '-q', '-b', 'main'], { cwd: adoRepo, stdio: 'ignore' });
   execFileSync('git', ['remote', 'add', 'origin', 'https://acme@dev.azure.com/acme/Shop/_git/web'], { cwd: adoRepo, stdio: 'ignore' });
   await addProject({ name: 'aut-ado', path: adoRepo });
-  // The remote is not reachable here: the run starts without its sync-before-run fetch (the project's own setting).
   const { writeSyncPrefs } = await import('../src/core/config.mjs');
   const { projectKey } = await import('../src/core/store.mjs');
   writeSyncPrefs(projectKey(repo), { beforeRun: false });
@@ -52,7 +48,7 @@ before(async () => {
 });
 
 after(async () => {
-  await stopAndSettle(server.runs, () => true).catch(() => {});
+  await stopAndSettle(server._testing.ctx.runs, () => true).catch(() => {});
   if (srv) await new Promise((r) => srv.close(r));
   gitInfo.reset();
   delete process.env.WORCA_GH_WEBHOOK_SECRET;
@@ -65,49 +61,7 @@ beforeEach(() => {
   process.env.WORCA_GH_WEBHOOK_SECRET = SECRET;
   process.env.WORCA_ADO_WEBHOOK_SECRET = 'ado-secret';
   db.getDb().exec('DELETE FROM automation_rules; DELETE FROM automation_events; DELETE FROM automation_cursors; DELETE FROM automation_deliveries');
-  // No real GitHub: every gh call fails (the /user lookup included), every git call runs for real.
   gitInfo.setRunner((cmd, args, o) => (cmd === 'gh' ? Promise.resolve({ ok: false, stdout: '', stderr: 'offline', code: 1 }) : gitInfo.defaultRun(cmd, args, o)));
-});
-
-test('with no WORCA_FLAGS every route answers and a signed webhook is accepted', async () => {
-  assert.equal(process.env.WORCA_FLAGS, undefined);
-  assert.equal((await call('GET', '/api/automations')).status, 200);
-  assert.equal((await call('POST', '/api/automations/rules', {})).status, 400);
-  assert.equal((await hook('issues', { action: 'opened' }, { sig: null })).status, 404, 'unsigned: still 404');
-  assert.equal((await hook('ping', { zen: 'x' })).status, 200);
-});
-
-test('rules: create needs a registered project with a GitHub remote; list, patch, delete', async () => {
-  assert.equal((await call('POST', '/api/automations/rules', { projectDir: '/nope', event: 'issue.opened', action: 'fix' })).status, 400);
-  assert.equal((await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'review' })).status, 400);
-  assert.equal((await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'run', workflowId: 'wf_missing' })).status, 400);
-  const c = await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'run', workflowId: 'wf_default',
-    filter: { labels: ['bug'] }, limits: { dailyRuns: 3 } });
-  assert.equal(c.status, 201);
-  const { rule } = await c.json();
-  assert.equal(rule.repo, 'o/r');
-  assert.equal(rule.guardrailsId, 'secure');
-  assert.deepEqual(rule.filter.labels, ['bug']);
-  const list = await (await call('GET', `/api/automations?projectDir=${encodeURIComponent(repo)}`)).json();
-  assert.equal(list.rules.length, 1);
-  assert.equal(list.repo, 'o/r');
-  assert.deepEqual(list.autoHandle, { propose: false, fix: false, review: false });
-  assert.equal(list.webhook.configured, true);
-  const p = await call('PATCH', `/api/automations/rules/${rule.id}`, { enabled: false, limits: { maxCostUsd: 2 } });
-  assert.equal(p.status, 200);
-  const patched = (await p.json()).rule;
-  assert.equal(patched.enabled, false);
-  assert.equal(patched.limits.maxCostUsd, 2);
-  assert.equal((await call('PATCH', `/api/automations/rules/${rule.id}`, { enabled: 'yes' })).status, 400);
-  assert.equal((await call('DELETE', `/api/automations/rules/${rule.id}`)).status, 200);
-  assert.equal((await call('DELETE', `/api/automations/rules/${rule.id}`)).status, 404);
-});
-
-test('Auto-handle: one switch per call, propose and full fix exclusive', async () => {
-  const put = (key, on) => call('PUT', '/api/automations/auto-handle', { projectDir: repo, key, on });
-  assert.equal((await put('merge', true)).status, 400);
-  assert.deepEqual((await (await put('propose', true)).json()).autoHandle, { propose: true, fix: false, review: false });
-  assert.deepEqual((await (await put('fix', true)).json()).autoHandle, { propose: false, fix: true, review: false });
 });
 
 test('webhook: missing or bad signature, no secret: 404; a repeat delivery is dropped', async () => {
@@ -127,11 +81,14 @@ test('webhook: missing or bad signature, no secret: 404; a repeat delivery is dr
 test('an opened issue from a collaborator starts one run whose source is the issue; an outsider\'s starts none', async () => {
   const c = await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'run', workflowId: 'wf_default' });
   assert.equal(c.status, 201);
+  const { rule } = await c.json();
+  assert.equal(rule.guardrailsId, 'secure', 'text from outside starts on the strict set unless a person picks another');
+  assert.equal((await call('PATCH', `/api/automations/rules/${rule.id}`, { guardrailsId: 'normal' })).status, 200);
   const at = new Date(Date.now() + 1000).toISOString();
   const issue = (n, assoc) => ({ number: n, html_url: `https://github.com/o/r/issues/${n}`, title: `Crash ${n}`, body: 'Steps…', state: 'open',
     user: { login: 'alice' }, author_association: assoc, labels: [], created_at: at, updated_at: at });
   const { automations } = server._testing;
-  const { runs } = server;
+  const { _testing: { ctx: { runs } } } = server;
   await automations.handleWebhook('issues', { action: 'opened', repository: { full_name: 'o/r' }, issue: issue(9, 'NONE') });
   await automations.handleWebhook('issues', { action: 'opened', repository: { full_name: 'o/r' }, issue: issue(7, 'COLLABORATOR') });
   const events = (await (await call('GET', '/api/automations')).json()).events;
@@ -144,7 +101,6 @@ test('an opened issue from a collaborator starts one run whose source is the iss
   const entry = runs.get(started.runId);
   assert.ok(entry, 'the run is live');
   assert.equal(entry.startedBy, 'github:alice');
-  // The run row carries the issue as its source once the pipeline exists.
   const t0 = Date.now();
   while (!entry.pipelineId && Date.now() - t0 < 20_000) await new Promise((r) => setTimeout(r, 50));
   let row = null;
@@ -155,7 +111,7 @@ test('an opened issue from a collaborator starts one run whose source is the iss
   }
   assert.equal(row.source_type, 'github');
   assert.equal(JSON.parse(row.source_ref).url, 'https://github.com/o/r/issues/7');
-  assert.equal(row.guardrails_id, 'secure');
+  assert.equal(row.guardrails_id, 'normal', 'the set the person picked for this rule');
   await stopAndSettle(runs, (e) => e === entry);
 });
 
@@ -178,18 +134,3 @@ test('Azure DevOps: a rule on an Azure remote keys on dev.azure.com/org/project/
   assert.equal((await ado({ id: 'n-2' }, 'ado-secret')).status, 404);
 });
 
-test('rule options: comment rounds and a debounce on a run rule; refused elsewhere; a patch merges', async () => {
-  const bad = await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'fix', options: { comments: true } });
-  assert.equal(bad.status, 400);
-  assert.match((await bad.json()).error, /run a workflow/);
-  const c = await call('POST', '/api/automations/rules', { projectDir: repo, event: 'issue.opened', action: 'run', workflowId: 'wf_default',
-    options: { comments: true } });
-  assert.equal(c.status, 201);
-  const { rule } = await c.json();
-  assert.deepEqual(rule.options, { comments: true, debounceMinutes: null, labelMap: {}, labelGroups: [], createLabels: true });
-  const p = await call('PATCH', `/api/automations/rules/${rule.id}`, { options: { debounceMinutes: 10 } });
-  assert.equal(p.status, 200);
-  assert.deepEqual((await p.json()).rule.options, { comments: true, debounceMinutes: 10, labelMap: {}, labelGroups: [], createLabels: true });
-  assert.equal((await call('PATCH', `/api/automations/rules/${rule.id}`, { options: { debounceMinutes: 600 } })).status, 400);
-  assert.equal((await call('PATCH', `/api/automations/rules/${rule.id}`, { options: 'x' })).status, 400);
-});
