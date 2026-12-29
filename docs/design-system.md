@@ -188,7 +188,7 @@ ring for every button, link, summary, tab, switch and `[tabindex]` while `data-i
 back. Only a key that moves or acts on focus counts (Tab, the arrows, Enter, Space or Escape outside a field): typing,
 Enter in a field and a modifier alone keep the pointer mode (`ui/public/input-mode.mjs`). Fields keep their ink border
 on focus. Rings sit on `:focus-visible`, never on `:focus`.
-A divided list with list keys (`ui/public/list-keys.mjs`, the Runs list and the Chats column) is one Tab stop with a
+A divided list with list keys (`ui/public/list-keys.mjs`, the Runs list and the Chats list) is one Tab stop with a
 moving focus (`ui/public/list-dom.mjs`, the one module both lists use): rows and foldable section heads take ↑ ↓ / J K,
 their ⌄, ⋯ and checkbox are `tabindex="-1"`.
 
@@ -451,8 +451,8 @@ finished until it ran again. A group's ring is the average of its runs'. Nothing
 | merged | `.status-ring.is-merged` | the merge glyph in `--violet-ink`, no ring |
 
 Needs you and Failed are not ring forms: the row keeps the status dot's "?" and "!", at the ring's size. A finished run
-its PR raises (conflicts, failing checks) keeps the plain amber dot, and a PR nobody read its muted icon. A chat row
-and a topic group keep their own icon. The ring names itself for a screen reader ("Working, 56% of its steps done").
+its PR raises (conflicts, failing checks) keeps the plain amber dot, and a PR nobody read its muted icon. A topic
+group keeps its own icon; a chat row has none. The ring names itself for a screen reader ("Working, 56% of its steps done").
 A row whose ring is the pull request's glyph shows its PR chip as the word alone (`.runs-pr.is-word`; Merged in
 `--violet-ink`).
 
@@ -929,8 +929,8 @@ well), the name in `--ink` / 600 on one line, the open card's word, short (Done,
 `span.chat-run-short`), "+N" for the cards a fold of the person's hides (`span.chat-run-hides`, 400) and the chevron
 turned right; the whole row is the fold button. The button's name stands in for its content, so it is described by
 the short word (`aria-describedby`): a screen reader says the state of a folded card.
-The column shows while the conversation keeps 480px (`WIDGETS_MIN_CONVO`): the page's width, less the Chats list's
-push width, less 320, must be 480 or more; a run group counts as a card. The measure is always the page
+The column shows while the conversation keeps 480px (`WIDGETS_MIN_CONVO`): the page's width, less 320,
+must be 480 or more; a run group counts as a card. The measure is always the page
 (a `ResizeObserver` on `.chat-page` and `.chat-history`), never `.chat-convo`, whose width follows the decision; one
 pure function decides (`widgetsMode`). In a window 760px wide or less and in the side column the cards never show
 beside the conversation.
@@ -1413,12 +1413,12 @@ a coloured word for a state.
 - Runs navigation: every row opens its own page in the right pane and the list stays. A group row opens the group
   page; the ⌄ only expands. One row is highlighted at a time, the one whose page is open: a collapsed group whose run
   is open shows the lighter `--row-open` fill over its whole row; expanded, only the open run's row is highlighted.
-  The one exception is the Chats column: a run open beside its chat is a selected row (`aria-current="true"`) over its
+  The one exception is the Chats list: a run open beside its chat is a selected row (`aria-current="true"`) over its
   chat's block (`aria-current="location"`), since both are on screen. With its runs folded, the chat row alone is lit.
   Rows inside a group draw no dividers; the group keeps its own divider before the next row. After Add to group the
   moved row takes the focus and the same `--row-open` fill for 1.5 s (`.is-landed`, static, so nothing to reduce): the
   one moment two rows are lit.
-- Two row levels in the Runs list and the Chats column. A top-level row (a single run, Needs you, a group row) has a
+- Two row levels in the Runs list and the Chats list. A top-level row (a single run, Needs you, a group row) has a
   13px / 500 title over a 12px status line, and a run's line names the real step it is at ("Implementation · task 3 of
   8", "Paused at Decompose", "Failed at Implementation"), never a stage word. A group row is set the same; a 13px chain
   mark (`link`, `--ink-2`, tooltip "Chained runs", or "Group of runs" for a group with no order) between its ring and
@@ -1429,7 +1429,9 @@ a coloured word for a state.
   a rounded branch to each run, the last run ending it. Each is one 28px line (40px on touch): a 14px ring 8px before
   its name (a group's runs lead with their number, "2 · Payment methods"), its link and its ⋯ (28px); no second line
   and no word on the right. A run under a chat ends with its PR icon only when its ring is not the PR's glyph already.
-  A chat that follows runs shown under it is its title alone. A row inside
+  A chat row leads with no ring, dot or icon, and its line holds only its project (left out under Group by Project) and
+  what it does now ("Replying", "Run needs you"), never a cost or a time; with neither, and while it follows runs shown
+  under it, a chat is its title alone. A row inside
   a chat group is one line, 26px (40px on touch screens): a 12px / 400 title, then its status at the right (it drops
   the Working / Starting word its dot says and ellipsises first), then its PR chip; no label chips and no Independent
   tag. Short of room, the status gives way first, then the PR word, then the title; the 14px PR icon never shrinks. A
@@ -1448,15 +1450,15 @@ a coloured word for a state.
   12px / 600 / `--ink-2`, its count an 11px caption at the line's right end. Both View menus list Group by in one order (Date ·
   Project · Topic (Chats only) · None) with the day sections as Date's title, and the view chip names filters and a
   non-default sort, never the grouping.
-- Chats list: the Runs list anatomy in the Chat page's column; the open chat's figures sit once in the conversation
+- Chats list: the Runs list anatomy in the sidebar, under the main menu, and in the History of the chat beside a page; the open chat's figures sit once in the conversation
   head as a readout control (`button.chat-head-meter`, 11px mono, like the cost breakdown's `.cost-bd-btn`), not a
-  §1.2 button; sections Pinned, then the day sections; Archive is disabled while a chat replies, runs a command or follows a
-  live run; an archived chat reads Restore, as a run does; New chat is the one + after the list toggle; a topic group
+  §1.2 button; sections Pinned, then one per project (Group by Project, the default) or the day sections; Archive is disabled while a chat replies, runs a command or follows a
+  live run; an archived chat reads Restore, as a run does; New chat is + New in the list's head and the one + in the conversation head; a topic group
   keeps the list's earlier group anatomy (count, ⌄, members indented 16px, no dividers) placed by its newest chat; its sub line names its
   project or `N projects`; Group by Project files a group spanning projects under Several projects, never No project;
   Group by Topic shows one section per group, then Ungrouped; the group dialog's name field
   uses Smart run naming's Suggested chip only while that flag is on.
-- Group picker (Add to group…, the Runs list and the Chats column, `ui/public/group-picker.mjs`): a combobox over one
+- Group picker (Add to group…, the Runs list and the Chats list, `ui/public/group-picker.mjs`): a combobox over one
   listbox. The focus stays in "Find or create a group"; ↑/↓ move the `.is-active` option and wrap, Enter takes it, Esc
   closes and hands the focus back. The order is New group… (the `plus` icon), then Recent (up to 3, this person's last
   used groups) and All groups (the rest, once), under sentence-case `.menu-h` heads. Typing drops the heads and New

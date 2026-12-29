@@ -124,8 +124,8 @@ group, then Ungrouped. Archive group is blocked while a chat in it is busy. With
 suggests a name from the chat titles and first messages on the Run naming model; off, it is a plain name field and
 `POST /api/ask/groups/suggest-name` answers 404.
 
-A design starts from any chat, and its chat is in Chat's list, counts and search like any other, with the **Design** mark
-before its title ([Design](design.md#in-the-chat)). Workflows chats stay out of Chat's list and out of the browser extension.
+A design starts from any chat, and its chat is in Chat's list, counts and search like any other; the recent
+chats beside a page show the **Design** mark before its title ([Design](design.md#in-the-chat)). Workflows chats stay out of Chat's list and out of the browser extension.
 
 ## Ask worca beside the page
 
