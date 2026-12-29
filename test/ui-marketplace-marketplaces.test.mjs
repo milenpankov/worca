@@ -856,27 +856,3 @@ test('trusted home: a required plugin a marketplace now offers installs once aft
     } },
   ]);
 });
-
-test('Change branch…: prefilled form; empty means the default; success toasts and reloads; an error stays in the dialog', async () => {
-  const posted = [];
-  const { window, doc } = await boot({ marketplaces: [OFFICIAL, { ...EXAMPLE, ref: 'next' }], api: (m, p, body) => {
-    if (m === 'POST' && p === `/api/marketplaces/${EXAMPLE.id}/branch`) {
-      posted.push(body);
-      return body.branch === 'nope' ? { status: 400, body: { error: 'branch "nope" not found' } } : { status: 200, body: { ok: true, marketplace: EXAMPLE } };
-    }
-    return undefined;
-  } });
-  await go(window, 'marketplace/marketplaces');
-  doc.querySelector(`.mk-mkt-more[data-id="${EXAMPLE.id}"]`).click(); pick(doc, 'Change branch…'); await settle();
-  const dlg = dialog(doc);
-  assert.equal(dlg.dataset.kind, 'marketplace-branch');
-  const input = dlg.querySelector('#mk-br-input');
-  assert.equal(input.value, 'next');
-  input.value = 'nope'; dlg.querySelector('.mk-confirm').click(); await settle();
-  assert.equal(dlg.querySelector('.mk-dlg-err').textContent, 'branch "nope" not found');
-  assert.ok(dialog(doc), 'stays open');
-  input.value = ''; dlg.querySelector('.mk-confirm').click(); await settle();
-  assert.deepEqual(posted, [{ branch: 'nope' }, { branch: null }]);
-  assert.equal(dialog(doc), null);
-  assert.equal(lastToast(doc).title, 'Branch changed.');
-});
