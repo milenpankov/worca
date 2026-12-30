@@ -364,7 +364,6 @@ export function memberLine(m, line) {
   const s = String(line || '');
   return m && DOT_SAYS.has(m.state) ? s.replace(/^(?:Working|Starting|Running)(?: · |$)/, '') : s;
 }
-const dropLead = (line, lead) => (!lead ? line : line === lead ? '' : line.startsWith(`${lead} · `) ? line.slice(lead.length + 3) : line);
 export function rowShow(row, show) {
   if (show === 'archived') return !!row.archived;
   if (row.archived) return false;
@@ -825,7 +824,7 @@ function renderRounds(doc, r, { roundsOpen = new Set(), roundsAll = new Set(), n
 const isRunsParent = (r, parent) => r.kind === 'chain' || parent;
 const PR_FORMS = new Set(['in-review', 'merged']);
 
-function renderItem(doc, r, { section = '', level = 'top', checked, selecting, spansProjects = false, position = '', parentWhere = '', now = Date.now(),
+function renderItem(doc, r, { section = '', level = 'top', checked, selecting, spansProjects = false, position = '', now = Date.now(),
   roundsOpen = new Set(), roundsAll = new Set(), bareChats = false } = {}) {
   const item = doc.createElement('div');
   const groupRowTop = r.kind === 'chain' && level === 'top';
@@ -866,7 +865,7 @@ function renderItem(doc, r, { section = '', level = 'top', checked, selecting, s
   const time = Number.isFinite(r.activityMs) ? rowTime(r.activityMs, now) : (r.time || '');
   let line = level === 'member' && LIVE_MEMBER.has(r.model.state) && !r.model.prNeeds ? r.model.line : listLine(r, { section, time });
   if (spansProjects && level === 'top' && r.groupName) line = and(line, r.groupName);
-  if (level === 'member') line = dropLead(memberLine(r.model, line), r.kind === 'chat' ? parentWhere : '');
+  if (level === 'member') line = memberLine(r.model, line);
   const mark0 = isRun && r.ring ? renderStatusRing(doc, r.ring) : renderStatusDot(doc, r.model);
   pick.append(...(bare ? [box] : r.chatId ? [mark0] : [mark0, box]));
   const stack = !!(r.rounds && r.rounds.length);
@@ -915,7 +914,7 @@ function renderItem(doc, r, { section = '', level = 'top', checked, selecting, s
     list.setAttribute('role', 'list');
     for (const mb of r.members) {
       list.append(renderItem(doc, { ...mb, href: mb.href || '#runs', title: mb.title || '(untitled)' },
-        { level: 'member', checked, selecting, now, bareChats, roundsOpen, roundsAll, parentWhere: r.kind === 'chat-group' ? r.groupName || '' : '',
+        { level: 'member', checked, selecting, now, bareChats, roundsOpen, roundsAll,
           position: r.kind !== 'chain' || r.groupKind === 'user' || mb.adhoc || mb.plans ? '' : String(memberRunNumber(r, mb) ?? mb.position) }));
     }
     item.append(list);

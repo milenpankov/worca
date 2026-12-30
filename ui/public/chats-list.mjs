@@ -9,7 +9,7 @@ export const CHATS_SHOW = Object.freeze([['all', 'All'], ['needs', 'Needs you'],
 export const CHATS_SORT = Object.freeze([['activity', 'Recent', 'Last activity'], ['created', 'Created'], ['title', 'A–Z', 'Title A–Z'], ['cost', 'Cost']]);
 export const CHATS_GROUP = Object.freeze([['date', 'Date', DATE_GROUP_TITLE], ['project', 'Project'], ['topic', 'Topic'], ['none', 'None']]);
 export const CHATS_RUNS = Object.freeze([['nested', 'Under chats', 'Runs under the chat that started them'], ['separate', 'Separate', 'Chats only']]);
-export const DEFAULT_CHATS_VIEW = Object.freeze({ show: 'all', sort: 'activity', groupBy: 'project', runs: 'nested' });
+export const DEFAULT_CHATS_VIEW = Object.freeze({ show: 'all', sort: 'activity', groupBy: 'none', runs: 'nested' });
 export const CHATS_PAGE = 50;
 export const CHATS_EMPTY = Object.freeze({ needs: 'No chat needs you.', archived: 'No archived chats.' });
 export const DESIGN_CHATS_EMPTY = Object.freeze({ needs: 'No design chat needs you.', archived: 'No archived design chats.' });
@@ -18,7 +18,6 @@ export const CHATS_OFFLINE = "The chats show here once Worca's server is reachab
 
 const pick = (list, v, d) => (list.some(([id]) => id === v) ? v : d);
 const labelOf = (list, id) => (list.find(([k]) => k === id) || [id, id])[1];
-const fullName = (list, id) => { const e = list.find(([k]) => k === id); return e ? e[2] || e[1] : id; };
 export function cleanChatsView(v, { designOn = true } = {}) {
   const show = pick(CHATS_SHOW, v?.show, 'all');
   return { show: show === 'designs' && !designOn ? 'all' : show, sort: pick(CHATS_SORT, v?.sort, 'activity'), groupBy: pick(CHATS_GROUP, v?.groupBy, DEFAULT_CHATS_VIEW.groupBy),
@@ -31,7 +30,7 @@ export function loadChatsView(storage, opts) {
     const v1 = storage.getItem(CHATS_VIEW_KEY_V1);
     if (!v1) return { ...DEFAULT_CHATS_VIEW };
     const parsed = JSON.parse(v1);
-    const migrated = cleanChatsView({ ...parsed, groupBy: 'project' });
+    const migrated = cleanChatsView({ ...parsed, groupBy: DEFAULT_CHATS_VIEW.groupBy });
     try { storage.setItem(CHATS_VIEW_KEY, JSON.stringify(migrated)); } catch {}
     return cleanChatsView(migrated, opts);
   } catch { return { ...DEFAULT_CHATS_VIEW }; }
@@ -41,12 +40,8 @@ export function saveChatsView(storage, v) {
 }
 
 export function chatsViewChip(v, { shown = 0 } = {}) {
-  const parts = [];
-  if (v.show !== 'all') parts.push(labelOf(CHATS_SHOW, v.show));
-  if (v.sort !== 'activity') parts.push(fullName(CHATS_SORT, v.sort));
-  if (!parts.length) return '';
-  parts.push(`${shown} chat${shown === 1 ? '' : 's'}`);
-  return parts.join(' · ');
+  if (v.show === 'all') return '';
+  return `${labelOf(CHATS_SHOW, v.show)} · ${shown} chat${shown === 1 ? '' : 's'}`;
 }
 
 export function chatsViewMenuItems(v, counts, { onPick, mac = false, designOn = true }) {
@@ -86,7 +81,7 @@ function chatDot(state, kind) {
     icon: shows ? CHAT_KINDS[k].icon : null, dotLabel: shows ? CHAT_KINDS[k].label : null };
 }
 
-export function chatRow(t, { scopeName = () => '', now = Date.now(), groupBy = '' } = {}) {
+export function chatRow(t, { scopeName = () => '', now = Date.now() } = {}) {
   const busy = chatBusyReason({ inFlight: !!t.inFlight, commands: t.commands || 0, tracking: t.trackingRuns || 0 });
   const state = t.waiting ? 'needs-you' : busy || 'idle';
   const s = CHAT_STATES[state];
@@ -95,14 +90,13 @@ export function chatRow(t, { scopeName = () => '', now = Date.now(), groupBy = '
   const scope = t.scope || null;
   const groupKey = scope ? scope.projectKey || scope.workspaceId || '' : '';
   const groupName = groupKey ? scopeName(scope) || groupKey : 'No project';
-  const line = [groupBy === 'project' ? '' : groupName, s.line].filter(Boolean).join(' · ');
   const groupKind = scope ? (scope.projectKey ? 'project' : scope.workspaceId ? 'workspace' : '') : '';
   return {
     key: `chat:${t.id}`, id: t.id, kind: 'chat', title: t.title || 'New chat', href: `#chat/${t.id}`,
     groupId: t.groupId || '',
     needs: state === 'needs-you', busy, pinned: !!t.pinnedAt, isArchived: !!(t.archived || t.archivedAt),
     activityMs, createdMs: timeMs(t.createdAt, now), cost, groupKey, groupName, groupKind, projectKey: (scope && scope.projectKey) || '',
-    labels: [], model: { ...chatDot(state, chatKind(t)), line },
+    labels: [], model: { ...chatDot(state, chatKind(t)), line: s.line },
     origin: t.origin || null,
     ...(t.designId ? { designId: t.designId } : {}),
   };
@@ -131,7 +125,6 @@ export function chatGroupRow(g, members, { now = Date.now() } = {}) {
   const cost = costs.length ? costs.reduce((a, b) => a + b, 0) : null;
   const ms = members.map((m) => m.activityMs).filter(Number.isFinite);
   const activityMs = ms.length ? Math.max(...ms) : undefined;
-  const line = [where, s.line].filter(Boolean).join(' · ');
   return {
     key: `cgroup:${g.id}`, id: g.id, groupId: g.id, kind: 'chat-group', title: g.name, href: '#chat', memberNoun: 'chats',
     nameSource: g.nameSource || 'user', members, count: String(n), memberCount: n,
@@ -141,7 +134,7 @@ export function chatGroupRow(g, members, { now = Date.now() } = {}) {
     cost, costUsd: cost || 0, groupKey: keys.length === 1 ? keys[0] : '', groupName: where, projectKey: '', labels: [],
     spansProjects: keys.length > 1,
     open: needs || !!busyMb,
-    model: { ...chatDot(state, kind), line },
+    model: { ...chatDot(state, kind), line: s.line },
   };
 }
 
@@ -178,8 +171,7 @@ export function buildChatsModel({ threads = [], view = DEFAULT_CHATS_VIEW, total
   collapsed = new Set(), groups = [], toggled = new Map(), scopeName = () => '', runRows = null, now = Date.now() } = {}) {
   const v = cleanChatsView(view);
   const nest = v.runs === 'nested' ? { runRows, toggled } : { runRows: null, toggled };
-  const rowGroupBy = v.show === 'all' ? v.groupBy : '';
-  const rows = threads.map((t) => withRuns(chatRow(t, { scopeName, now, groupBy: rowGroupBy }), t.startedRunRefs, nest));
+  const rows = threads.map((t) => withRuns(chatRow(t, { scopeName, now }), t.startedRunRefs, nest));
   const byId = new Map(groups.map((g) => [g.id, g]));
   const top = v.show === 'all' && v.groupBy !== 'topic' ? foldGroups(rows, byId, toggled, now) : rows;
   const sections = [];
@@ -188,7 +180,7 @@ export function buildChatsModel({ threads = [], view = DEFAULT_CHATS_VIEW, total
     if (list.length || count) sections.push({ id, title, rows: list, count, ...extra });
   };
   const flat = (list) => {
-    const mark = (r) => (r.pinned ? { ...r, model: { ...r.model, line: `Pinned · ${r.model.line}` } } : r);
+    const mark = (r) => (r.pinned ? { ...r, model: { ...r.model, line: ['Pinned', r.model.line].filter(Boolean).join(' · ') } } : r);
     return [...sortChats(list.filter((r) => r.pinned), v.sort), ...sortChats(list.filter((r) => !r.pinned), v.sort)].map(mark);
   };
   if (v.show !== 'all') {

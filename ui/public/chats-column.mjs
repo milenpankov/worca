@@ -72,8 +72,8 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
   const chipT = el('span', 'runs-view-chip-t');
   const reset = el('button', 'btn btn-sm btn-quiet btn-icon runs-view-reset');
   reset.type = 'button';
-  reset.setAttribute('aria-label', 'Reset view');
-  reset.title = 'Reset view';
+  reset.setAttribute('aria-label', 'Show all chats');
+  reset.title = 'Show all chats';
   reset.append(icon(doc, 'x', 12));
   chip.append(chipT, reset);
   const list = el('div', 'runs-list chats-list');
@@ -490,7 +490,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
       setView(p);
     }, designOn: flagOn('design') }) });
   });
-  reset.addEventListener('click', () => setView({ ...DEFAULT_CHATS_VIEW }));
+  reset.addEventListener('click', () => setView({ show: DEFAULT_CHATS_VIEW.show }));
   function syncDesigns() {
     const on = st.view.show === 'designs';
     if (on === st.designs) return;

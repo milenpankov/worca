@@ -1429,9 +1429,9 @@ a coloured word for a state.
   a rounded branch to each run, the last run ending it. Each is one 28px line (40px on touch): a 14px ring 8px before
   its name (a group's runs lead with their number, "2 · Payment methods"), its link and its ⋯ (28px); no second line
   and no word on the right. A run under a chat ends with its PR icon only when its ring is not the PR's glyph already.
-  A chat row leads with no ring, dot or icon, and its line holds only its project (left out under Group by Project) and
-  what it does now ("Replying", "Run needs you"), never a cost or a time; with neither, and while it follows runs shown
-  under it, a chat is its title alone. A row inside
+  A chat row leads with no ring, dot or icon, and its line holds only what it does now ("Replying", "Run needs you"),
+  never its project, a cost or a time; idle, and while it follows runs shown under it, a chat is its title alone. Only
+  the section heads of Group by Project name a project. A row inside
   a chat group is one line, 26px (40px on touch screens): a 12px / 400 title, then its status at the right (it drops
   the Working / Starting word its dot says and ellipsises first), then its PR chip; no label chips and no Independent
   tag. Short of room, the status gives way first, then the PR word, then the title; the 14px PR icon never shrinks. A
@@ -1448,14 +1448,14 @@ a coloured word for a state.
   days · Previous 30 days · Older, by last activity, split at local midnights. Runs puts Upcoming above them, Chats puts
   Pinned. Every day section folds by hand; Older starts folded. A section head in either list is a meta label:
   12px / 600 / `--ink-2`, its count an 11px caption at the line's right end. Both View menus list Group by in one order (Date ·
-  Project · Topic (Chats only) · None) with the day sections as Date's title, and the view chip names filters and a
-  non-default sort, never the grouping.
+  Project · Topic (Chats only) · None) with the day sections as Date's title, and the view chip names filters, never the
+  sort or the grouping; its × clears the filters and keeps both.
 - Chats list: the Runs list anatomy in the sidebar, under the main menu, and in the History of the chat beside a page; the open chat's figures sit once in the conversation
   head as a readout control (`button.chat-head-meter`, 11px mono, like the cost breakdown's `.cost-bd-btn`), not a
-  §1.2 button; sections Pinned, then one per project (Group by Project, the default) or the day sections; Archive is disabled while a chat replies, runs a command or follows a
+  §1.2 button; one list with no sections by default (Group by None, pinned chats first), or Pinned, then one section per project or the day sections; Archive is disabled while a chat replies, runs a command or follows a
   live run; an archived chat reads Restore, as a run does; New chat is + New in the list's head and the one + in the conversation head; a topic group
-  keeps the list's earlier group anatomy (count, ⌄, members indented 16px, no dividers) placed by its newest chat; its sub line names its
-  project or `N projects`; Group by Project files a group spanning projects under Several projects, never No project;
+  keeps the list's earlier group anatomy (count, ⌄, members indented 16px, no dividers) placed by its newest chat; its sub line says
+  only what its chats do now; Group by Project files a group spanning projects under Several projects, never No project;
   Group by Topic shows one section per group, then Ungrouped; the group dialog's name field
   uses Smart run naming's Suggested chip only while that flag is on.
 - Group picker (Add to group…, the Runs list and the Chats list, `ui/public/group-picker.mjs`): a combobox over one

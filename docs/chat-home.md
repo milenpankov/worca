@@ -85,11 +85,12 @@ while more sits below it.
   stay one click away after the menu scrolls off. Search opens a box under the head that filters the list by the
   server's search (`GET /api/ask/threads?q=`) and keeps the grouping; Escape in the box clears and closes it. The
   search text is never stored.
-- **Grouped by project.** By default the chats sit under one foldable header per project (a folder icon, a
-  workspace's icon for a workspace, the name, the count of the loaded chats and a chevron), newest first inside, then
-  "No project" and "Several projects". View ⌄ › Group by still offers Date, Topic and None; the view is kept per
-  browser (`worca-cc.chats.view.v2`; an older stored view is read once with Group by set to Project). Under project
-  grouping a row's second line drops the project name. A chat row shows no cost or time.
+- **One plain list.** By default the chats are not grouped: pinned chats first, then newest first. View ⌄ › Group by
+  offers Date, Project, Topic and None. Project puts the chats under one foldable header per project (a folder icon, a
+  workspace's icon for a workspace, the name, the count of the loaded chats and a chevron), then "No project" and
+  "Several projects". The view is kept per browser (`worca-cc.chats.view.v2`; an older stored view is read once with
+  Group by set to None). A chat row shows no project, cost or time. A filter (View ⌄ › Show) puts a chip with its name
+  and count over the list, and its × shows all chats again; a sort shows no chip.
 - **Rows.** The Runs list's anatomy: a state column, a title that ellipsizes, a row ⋯ menu, a selection bar
   (⌘/Ctrl-click, Shift-click and a touch long-press select, as in the Runs list), the runs a chat started under it, and
   the shared list keys. The chat whose new reply lights the Chat row's dot carries a small dot of its own. "Show more"
