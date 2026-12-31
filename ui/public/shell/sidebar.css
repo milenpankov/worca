@@ -87,11 +87,14 @@ body.side-resizing{cursor:col-resize;user-select:none;}
 .side-lists .runs-item{border-bottom-width:.5px;}
 .side-lists .runs-sec-rows > .runs-item{grid-template-columns:28px minmax(0,1fr) 28px;}
 .side-lists .runs-sec-rows > .runs-item:has(> .runs-row-tail > .runs-expand){grid-template-columns:28px minmax(0,1fr) 56px;}
-.side-lists .runs-sec-rows > .runs-item > .runs-row{padding:5px 0;}
+.side-lists .runs-sec-rows > .runs-item > .runs-row{padding:8px 0;}
 .side-lists .runs-row-title{font-size:var(--fs-meta);font-weight:400;}
 .side-lists .runs-row-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:var(--fs-caption);}
-.side-lists .runs-sec-rows > .runs-item > :is(.runs-pick,.runs-row-tail){height:28px;}
+.side-lists .runs-sec-rows > .runs-item > :is(.runs-pick,.runs-row-tail){height:34px;}
 .side-runs .runs-sec-head{padding:8px 6px 6px 9px;border-bottom-width:.5px;}
+@media (hover:hover){
+  .side-lists .runs-item:is(:not(:hover),:has(.runs-item:hover)):not(:has(> :focus-visible,> .runs-row-tail > :focus-visible)) > .runs-row-tail > .runs-more:not([aria-expanded="true"]){opacity:0;}
+}
 .chat-unread-dot{display:inline-block;flex:none;width:6px;height:6px;border-radius:50%;background:var(--slate);}
 
 @media (pointer: coarse){

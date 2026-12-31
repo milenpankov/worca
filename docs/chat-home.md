@@ -96,7 +96,8 @@ of the scrolling band once only the main menu's last row is left there; one scro
   "Several projects". The view is kept per browser (`worca-cc.chats.view.v2`; an older stored view is read once with
   Group by set to None). A chat row shows no project, cost or time. A filter (View ⌄ › Show) puts a chip with its name
   and count over the list, and its × shows all chats again; a sort shows no chip.
-- **Rows.** The Runs list's anatomy with no icon before the title: a title that ellipsizes, a row ⋯ menu, a selection
+- **Rows.** The Runs list's anatomy with no icon before the title: a title that ellipsizes, a row ⋯ menu (in the
+  sidebar, chats and runs alike, it shows on hover, on keyboard focus and while open; always on touch), a selection
   bar (⌘/Ctrl-click, Shift-click and a touch long-press select, as in the Runs list), the runs a chat started under it,
   and the shared list keys. The chat whose new reply lights the Chat row's dot carries a small dot at the right end of
   its row. "Show more" at the end pages in older chats. Pin and archive: Archive is blocked while a chat replies, runs a
