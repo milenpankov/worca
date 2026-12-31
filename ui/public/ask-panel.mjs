@@ -109,7 +109,7 @@ const HISTORY_KEY = 'worca-cc.chat.history';
 const HISTORY_OVERLAY_BELOW = 1100;
 
 export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContext, openNewPipeline, openComposer = null, showTerminal = () => {}, openEngineSetup = null, openAddModel = null, loadMarkdown, hljsLoader, storage, raf, now, runStore = null, createVoice = null, voiceLongPressMs = 500, chatDeps = null, onRoute = null, onUnread = null, composerActions = null, summariseCommands = () => true, getPageChips = () => [], getPageScope = () => null, sideActions = null, onToolScope = () => {}, onChatsClosed = () => {}, designChat = null,
-  sideChatsHost = null, goChat = () => {}, closeSideNav = () => {}, toggleSideRail = () => {}, revealSideList = () => false, chatWidgets = null }) {
+  sideChatsHost = null, sideChatsActions = null, goChat = () => {}, closeSideNav = () => {}, toggleSideRail = () => {}, revealSideList = () => false, chatWidgets = null }) {
   const st = {
     open: false,
     threadId: null,
@@ -2129,8 +2129,8 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
       } };
   }
   function sideNewButton() {
-    const b = make('button', 'btn btn-sm btn-quiet side-chats-new');
-    b.append(lineIcon(ICONS.plus, 12, 2), doc.createTextNode('New'));
+    const b = make('button', 'btn btn-sm btn-quiet btn-icon side-chats-new');
+    b.append(lineIcon(ICONS.plus, 14, 2));
     b.type = 'button';
     b.setAttribute('data-side-new', '');
     b.setAttribute('aria-label', 'New chat');
@@ -2185,7 +2185,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     el.page.dataset.chats = 'on';
     if (sideChatsHost) {
       el.sideNew = sideNewButton();
-      sideCol = mountChatsColumn({ host: sideChatsHost, idPrefix: 'side-chats', variant: 'side', search: true, newButton: el.sideNew,
+      sideCol = mountChatsColumn({ host: sideChatsHost, idPrefix: 'side-chats', variant: 'side', search: true, newButton: el.sideNew, actionsHost: sideChatsActions,
         ...chatsListDeps(),
         currentId: () => (onChatPage() ? pageChatId() : null),
         unreadId: () => (st.unread ? st.unreadThread : null),

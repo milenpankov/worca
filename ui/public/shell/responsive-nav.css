@@ -16,7 +16,7 @@
   .mbar-menu{position:relative;display:flex;flex:0 0 auto;}
   .mbar-menu svg{width:22px;height:22px;}
   .mbar-menu .nav-rollup{position:absolute;top:6px;right:6px;margin:0;border:2px solid var(--panel);}
-  .sidebar{position:fixed;top:0;bottom:0;left:0;z-index:calc(var(--z-nav) + 2);width:min(224px,86vw);
+  .sidebar{position:fixed;top:0;bottom:0;left:0;z-index:calc(var(--z-nav) + 2);width:min(256px,86vw);
     box-shadow:var(--shadow-sheet);transform:translateX(-100%);visibility:hidden;
     transition:transform .22s cubic-bezier(.65,.02,.28,1),visibility 0s linear .22s;}
   body.nav-open .sidebar{transform:none;visibility:visible;

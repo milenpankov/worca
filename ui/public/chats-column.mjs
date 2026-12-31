@@ -19,7 +19,7 @@ const MAX_PAGE = 200;
 export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = () => Date.now(), level = () => 'simple',
   scopeName = () => '', currentId = () => null, onOpen, onRename, onDelete, onHelp = () => {},
   flagOn = () => false, confirm = async () => false, onChatsGone = () => {}, onChatsArchived = () => {}, requestRefresh = null, onThreads = () => {}, onDesignsView = () => {}, newButton = null, howtoButton = null,
-  runRows = null, onOpenRun = () => {}, idPrefix = 'chats', variant = 'column', search = false,
+  runRows = null, onOpenRun = () => {}, idPrefix = 'chats', variant = 'column', search = false, actionsHost = null,
   unreadId = () => null, onViewChange = () => {} }) {
   const p = idPrefix;
   const side = variant === 'side';
@@ -64,8 +64,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     qInput.spellcheck = false;
     qrow.append(qInput);
   }
-  if (side) head.classList.add('side-chats-head');
-  head.append(title, ...(searchBtn ? [searchBtn] : []), viewBtn, ...(newButton ? [newButton] : []), ...(howtoButton && !side ? [howtoButton] : []));
+  (actionsHost || head).append(...(actionsHost ? [] : [title]), ...(searchBtn ? [searchBtn] : []), viewBtn, ...(newButton ? [newButton] : []), ...(howtoButton && !side ? [howtoButton] : []));
   const chip = el('div', 'runs-view-chip');
   chip.id = `${p}-view-chip`;
   chip.hidden = true;
@@ -99,7 +98,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
   bar.append(el('span', 'runs-bulk-n', '0 selected'), archBtn, groupBtn, cancelBtn);
   host.classList.add('chats-col');
   if (side) { host.classList.add('side-chats-col'); if (!host.hasAttribute('tabindex')) host.tabIndex = -1; }
-  host.replaceChildren(head, ...(qrow ? [qrow] : []), chip, list, bar);
+  host.replaceChildren(...(actionsHost ? [] : [head]), ...(qrow ? [qrow] : []), chip, list, bar);
   const rove = createListRove({ host: list, state: st });
   const unbindSelect = bindPointerSelect({ list, win, visibleKeys: () => rove.items().map((n) => n.dataset.rowKey).filter(Boolean),
     getAnchor: () => st.anchorKey, setAnchor: (k) => { st.anchorKey = k; },
@@ -633,6 +632,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
       if (st.qTimer) win.clearTimeout(st.qTimer);
       host.classList.remove('chats-col', 'side-chats-col');
       host.replaceChildren();
+      actionsHost?.replaceChildren();
     },
   };
 }

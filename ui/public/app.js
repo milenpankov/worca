@@ -76,7 +76,7 @@ import { renderShipItStrip, shipItTryState, renderRunningActionRows, historyActi
 import { editorFieldEl, renderProjectActionsEditor, renderStackEditor } from './actions-config-view.mjs';
 import { createConnectorLayers } from './mcp-servers/connectors-layers.mjs';
 import { createMcpView, parseMcpParam } from './mcp-view.mjs';
-import { mountSideResize } from './side-resize.mjs';
+import { mountSideResize, SIDE_W_DEFAULT } from './side-resize.mjs';
 import { refreshChatPrWatch } from './chat/action-cards.mjs';
 import { createTerminalTool } from './terminal-pane.mjs';
 import { createToolPanel } from './tool-panel.mjs';
@@ -118,6 +118,7 @@ import { renderStatsBody, renderStatsView, statsQuery, groupsToCsv, statsRangeLa
 import { createCostReport } from './cost-report.mjs';
 import { personInitials, describeAccount, paintAccountCorner, paintIdentityCard, renderSpendCard, paintAwayRow, paintAppearanceIcon, paintAcctPages } from './account-menu.mjs';
 import { mountSideQuick } from './side-quick.mjs';
+import { mountSideLists } from './side-lists.mjs';
 import { usageModel, ringParts, paintUsageRings, paintUsageRow, renderUsageMenu } from './usage-view.mjs';
 import { createComposer, isReservedWorkflowId, isBuiltinWorkflow } from './graph/composer.mjs';
 import { createWorkflowsShell, toSpawnEntry } from './workflows/shell.mjs';
@@ -348,7 +349,10 @@ const leaving = (name, fn) => (next, nextParam) => { if (next !== name) fn(next,
 const VIEWS = {
   chat: {
     leave: leaving('chat', () => chatPage.leave()),
-    enter: (param, prev) => enterChatView(param, prev),
+    enter: (param, prev) => {
+      if (prev && prev !== 'chat') sideLists?.select('chats');
+      enterChatView(param, prev);
+    },
   },
   new: { leave: leaving('new', () => newRunForm.leave()), enter: (param, prev) => newRunForm.enter(param, prev) },
   runs: { enter: (param, prev) => enterRuns(prev) },
@@ -456,12 +460,17 @@ const VIEWS = {
   },
 };
 
+function loadRunsList() {
+  loadHistoryView();
+  void withWorkspaces().then(() => schedulesView.load()).then(() => { sharedHead.routeChainsSettled = true; if (inRunsView()) { paintRunsList(); repaintOpenRunGroupLine(); } repaintLimitNotices(); paintGroupPageNow(); });
+}
+
 function enterRuns(prevView, open) {
   const entering = !RUNS_VIEWS.has(prevView);
-  if (entering) measureRunsLayout();
   if (entering) {
-    loadHistoryView();
-    void withWorkspaces().then(() => schedulesView.load()).then(() => { sharedHead.routeChainsSettled = true; if (inRunsView()) { paintRunsList(); repaintOpenRunGroupLine(); } repaintLimitNotices(); paintGroupPageNow(); });
+    measureRunsLayout();
+    sideLists?.select('runs');
+    loadRunsList();
   }
   open?.(entering);
   paintRunsList();
@@ -520,7 +529,9 @@ const router = createRouter({
     paintSearchPlaceholder: () => paintSearchPlaceholder(),
   },
 });
-const { showView, parseHash, currentView, inRunsView, repaintChatNav } = router;
+const { showView, parseHash, currentView, repaintChatNav } = router;
+let sideLists = null;
+const inRunsView = (v) => router.inRunsView(v) || !!sideLists?.runsShown();
 
 const MAX_LOG_LINES = testHookInt('maxLogLines', 4000);
 
@@ -1799,7 +1810,8 @@ function paintSideEdges() {
 }
 function sideQuick() {
   return sideQuick.ctl || (sideQuick.ctl = mountSideQuick({ doc: document, strip: document.getElementById('side-quick'),
-    scroller: document.getElementById('side-scroll'), menu: document.querySelector('#side-scroll > .nav') }));
+    scroller: document.getElementById('side-scroll'), menu: document.querySelector('#side-scroll > .nav'),
+    mirrors: document.getElementById('side-rail') || undefined }));
 }
 {
   const band = document.getElementById('side-scroll');
@@ -1810,8 +1822,8 @@ function sideQuick() {
     ro.observe(band);
     const nav = band.querySelector(':scope > .nav');
     if (nav) ro.observe(nav);
-    const chats = document.getElementById('side-chats');
-    if (chats) ro.observe(chats);
+    const lists = document.getElementById('side-lists');
+    if (lists) ro.observe(lists);
   }
 }
 
@@ -1841,6 +1853,7 @@ function applySidebarCollapsed() {
     }
   }
   sideResize?.paint();
+  sideLists?.sync();
 }
 
 function repaintNavMode() {
@@ -1862,6 +1875,7 @@ function toggleSideRail() {
   if (!document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(!sidebarCollapsed);
 }
 function revealSideList() {
+  sideLists?.select('chats');
   if (isPhoneNav() || isRailTier()) { setMobileNavOpen(true); return mobileNavOpen; }
   if (railCollapsed() && !document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(false);
   return !railCollapsed();
@@ -1880,6 +1894,14 @@ $('#side-toggle')?.addEventListener('click', toggleSideRail);
     });
   }
 }
+
+sideLists = mountSideLists({
+  doc: document, storage: localStorage, shell: el.runsShell, pane: el.runsListPane,
+  canDock: () => !isPhoneNav() && !isRailTier() && !railCollapsed(),
+  onDock: () => measureRunsLayout(),
+  onRunsShown: () => { loadRunsList(); paintRunsList(); },
+  openRunsPage: () => { setMobileNavOpen(false); goRunsList(); },
+});
 
 const sideActionsTile = $('#side-actions-tile');
 const sideActionsFly = $('#side-actions-fly');
@@ -1972,7 +1994,7 @@ if (topnavSearchRoot) createTopnavSearch({
   chatsFirst: () => document.body.classList.contains('view-chat'),
 });
 
-const railAtBoot = (railCollapsed() || (sideResize && sideResize.shown() !== 224)) ? $('.sidebar') : null;
+const railAtBoot = (railCollapsed() || (sideResize && sideResize.shown() !== SIDE_W_DEFAULT)) ? $('.sidebar') : null;
 if (railAtBoot) railAtBoot.style.transition = 'none';
 applySidebarCollapsed();
 if (railAtBoot) {
@@ -2006,9 +2028,9 @@ $('.sidebar')?.addEventListener('click', (e) => {
   if (!mobileNavOpen) return;
   const b = e.target.closest && e.target.closest('button');
   if (!b || b.matches('[aria-haspopup]') || (b.closest('[role="menu"]') && !b.matches('[data-nav]'))) return;
-  const chats = document.getElementById('side-chats');
+  const lists = document.getElementById('side-lists');
   // Why: the list repaints under the click, so the pressed button is often detached by now.
-  if (chats && (chats.contains(b) || (typeof e.composedPath === 'function' && e.composedPath().includes(chats)))) return;
+  if (lists && (lists.contains(b) || (typeof e.composedPath === 'function' && e.composedPath().includes(lists)))) return;
   setMobileNavOpen(false);
 });
 document.addEventListener('keydown', (e) => {
@@ -5289,6 +5311,8 @@ function updateNavCounts() {
     const railed = !!rb.closest('.sidebar.collapsed');
     if (t !== 'Runs' || railed) rb.title = t; else rb.removeAttribute('title');
     rb.setAttribute('aria-label', t);
+    const tab = $('#side-tab-runs');
+    if (tab) { tab.title = t; tab.setAttribute('aria-label', t); }
   }
   activityMenu?.refresh();
   sideQuick().sync();
@@ -5512,10 +5536,12 @@ function isDesignRoute(name, param) {
   b.title = 'New run';
   $('#runs-new-slot')?.replaceChildren(b);
 }
-$('#runs-new')?.addEventListener('click', () => {
-  if (location.hash.slice(1) === 'new') showView('new');
-  else location.hash = 'new';
-});
+for (const id of ['runs-new', 'side-runs-new']) {
+  document.getElementById(id)?.addEventListener('click', () => {
+    if (location.hash.slice(1) === 'new') showView('new');
+    else location.hash = 'new';
+  });
+}
 
 function activityRuns() {
   return {
@@ -5851,6 +5877,7 @@ onFlagChange('commandSummaries', () => applyLogView(document, logView()));
 chatPage.mountHome();
 
 router.start();
+sideLists?.start();
 refreshAllCounts();
 refreshBudget();
 startBudgetTick();

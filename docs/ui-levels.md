@@ -138,7 +138,7 @@ No test checks it: the reviewer does.
 | How it works: the **?** that ends each page's own top row (the intro line, the tabs or the list header; on Chat and Design the chat's head; the top bar no longer has it) | all; never gated: every page with an explainer shows it at every level. The Workflows editor's, after the zoom menu, is S |
 | Workflows (the full-screen editor; agents and scripts live in its Library) | S |
 | The sidebar's chats: the sticky head (Chats, search, View, + New), the chats, Show more | S |
-| The quick strip under the logo row (Chat, Runs, Schedules, Workflows; it shows once the menu has scrolled out) | S; Schedules A, as its menu row |
+| The quick strip under the logo row (Projects, Workspaces, Schedules, Workflows; it shows once the menu has scrolled out) | S; Workspaces and Schedules A, as their menu rows |
 | Profile menu › Build: Requirements (behind the requirements flag) | S; the group and the section hide with it |
 | Runs counts: the amber Needs-you number (no symbol), else the live count as a grey number | S; each hidden at zero |
 | Chat (the first sidebar row; the app's home) | S |

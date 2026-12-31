@@ -19,7 +19,8 @@
   overflow:hidden;clip:rect(0 0 0 0);clip-path:inset(50%);white-space:nowrap;border:0;}
 
 .sidebar.collapsed .nav-sep{align-self:stretch;height:1px;margin:10px 6px;padding:0;background:var(--line);}
-.sidebar.collapsed .side-quick,.sidebar.collapsed .side-chats{display:none;}
+.sidebar.collapsed .side-quick,.sidebar.collapsed .side-lists{display:none;}
+.sidebar:not(.collapsed) .nav > button[data-nav="runs"]{display:none;}
 
 .sidebar.collapsed .nav-count{position:absolute;top:3px;right:0;margin:0;font-size:var(--fs-caption);}
 .sidebar.collapsed .nav-count.n-grey:has(~ .nav-count.n-amber:not([hidden])){display:none;}

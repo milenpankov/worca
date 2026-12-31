@@ -357,6 +357,8 @@ outline and green text, and a Files for the run chip that goes with the run (`.r
 on `--panel`; neither is ever green-filled.
 ### Segmented control
 `.seg`: one `--field` container, 28px / 13px buttons, the selected one `--surface`. `.seg-sm` is the same size.
+`.seg-icons` leads each word with a 14px icon at 12px text and 7px side padding, for a narrow place: the sidebar's
+Chats | Runs tabs, which drop the icons on touch screens and while the sidebar is narrow.
 The run log's Summaries / Raw switch (`.log-view-seg`, flag `commandSummaries`) is a `.seg-sm` in the Logs bar and the step
 log drawer head. A summarised line's `title` shows the command on hover; that is a mouse convenience, and Raw is the
 accessible path to the command. With the switch, Open in Logs and × in the drawer head never shrink; the title ellipsizes.
@@ -1450,10 +1452,12 @@ a coloured word for a state.
   12px / 600 / `--ink-2`, its count an 11px caption at the line's right end. Both View menus list Group by in one order (Date ·
   Project · Topic (Chats only) · None) with the day sections as Date's title, and the view chip names filters, never the
   sort or the grouping; its × clears the filters and keeps both.
+- In the sidebar both lists are quieter than on a page: a 12px / 400 title over an 11px status line, 5px above and
+  below, and half-pixel dividers. The Chats | Runs tabs over them (`#side-lists`) switch which one shows.
 - Chats list: the Runs list anatomy in the sidebar, under the main menu, and in the History of the chat beside a page; the open chat's figures sit once in the conversation
   head as a readout control (`button.chat-head-meter`, 11px mono, like the cost breakdown's `.cost-bd-btn`), not a
   §1.2 button; one list with no sections by default (Group by None, pinned chats first), or Pinned, then one section per project or the day sections; Archive is disabled while a chat replies, runs a command or follows a
-  live run; an archived chat reads Restore, as a run does; New chat is + New in the list's head and the one + in the conversation head; a topic group
+  live run; an archived chat reads Restore, as a run does; New chat is the + in the list's head and the one + in the conversation head; a topic group
   keeps the list's earlier group anatomy (count, ⌄, members indented 16px, no dividers) placed by its newest chat; its sub line says
   only what its chats do now; Group by Project files a group spanning projects under Several projects, never No project;
   Group by Topic shows one section per group, then Ungrouped; the group dialog's name field

@@ -160,7 +160,7 @@ export function createChatPage({ deps }) {
       onToolScope: (hint) => deps.toolPanel?.onContextChange(hint),
       onChatsClosed: (ids) => { for (const id of ids || [null]) deps.toolPanel?.closeScope({ type: 'chat', id }); },
       getPageScope,
-      sideChatsHost: $('#side-chats'),
+      sideChatsHost: $('#side-chats'), sideChatsActions: $('#side-chats-acts'),
       goChat: (id, { design = false } = {}) => {
         const want = design ? 'chat/new/design' : id ? `chat/${id}` : 'chat/new';
         if (location.hash.slice(1) !== want) location.hash = want;

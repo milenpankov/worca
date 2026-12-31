@@ -5,7 +5,7 @@ export function quickStripShown({ scrollTop, menuBottom } = {}) {
   return menuBottom <= scrollTop + STRIP_H;
 }
 
-export function mountSideQuick({ doc, strip, scroller, menu }) {
+export function mountSideQuick({ doc, strip, scroller, menu, mirrors = strip }) {
   // Why: offsetTop counts from <body> here, so with it the strip would show too late.
   const menuBottom = () => menu.getBoundingClientRect().bottom - scroller.getBoundingClientRect().top - (scroller.clientTop || 0) + scroller.scrollTop;
   function paint() {
@@ -14,7 +14,7 @@ export function mountSideQuick({ doc, strip, scroller, menu }) {
   }
   function sync() {
     if (!strip) return;
-    for (const b of strip.querySelectorAll('[data-mirror]')) {
+    for (const b of mirrors.querySelectorAll('[data-mirror]')) {
       const src = doc.getElementById(b.dataset.mirror);
       if (!src) continue;
       if (b.hidden !== src.hidden) b.hidden = src.hidden;

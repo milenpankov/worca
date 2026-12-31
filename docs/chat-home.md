@@ -75,13 +75,18 @@ Pins no longer show in a row. Every pinned workflow is listed in **More actions*
 
 ## Chats in the sidebar
 
-Your chats live in the left sidebar, on every page, under the main menu. Top to bottom the sidebar is: the logo row
-(fixed); a thin **quick strip** of four icons (Chat, Runs, Schedules, Workflows, with their badges) that covers the top
+Your chats and your runs live in the left sidebar, on every page, under the main menu. Top to bottom the sidebar is: the logo row
+(fixed); a thin **quick strip** of four icons (Projects, Workspaces, Schedules, Workflows, with their badges) that covers the top
 of the scrolling band once only the main menu's last row is left there; one scrolling band with **Projects** and
-**Workspaces**, the main menu (Chat, Runs, Schedules, Workflows), then the **Chats** section; and the Profile corner
+**Workspaces**, the main menu (Chat, Schedules, Workflows), then the **Chats | Runs** list; and the Profile corner
 (fixed). The bottom of the band fades while more sits below it.
 
-- **The head.** "Chats", a search toggle, View ⌄ and **+ New**. It sticks to the top of the band, so New and search
+- **Chats | Runs.** Two tabs over one list. Runs carries the count of runs that need you, or of live runs when none does,
+  and shows [the Runs list](runs-list.md) in the same place, with its own View and **+** (New run). A tab only switches
+  the list; the page stays. Opening a run's page shows Runs, going to Chat shows Chats, and the choice is kept per browser
+  (`worca-cc.sidebar.list`). On the icon rail, and up to 1080px, the list of runs stays on the Runs page: there the rail's
+  Runs icon and the Runs tab open that page.
+- **The head.** The tabs, a search toggle (chats only), View and **+** (New chat). It sticks to the top of the band, so New and search
   stay one click away after the menu scrolls off. Search opens a box under the head that filters the list by the
   server's search (`GET /api/ask/threads?q=`) and keeps the grouping; Escape in the box clears and closes it. The
   search text is never stored.
@@ -104,9 +109,9 @@ of the scrolling band once only the main menu's last row is left there; one scro
 - **Keys on the Chat page.** ⌘\\ folds the menu to its icon rail, ⇧⌘L shows the chats (it unfolds a folded rail) and
   focuses one, ⌥↑/⌥↓ open the chat above or below. Up to 1080px ⌘\\ and ⇧⌘L open the full sidebar over the page instead,
   ⌘\\ or Esc closes it, and the saved fold stays as it was. The icon rail shows no chats and no quick strip.
-- **The menu's width.** Drag the menu's right edge (or focus it and use ←/→) to set its width, 180-400px; it is
+- **The menu's width.** Drag the menu's right edge (or focus it and use ←/→) to set its width, 212-400px; it is
   remembered in this browser. Dragging it narrower than 140px folds it to the icon rail, and dragging the rail wider
-  unfolds it. Double-click the edge or press Home to reset it to 224px. Tablets, phones and an Ask column that folds
+  unfolds it. Double-click the edge or press Home to reset it to 256px. Tablets, phones and an Ask column that folds
   the menu keep the rail, with no edge to drag.
 - **No chats column on the Chat page.** The Chat page has no list of its own; New chat is one + in the conversation
   head (the browser extension's sidebar head shows the same +), and the top-bar search keeps a Chats group.

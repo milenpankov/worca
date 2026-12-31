@@ -1,7 +1,7 @@
 export const SIDE_W_KEY = 'worca-cc.sidebar.width';
-export const SIDE_W_MIN = 180;
+export const SIDE_W_MIN = 212;
 export const SIDE_W_MAX = 400;
-export const SIDE_W_DEFAULT = 224;
+export const SIDE_W_DEFAULT = 256;
 export const SIDE_SNAP = 140;
 export const SIDE_RAIL_W = 60;
 export const SIDE_KEY_STEP = 16;
