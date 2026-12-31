@@ -38,13 +38,19 @@ export function createChatPage({ deps }) {
     chatSummariesPref = on;
     askPanel?.refreshCommandCards();
   }
+  let workspacesAsked = false;
+  function askWorkspaces() {
+    if (workspacesAsked) return;
+    workspacesAsked = true;
+    void Promise.resolve(deps.withWorkspaces()).catch(() => {});
+  }
   const chatDeps = {
     openRun: (ref, opts) => openRun(ref, opts),
     openArtifact: (ref, artifact) => chatDeps.openRun(ref, { tab: 'artifacts' }),
     prompt: (o) => promptModal(o),
     scopeName: (s) => {
       if (s && s.projectKey) { const p = (state.projects || []).find((x) => x.key === s.projectKey); return p ? p.name || projectName(p.path) : ''; }
-      if (s && s.workspaceId) { const w = (state.workspaces || []).find((x) => x.id === s.workspaceId); return w ? w.name : ''; }
+      if (s && s.workspaceId) { const w = (state.workspaces || []).find((x) => x.id === s.workspaceId); if (!w) askWorkspaces(); return w ? w.name : ''; }
       return '';
     },
   };

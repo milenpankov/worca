@@ -171,7 +171,7 @@ What lies over what on a page is one scale of tokens, so a new popup never needs
 | `--z-sticky` | 10 | bars that stick inside their own page |
 | `--z-float` | 20 | a control's own drop-down, the canvas cards |
 | `--z-panel` | 30 | side panels over a page: the model card, the search results, Ask's column, the terminal |
-| `--z-nav` | 40 | the top bar's open search, the phone drawer, the menus, a guide's spotlight |
+| `--z-nav` | 40 | the top bar's open search, the sidebar opened over the page, the menus, a guide's spotlight |
 | `--z-modal` | 50 | dialogs, and what opens from one |
 | `--z-popup` | 60 | `.pop`, and a confirm dialog over the dialog that asks |
 | `--z-tip` | 70 | tips, toasts, Pinpoint, a guide in a dialog |

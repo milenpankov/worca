@@ -55,7 +55,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     searchBtn.append(icon(doc, 'search', 14));
     qrow = el('div', 'side-chats-qrow');
     qrow.hidden = true;
-    qInput = el('input', 'side-chats-q');
+    qInput = el('input', 'input input-sm side-chats-q');
     qInput.type = 'search';
     qInput.id = `${p}-q`;
     qInput.setAttribute('aria-label', 'Search chats');
@@ -154,6 +154,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     const flat = (r) => [r, ...(r.members || []).flatMap(flat)];
     st.byKey = new Map(st.model.sections.flatMap((s) => s.rows).flatMap(flat).map((r) => [r.key, r]));
     st.runsSig = runsSig();
+    st.scopeSig = scopeSig();
     for (const r of st.byKey.values()) if (r.kind === 'chat-group' && r.open && !st.toggled.has(r.key)) st.toggled.set(r.key, true);
     st.sel.prune(new Set(st.byKey.keys()));
     const checked = new Set([...st.sel.keys()]);
@@ -190,13 +191,13 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     for (const a of list.querySelectorAll('a.runs-row')) {
       const on = !!un && a.dataset.rowKey === `chat:${un}`;
       a.classList.toggle('is-unread', on);
-      const t = a.querySelector('.runs-row-title');
-      const dot = t ? t.querySelector(':scope > .chat-unread-dot') : null;
-      if (on && t && !dot) {
+      const right = a.querySelector('.runs-row-right');
+      const dot = right ? right.querySelector(':scope > .chat-unread-dot') : null;
+      if (on && right && !dot) {
         const d = el('span', 'chat-unread-dot');
         d.setAttribute('role', 'img');
         d.setAttribute('aria-label', 'New reply');
-        t.append(d);
+        right.append(d);
       } else if (!on && dot) dot.remove();
     }
   }
@@ -570,6 +571,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     void archive(selectedRows(), { unarchive: st.view.show === 'archived' });
   });
 
+  const scopeSig = () => JSON.stringify([...new Set(st.threads.map((t) => (t.scope ? scopeName(t.scope) : '')))]);
   function runsSig() {
     if (!runRows || st.view.runs !== 'nested') return '';
     const out = [];
@@ -590,6 +592,7 @@ export function mountChatsColumn({ host, fetch: fetchImpl, storage, win, now = (
     refresh,
     paintCurrent,
     runsChanged() { if (!st.destroyed && st.loaded && runsSig() !== st.runsSig) paint(); },
+    scopesChanged() { if (!st.destroyed && st.loaded && scopeSig() !== st.scopeSig) paint(); },
     onFrame(f) {
       if (f && f.type === 'ask-history-cleared') {
         const gone = Array.isArray(f.threadIds) ? new Set(f.threadIds) : null;

@@ -1780,9 +1780,11 @@ function navMedia(q) {
 const phoneNavMq = navMedia(PHONE_NAV_QUERY);
 const railTierMq = navMedia(RAIL_TIER_QUERY);
 const isPhoneNav = () => !!(phoneNavMq && phoneNavMq.matches);
+const isRailTier = () => !isPhoneNav() && !!(railTierMq && railTierMq.matches);
+let mobileNavOpen = false;
 function railCollapsed() {
   if (isPhoneNav()) return false;
-  if (railTierMq && railTierMq.matches) return true;
+  if (isRailTier()) return !mobileNavOpen;
   if (chatPage.askSide && chatPage.askSide.forcesRail()) return true;
   return sidebarCollapsed;
 }
@@ -1856,11 +1858,12 @@ function setSidebarCollapsed(v) {
 }
 
 function toggleSideRail() {
+  if (isPhoneNav() || isRailTier()) { setMobileNavOpen(!mobileNavOpen); return; }
   if (!document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(!sidebarCollapsed);
 }
 function revealSideList() {
-  if (isPhoneNav()) { setMobileNavOpen(true); return mobileNavOpen; }
-  if (railCollapsed() && !document.body.classList.contains('ask-side-rail') && !(railTierMq && railTierMq.matches)) setSidebarCollapsed(false);
+  if (isPhoneNav() || isRailTier()) { setMobileNavOpen(true); return mobileNavOpen; }
+  if (railCollapsed() && !document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(false);
   return !railCollapsed();
 }
 $('#side-toggle')?.addEventListener('click', toggleSideRail);
@@ -1977,11 +1980,10 @@ if (railAtBoot) {
   railAtBoot.style.transition = '';
 }
 
-let mobileNavOpen = false;
 const mbarMenu = $('#mbar-menu');
 const navScrim = $('#nav-scrim');
 function setMobileNavOpen(open) {
-  const next = !!open && isPhoneNav();
+  const next = !!open && (isPhoneNav() || isRailTier());
   if (next === mobileNavOpen) return;
   mobileNavOpen = next;
   const aside = $('.sidebar');
@@ -1993,8 +1995,9 @@ function setMobileNavOpen(open) {
     if (n) n.toggleAttribute('inert', next);
   }
   paintAskSideCover();
+  if (!isPhoneNav()) repaintNavMode();
   if (next) $('#side-close')?.focus();
-  else if (hadFocus) mbarMenu?.focus();
+  else if (hadFocus) (isPhoneNav() ? mbarMenu : $('#side-toggle'))?.focus();
 }
 mbarMenu?.addEventListener('click', () => setMobileNavOpen(!mobileNavOpen));
 navScrim?.addEventListener('click', () => setMobileNavOpen(false));
@@ -2014,7 +2017,7 @@ document.addEventListener('keydown', (e) => {
   setMobileNavOpen(false);
 });
 function onNavTierChange() {
-  if (!isPhoneNav()) setMobileNavOpen(false);
+  setMobileNavOpen(false);
   repaintNavMode();
 }
 for (const m of [phoneNavMq, railTierMq]) {

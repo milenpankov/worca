@@ -1,6 +1,8 @@
+const STRIP_H = 36;
+
 export function quickStripShown({ scrollTop, menuBottom } = {}) {
   if (typeof scrollTop !== 'number' || typeof menuBottom !== 'number' || !Number.isFinite(scrollTop) || !Number.isFinite(menuBottom)) return false;
-  return menuBottom <= scrollTop + 1;
+  return menuBottom <= scrollTop + STRIP_H;
 }
 
 export function mountSideQuick({ doc, strip, scroller, menu }) {

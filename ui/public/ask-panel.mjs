@@ -2240,11 +2240,12 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
   }
   function onChatKeys(e) {
     const col = hostCol();
-    if (!col || !st.open || st.destroyed || e.defaultPrevented || modalUp() || el.page.closest('[inert]')) return;
+    if (!col || !st.open || st.destroyed || e.defaultPrevented || modalUp()) return;
     const t = e.target;
     if (st.host === 'dock' && !(t && el.page.contains(t))) return;
     const inField = !!(t && typeof t.closest === 'function' && t.closest(LIST_FIELD));
     const act = chatPageKeyAction({ key: e.key, code: e.code, metaKey: e.metaKey, ctrlKey: e.ctrlKey, altKey: e.altKey, shiftKey: e.shiftKey, inField }, { mac: isMac(win) });
+    if (act !== 'toggle-list' && el.page.closest('[inert]')) return;
     if (act) {
       e.preventDefault();
       if (act === 'new-chat') el.headPlus.click();
@@ -2336,6 +2337,7 @@ export function createAskPanel({ doc, win, fetch, sendWs, confirm, getPageContex
     try { const c = getPageChips(); return Array.isArray(c) ? c : []; } catch { return []; }
   }
   function onPageChange() {
+    for (const c of cols()) c.scopesChanged();
     paintPageChips();
     if (st.host === 'dock' && st.scopeFollowsPage && isNewChat()) followPageScope();
     paintSideEmpty();
