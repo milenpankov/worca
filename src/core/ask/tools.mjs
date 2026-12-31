@@ -298,7 +298,7 @@ export function createAskTools(deps) {
     { name: 'list_runs',
       description: 'Find past runs, newest first. Optional filters: projectKey OR workspaceId, status (e.g. done, running, error, stopped), query (title substring), startedBy (the person who started the run, exactly as list_people names them, case-insensitive; "me" = the person signed in to this chat, only on a shared sign-in). Each row carries startedBy (a person, "local" for this machine, null before attribution). limit defaults to 20, max 100. Optional pr: only the runs whose recorded pull request matches (a URL matches that PR exactly; owner/repo#N that repo\'s PR; a bare number the PR with that number in any project of the scope). A row with a PR carries pr {url, number, state}; a workspace run carries prs[], one per member project. A row with fixesPr is a Watch PR fix run on an existing PR, not the run that opened it; with pr, those rows come after the runs that opened it.',
       inputSchema: SCHEMA.obj({ projectKey: SCHEMA.s('project key from list_projects'), workspaceId: SCHEMA.s('workspace id from list_projects'),
-        pr: SCHEMA.s('pull request: a PR URL (GitHub, Azure DevOps, Bitbucket), owner/repo#N, or a number'),
+        pr: SCHEMA.s('pull request: a PR URL (GitHub, Azure DevOps, Bitbucket, Gitea, Forgejo, Codeberg), owner/repo#N, or a number'),
         status: SCHEMA.s('run status to match'), limit: SCHEMA.i('max results (1-100)', 1, L.listRunsMaxLimit), query: SCHEMA.s('case-insensitive title substring'),
         startedBy: SCHEMA.s('who started the run (a name from list_people, or "me")') }) },
     { name: 'list_people',
@@ -454,7 +454,7 @@ export function createAskTools(deps) {
     return row;
   }
 
-  const PR_HOSTS = new Set(['github.com', 'www.github.com', 'dev.azure.com', 'bitbucket.org']);
+  const PR_HOSTS = new Set(['github.com', 'www.github.com', 'dev.azure.com', 'bitbucket.org', 'codeberg.org', ...(deps.prHosts || [])]);
   function safePrUrl(value) {
     if (value == null) return null;
     const text = String(value).replace(/^[\s\u0000-\u001f\u007f-\u009f]+|[\s\u0000-\u001f\u007f-\u009f]+$/g, '');
@@ -771,7 +771,7 @@ export function createAskTools(deps) {
       if (prText) {
         if (typeof deps.parsePrRef !== 'function' || typeof deps.prRefMatches !== 'function') throw new AskToolError('list_runs: PR lookup is not available');
         ref = deps.parsePrRef(prText);
-        if (!ref) throw new AskToolError('list_runs: pr must be a pull request URL (GitHub, Azure DevOps or Bitbucket), owner/repo#N, or a number');
+        if (!ref) throw new AskToolError('list_runs: pr must be a pull request URL (GitHub, Azure DevOps, Bitbucket, Gitea, Forgejo or Codeberg), owner/repo#N, or a number');
       }
       const index = typeof deps.runPrIndex === 'function' ? deps.runPrIndex() : null;
       const rows = await deps.listAllPipelines({ lite: true, limit: (wantKey || ref) ? -1 : L.runsScanLimit });

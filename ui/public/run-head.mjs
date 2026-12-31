@@ -284,7 +284,7 @@ export function prRef(pr) {
   const url = String((pr && pr.url) || '');
   const gh = parseGithubPrUrl(url, { lenient: true });
   if (gh) return `${gh.owner}/${gh.repo}#${gh.number}`;
-  const n = (pr && pr.number) || (/\/pull(?:request|-requests)\/(\d+)(?:[/?#]|$)/.exec(url) || [])[1];
+  const n = (pr && pr.number) || (/\/pull(?:request|-requests|s)\/(\d+)(?:[/?#]|$)/.exec(url) || [])[1];
   return `#${n || ''}`;
 }
 
