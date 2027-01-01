@@ -10,6 +10,7 @@ import { readGuardrailSet } from '../../../src/core/guardrail-store.mjs';
 import { isNoProjectKey } from '../../../src/core/store.mjs';
 import { RERUN_ENDED, RERUN_NOT_ENDED, RERUN_TEST_TRY } from '../../../src/shared/run-rerun.mjs';
 import { projectDirForKey } from '../../../src/core/run-resume.mjs';
+import { goneWorkflowText } from '../../../src/shared/workflow-capabilities.mjs';
 import { badRequest } from '../http.mjs';
 
 export function rerunOfGuard(ctx, req, res, next) {
@@ -21,6 +22,7 @@ export function rerunOfGuard(ctx, req, res, next) {
   if (row.is_test === 1) return res.status(409).json({ error: 'rerun-test-try', message: RERUN_TEST_TRY });
   if (!row.deleted_at && (!RERUN_ENDED.has(row.status) || ctx.isLiveRun(row.id))) return res.status(409).json({ error: 'run-not-ended', message: RERUN_NOT_ENDED });
   req.body.rerunOf = row.id;
+  if (readRunSetup(row.id)?.setup?.noCheckoutSettings === true) req.body.noCheckoutSettings = true;
   next();
 }
 
@@ -56,7 +58,8 @@ export async function recoveredSetupOf(row) {
   const lost = [];
   let template = null;
   try { template = JSON.parse(row.stepper || 'null')?.template || null; } catch { template = null; }
-  if (template && typeof template.id === 'string' && template.id) {
+  const gone = goneWorkflowText(template?.id);
+  if (!gone && template && typeof template.id === 'string' && template.id) {
     try { await assertRunnableWorkflow(template.id); recovered.workflowId = template.id; }
     catch { lost.push(`workflow "${template.name || template.id}"`); }
   }
@@ -64,6 +67,7 @@ export async function recoveredSetupOf(row) {
     if (await readGuardrailSet(row.guardrails_id).catch(() => null)) recovered.guardrailsId = row.guardrails_id;
     else lost.push(`guardrails "${row.guardrails_id}"`);
   }
+  if (gone) lost.push(gone);
   return { recovered, lost };
 }
 

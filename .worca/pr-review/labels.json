@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "sets": [
+    { "id": "all", "others": true, "from": "asked",
+      "labels": { "waiting": "needs-review", "changes": "needs-changes", "ready": "merge-ready", "done": "reviewed" } }
+  ],
+  "ready": {
+    "score": 90, "waitMinutes": 30, "checks": ["CI gate"],
+    "approval": { "paths": "sensitive", "roles": ["admin"] }
+  }
+}

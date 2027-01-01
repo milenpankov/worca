@@ -17,7 +17,7 @@ export function chatActionToolFamily({ deps, SCHEMA, str, parseJson, UUID_RE, As
 
   const defs = [
     { name: 'list_settings',
-      description: 'Read the settings you can change, with their current values: scope "user" (this machine\'s Settings — General, Runs, Chat, Memory, and the engine and model slots) or "project" (one project\'s overrides: projectKey, or the pinned project). Each row: id, label, group, value (as the user reads it), stored (its stored form; null = the default, or inherited for a project), allowed. query keeps ids or labels containing it. Credentials, keys, tokens, folders, commands, Away mode settings, team policy and metrics, plugins and guardrail sets are never listed (`excluded` names them). Read-only.',
+      description: 'Read the settings you can change, with their current values: scope "user" (this machine\'s Settings — General, Runs, Chat, and the engine and model slots) or "project" (one project\'s overrides: projectKey, or the pinned project). Each row: id, label, group, value (as the user reads it), stored (its stored form; null = the default, or inherited for a project), allowed. query keeps ids or labels containing it. Credentials, keys, tokens, folders, commands, Away mode settings, team policy and metrics, plugins and guardrail sets are never listed (`excluded` names them). Read-only.',
       inputSchema: SCHEMA.obj({ scope: SCHEMA.s('user (default) | project'), projectKey: SCHEMA.s('project key for scope project (default: the pinned project)'),
         query: SCHEMA.s('keep ids or labels containing this text') }) },
     { name: 'change_setting',
@@ -110,13 +110,15 @@ export function chatActionToolFamily({ deps, SCHEMA, str, parseJson, UUID_RE, As
         if (row.target !== 'workspace') {
           const branch = parseJson(row.branch, null);
           if (!branch || !branch.feature || branch.branchDeleted) return { ok: false, error: 'the run has no feature branch' };
+          const pr = typeof ca.prState === 'function' ? ca.prState(row.id) : null;
+          if (pr && pr.url) return { ok: false, error: `the run already has a pull request: ${pr.url}` };
+          const landed = typeof ca.inBase === 'function' ? await ca.inBase(row) : null;
+          if (landed) return { ok: false, error: `the run's work is already in ${landed.base}: there is nothing left for a pull request` };
           if (branch.sameAsSource === true && branch.mergeBack?.merged !== false) {
             return { ok: false, error: branch.mergeBack?.merged === true
               ? `the run's work is already on ${branch.source}: offer to push ${branch.source} instead of a pull request`
               : 'the run is still merging its work back into its source branch' };
           }
-          const pr = typeof ca.prState === 'function' ? ca.prState(row.id) : null;
-          if (pr && pr.url) return { ok: false, error: `the run already has a pull request: ${pr.url}` };
         }
       }
       return { ok: true, requested: { kind: 'pull-request', runId }, note: 'A card offers it; the user opens the pull request from its Create PR dialog. Never say one was opened.' };
