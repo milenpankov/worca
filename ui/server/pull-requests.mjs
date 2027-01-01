@@ -196,7 +196,9 @@ async function pickPrRemotes(body, repoDir) {
   if (pushPick.error) return { status: 400, error: pushPick.error };
   const basePick = pick('baseRemote', 'base');
   if (basePick.error) return { status: 400, error: basePick.error };
-  const defaults = defaultPrRemotes(remotes, pushPick.name && !basePick.name ? { pushRemote: pushPick.name } : readPrRemotePrefs(repoDir));
+  const remembered = readPrRemotePrefs(repoDir);
+  const keptBase = remembered?.baseRemote && sameHost(byName.get(remembered.baseRemote), byName.get(pushPick.name)) ? remembered.baseRemote : null;
+  const defaults = defaultPrRemotes(remotes, pushPick.name && !basePick.name ? { pushRemote: pushPick.name, baseRemote: keptBase } : remembered);
   const pushRemote = pushPick.name || defaults.pushRemote || 'origin';
   const baseRemote = basePick.name || defaults.baseRemote || 'origin';
   return { remotes, pushRemote, baseRemote, pushR: byName.get(pushRemote) || null, baseR: byName.get(baseRemote) || null };
