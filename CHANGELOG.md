@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### A finished run no longer leaves its test servers running
+
+- Before Worca removes a run's folder, it stops the processes that the run's agents started and left behind, such as the function workers of a Firebase emulator whose launcher was killed. They used to stay until a restart of the computer and could fill memory and swap. Each gets SIGTERM, and SIGKILL after 5 seconds. The server log says which, and the run's log how many when its folder is removed at the end of the run.
+- Only a process that has the run's own scratch folder as `TMPDIR` and works inside the run's folder is stopped. A browser an agent opened, a terminal or editor of yours, and the Worca server itself keep running.
+- On macOS and Linux, and not when agents run as another user (`WORCA_AGENT_USER`). A run folder that is kept, for example after a failed commit, keeps its processes until it is removed.
+
 ### Hosted instances stay up for automation work that is about to start
 
 - The heartbeat no longer says `suspendable: true` while an automation has work due soon: an issue in its quiet time, a queued event that can start, a finished run whose result is not posted yet, or a comment to post again. Before, a platform that stops idle instances could stop one in that gap, and the issue waited until something else started the instance.
