@@ -73,7 +73,7 @@ export function latestChecks(items) {
       const pe = prov.get(e);
       const ran = lastRanMs(e, pe);
       if (ran == null) continue;
-      if (g.some((o) => { const po = prov.get(o); return po.suiteId !== pe.suiteId && po.createdAtMs > ran; })) replaced.add(e);
+      if (g.some((o) => { const po = prov.get(o); return po.suiteId !== pe.suiteId && po.createdAtMs > ran && checkClass(o) !== 'skipped'; })) replaced.add(e);
     }
   }
   const list = replaced.size ? all.filter((c) => !replaced.has(c)) : all;
