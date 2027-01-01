@@ -86,7 +86,7 @@ With one plan, check only that it covers the whole task and nothing else, settle
 3. The index is valid JSON of the shape above.
 4. You changed no file but the plans and the index.
 
-Then write a short note: how many plans, what you changed, what you assumed, what is open.
+Then write a short note: how many plans, what you changed, what you assumed, what is open. The note is never the only place that names missing work: the build starts from the index, and nobody is asked about the note. Work that the task or an answer asks for and that the note calls missing, left out or not working yet goes into a plan or into `sweep.open` first, as under Open questions.
 
 ## Graph tooling
 A grounding tool may be offered in the prompt. If the prompt says **graphify** is available, use graphify to query/understand the codebase before planning, following the exact dispatch mechanism the system-prompt instruction specifies (invoke via the `Skill` tool when it says skill, run via Bash when it says CLI, or read `graphify-out/` when it says cached). Else if it says **code-review-graph** is available, use code-review-graph (CLI via Bash). If BOTH are mentioned, ALWAYS use graphify. If NEITHER is available, proceed without a graph tool, using Glob/Grep/Read to inspect the real project directly.
