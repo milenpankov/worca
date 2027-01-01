@@ -23,11 +23,14 @@ export function userClaudeSignIn({ env = process.env, home, read = (p) => readFi
   } catch { return false; }
 }
 
-export function claudeSettingsEnv({ env = process.env, home, cwd, read = (p) => readFileSync(p, 'utf8') } = {}) {
+export function claudeSettingsEnv({ env = process.env, home, cwd, sources, read = (p) => readFileSync(p, 'utf8') } = {}) {
   const dir = typeof env?.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
     ? env.CLAUDE_CONFIG_DIR.trim() : join(home ?? homedir(), '.claude');
-  const files = [join(dir, 'settings.json'),
-    ...(cwd ? [join(cwd, '.claude', 'settings.json'), join(cwd, '.claude', 'settings.local.json')] : []),
+  const named = Array.isArray(sources) ? sources.filter((x) => typeof x === 'string' && x) : [];
+  const loads = (name) => !named.length || named.includes(name);
+  const files = [...(loads('user') ? [join(dir, 'settings.json')] : []),
+    ...(cwd && loads('project') ? [join(cwd, '.claude', 'settings.json')] : []),
+    ...(cwd && loads('local') ? [join(cwd, '.claude', 'settings.local.json')] : []),
     ...managedSettingsFiles(process.platform, env)];
   const out = {};
   for (const file of files) {
