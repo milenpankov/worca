@@ -90,6 +90,7 @@ export function mountSideResize({ doc, win, storage, aside, isRail, setRail, loc
   const onDown = (e) => {
     if (e.button !== 0 || drag || locked()) return;
     e.preventDefault();
+    handle.focus({ preventScroll: true });
     try { handle.setPointerCapture?.(e.pointerId); } catch {}
     const left = aside.getBoundingClientRect().left;
     const edge = isRail() ? SIDE_RAIL_W : shown();

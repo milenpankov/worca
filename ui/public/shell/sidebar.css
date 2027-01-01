@@ -65,6 +65,7 @@ body.side-resizing{cursor:col-resize;user-select:none;}
 .side-chats,.side-runs{display:flex;flex-direction:column;min-width:0;}
 .side-chats[hidden],.side-runs[hidden]{display:none;}
 .side-chats:focus{outline:none;}
+.side-chats:focus-visible{outline:2px solid var(--ink);outline-offset:-2px;}
 .side-chats-qrow{position:sticky;top:calc(var(--quick-h,0px) + 44px);z-index:1;padding:0 0 6px;background:var(--side-bg);}
 .side-chats-q{width:100%;box-sizing:border-box;}
 .side-lists .runs-view-chip{margin:0 0 4px;}

@@ -350,7 +350,7 @@ const VIEWS = {
   chat: {
     leave: leaving('chat', () => chatPage.leave()),
     enter: (param, prev) => {
-      if (prev && prev !== 'chat') sideLists?.select('chats');
+      if (prev !== 'chat') sideLists?.select('chats');
       enterChatView(param, prev);
     },
   },
@@ -5414,7 +5414,7 @@ function paintLevelBanner() {
   const banner = document.getElementById('level-banner');
   const { key, min } = pageMinLevel();
   const above = !levelAtLeast(min);
-  for (const b of $$('.nav button[data-nav]')) {
+  for (const b of $$('.nav button[data-nav], .side-quick button[data-nav]')) {
     const nav = b.dataset.nav;
     keepVisible(b, (above && nav === router.currentShownView) || (nav === 'schedules' && schedulesInUse));
   }

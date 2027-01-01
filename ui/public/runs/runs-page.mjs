@@ -633,7 +633,7 @@ export function createRunsView({ host: el, deps }) {
       watch.observe(el.runsShell);
       life.signal.addEventListener('abort', () => watch.disconnect());
     }
-    if (el.runsShell) mountRunsResize(el.runsShell, { storage: localStorage, win: window });
+    if (el.runsShell) mountRunsResize(el.runsShell, { storage: localStorage, win: window, pane: el.runsListPane });
   }
 
   return {
