@@ -210,13 +210,14 @@ const SCHEMA = {
   b: (description) => ({ type: 'boolean', description }),
   size: (description) => ({ type: 'object', additionalProperties: false, description,
     properties: {
-      parts: { type: 'integer', minimum: 1, maximum: 20, description: 'results the task holds that could each ship and be used on their own' },
+      parts: { type: 'integer', minimum: 1, maximum: 20, description: 'results the task holds that could each ship and be used on their own; each numbered section of the brief is one' },
       areas: { type: 'integer', minimum: 1, maximum: 12, description: 'subsystems the change touches' },
       unknowns: { type: 'string', enum: ['none', 'some', 'many'], description: 'decisions that only the person can make' },
+      untraced: { type: 'integer', minimum: 0, maximum: 20, description: 'symptoms in the brief whose cause you have not traced: every unknown cause and every unexplained failing or flaky test is one' },
       risk: { type: 'string', enum: ['low', 'high'], description: 'high when it touches stored data, money, sign-in or security, or an interface other code or teams rely on' },
       person: { type: 'string', enum: ['plan', 'run'], description: 'only when the person said to plan first (plan) or to just run it (run)' },
     },
-    required: ['parts', 'areas', 'unknowns', 'risk'] }),
+    required: ['parts', 'areas', 'unknowns', 'untraced', 'risk'] }),
 };
 const SCHEDULE_WHEN = SCHEMA.s('run ONCE at: "02:00" (its next occurrence), "today 22:00", "tomorrow 02:00", "+90m", "+2h", "2026-09-19 02:00", or ISO 8601 with an offset');
 const SCHEDULE_EVERY = SCHEMA.s('REPEAT: "day 03:30", "3 days 02:00", "weekdays 02:00", "weekends 09:00", "mon,wed,fri 02:00", "2 weeks mon 02:00", "month 1 02:00", "month last 02:00"; several a day: "day 09:00,13:00,17:00", "15m", "2h 08:00-20:00", "30m 09:00-18:00 weekdays" (at least 15 minutes apart)');
