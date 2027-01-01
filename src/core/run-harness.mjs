@@ -3956,16 +3956,21 @@ export class RunHarness extends EventEmitter {
   _recordSubAgentAck(e) {
     const rec = this.state.subAgents.find((s) => s.id === e.toolUseId);
     if (!rec || rec.status !== 'running') return;
-    if (e.resolvedModel && rec.runModel !== e.resolvedModel) {
-      rec.runModel = e.resolvedModel;
-      this._upsertSubAgent(rec);
-      this._subAgentTransition('update', rec);
-    }
+    this._recordSubAgentModel(rec, e.resolvedModel);
+  }
+
+  _recordSubAgentModel(rec, resolvedModel) {
+    if (!resolvedModel || rec.runModel === resolvedModel) return;
+    rec.runModel = resolvedModel;
+    this._upsertSubAgent(rec);
+    this._subAgentTransition('update', rec);
   }
 
   _recordSubAgentClose(e) {
     const rec = this.state.subAgents.find((s) => s.id === e.toolUseId);
-    if (!rec || rec.status !== 'running') return;
+    if (!rec) return;
+    // Why: the CLI sends a model-less task notification before the tool result that names the model.
+    if (rec.status !== 'running') { this._recordSubAgentModel(rec, e.resolvedModel); return; }
     if (e.durationMs != null) rec.durationMs = e.durationMs;
     if (e.tokens != null) rec.tokens = e.tokens;
     if (e.resolvedModel) rec.runModel = e.resolvedModel;
