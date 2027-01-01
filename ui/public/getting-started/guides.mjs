@@ -26,7 +26,7 @@ function setGsSettingsMsg(text, cls) {
 function closeEngineSetup() { document.getElementById('engine-setup-modal')?.classList.add('hidden'); }
 const navTarget = (view) => {
   if (view === 'new') return [gsShowing('#side-runs-new') ? '#side-runs-new' : '#runs-new'];
-  return [`.nav button[data-nav="${view}"]`, ...(view === 'runs' ? ['#side-tab-runs'] : [])];
+  return [`.nav button[data-nav="${view}"]`, ...(['chat', 'runs'].includes(view) ? [`#side-tab-${view === 'chat' ? 'chats' : 'runs'}`] : [])];
 };
 const NAV = (view, text, also = []) => ({
   id: `nav:${view}`, nav: view, views: [view, ...also], text, target: navTarget(view),

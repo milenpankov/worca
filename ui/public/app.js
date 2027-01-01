@@ -1901,6 +1901,7 @@ sideLists = mountSideLists({
   onDock: () => measureRunsLayout(),
   onRunsShown: () => { loadRunsList(); paintRunsList(); },
   openRunsPage: () => { setMobileNavOpen(false); goRunsList(); },
+  openChatPage: () => { if (currentView() !== 'chat') { setMobileNavOpen(false); location.hash = 'chat'; } },
 });
 
 const sideActionsTile = $('#side-actions-tile');

@@ -33,10 +33,10 @@ export function createSideColumn({ deps, page }) {
     const askDot = document.getElementById('topnav-ask-dot');
     if (askDot) askDot.hidden = !on;
     document.getElementById('topnav-ask')?.setAttribute('aria-label', on ? 'Ask worca, new reply' : 'Ask worca');
-    const row = document.querySelector('.nav button[data-nav="chat"]');
-    if (row) {
-      if (on) row.setAttribute('aria-label', 'Chat, new reply');
-      else row.removeAttribute('aria-label');
+    for (const [sel, name] of [['.nav button[data-nav="chat"]', 'Chat'], ['#side-tab-chats', 'Chats']]) {
+      const b = document.querySelector(sel);
+      if (on) b?.setAttribute('aria-label', `${name}, new reply`);
+      else b?.removeAttribute('aria-label');
     }
     deps.syncSideQuick();
   }

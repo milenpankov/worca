@@ -4,7 +4,7 @@ The small things in the composer and the chats list that save you a step: sendin
 message, the context ring, what each chat is doing, the copy buttons, finding the run behind a pull request, and moving
 through a long chat.
 
-**Where to find it:** the **Chat** page (first sidebar row), and the Ask worca dock beside any page.
+**Where to find it:** the **Chats** tab in the sidebar, and the Ask worca dock beside any page.
 
 ## Queue messages while a reply runs
 

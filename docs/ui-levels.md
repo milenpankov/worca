@@ -141,7 +141,7 @@ No test checks it: the reviewer does.
 | The quick strip under the logo row (Projects, Workspaces, Schedules, Workflows; it shows once the menu has scrolled out) | S; Workspaces and Schedules A, as their menu rows |
 | Profile menu › Build: Requirements (behind the requirements flag) | S; the group and the section hide with it |
 | Runs counts: the amber Needs-you number (no symbol), else the live count as a grey number | S; each hidden at zero |
-| Chat (the first sidebar row; the app's home) | S |
+| Chat (the sidebar's Chats tab, an icon on the rail; the app's home) | S |
 | Chat home: Start from a preset chips; "N more…" opens New run below Advanced and Settings › Presets from Advanced | S |
 | The account corner and its menu: "Signed in as" (a shared identity), the spend card and Usage, the Away and Keep awake switches, Appearance, Interface mode, Settings | S |
 | The menu's spend card (with the free-request row) and its small ring (with a total limit set) | S; never hidden: a blocked limit turns the ring red and full, and the card and the New run page's note say until when. The avatar itself no longer shows spend |

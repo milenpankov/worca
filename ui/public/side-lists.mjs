@@ -1,6 +1,6 @@
 export const SIDE_LIST_KEY = 'worca-cc.sidebar.list';
 
-export function mountSideLists({ doc, storage, shell, pane, canDock, onDock = () => {}, onRunsShown = () => {}, openRunsPage = () => {} }) {
+export function mountSideLists({ doc, storage, shell, pane, canDock, onDock = () => {}, onRunsShown = () => {}, openRunsPage = () => {}, openChatPage = () => {} }) {
   const root = doc.getElementById('side-lists');
   const runsHost = doc.getElementById('side-runs');
   if (!root || !runsHost || !shell || !pane) return null;
@@ -44,6 +44,7 @@ export function mountSideLists({ doc, storage, shell, pane, canDock, onDock = ()
     if (!b) return;
     if (b.dataset.sideList === 'runs' && !docked) { openRunsPage(); return; }
     select(b.dataset.sideList);
+    if (b.dataset.sideList === 'chats') openChatPage();
   });
   paint();
   return {
