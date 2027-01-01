@@ -1,3 +1,4 @@
+import { claudeSettingsEnv } from '../claude-user-settings.mjs';
 import { prepareModelEnv, envFlag, describeModelEnv, withProviderModesOff, withStreamTimeouts, withPinnedTierModels } from '../model-env.mjs';
 import { CLAUDE_ROLE_DEFAULTS } from '../role-defaults.mjs';
 import { effectiveDebugSpawn } from '../settings.mjs';
@@ -396,7 +397,7 @@ export function runClaudeProcess({ cwd, systemPrompt, prompt, allowedTools, perm
       if (brokerEnabled()) {
         for (const k of MODEL_CREDENTIAL_ENV_KEYS) if (k !== 'ANTHROPIC_AUTH_TOKEN' || !safeModelEnv?.ANTHROPIC_AUTH_TOKEN) delete spawnEnv[k];
       }
-      spawnEnv = withPinnedTierModels(spawnEnv, CLAUDE_TIER_PINS);
+      spawnEnv = withPinnedTierModels(spawnEnv, CLAUDE_TIER_PINS, claudeSettingsEnv({ env: spawnEnv, cwd }));
       spawnEnv = { ...withStreamTimeouts(spawnEnv), ...CLAUDE_SPAWN_ENV };
       if (readGuard != null || writeGuard != null || tryGuard) for (const k of HOOKS_OFF_ENV_KEYS) delete spawnEnv[k];
 

@@ -319,8 +319,9 @@ Every other Claude Code spawn pins the `opus`, `sonnet` and `haiku` aliases to W
 own defaults for Deep, Everyday and Quick (today Opus 5.5, Sonnet 5.5 and Haiku 5.5), so a
 sub-agent that asks for `model: sonnet` runs the same Sonnet as Worca's steps, whatever
 the installed CLI maps the alias to. A tier key that is already set (in your shell, in
-`~/.claude/settings.json`, or by a model entry) wins, and with Bedrock, Vertex or Foundry
-on nothing is pinned. A sub-agent's model pill shows the full id the CLI reports once
+`~/.claude/settings.json`, or by a model entry) wins. Nothing is pinned when Bedrock,
+Vertex or Foundry is on, whether in the spawn's env or in the `env` block of the user,
+project, local or managed Claude Code settings. A sub-agent's model pill shows the full id the CLI reports once
 the sub-agent starts, not the alias it asked for.
 
 **Duplicate and Edit a copy.** **Duplicate** (your own models) opens the form as
