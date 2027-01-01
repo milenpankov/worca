@@ -26,8 +26,7 @@ export function userClaudeSignIn({ env = process.env, home, read = (p) => readFi
 export function claudeSettingsEnv({ env = process.env, home, cwd, sources, read = (p) => readFileSync(p, 'utf8') } = {}) {
   const dir = typeof env?.CLAUDE_CONFIG_DIR === 'string' && env.CLAUDE_CONFIG_DIR.trim()
     ? env.CLAUDE_CONFIG_DIR.trim() : join(home ?? homedir(), '.claude');
-  const named = Array.isArray(sources) ? sources.filter((x) => typeof x === 'string' && x) : [];
-  const loads = (name) => !named.length || named.includes(name);
+  const loads = (name) => !Array.isArray(sources) || sources.includes(name);
   const files = [...(loads('user') ? [join(dir, 'settings.json')] : []),
     ...(cwd && loads('project') ? [join(cwd, '.claude', 'settings.json')] : []),
     ...(cwd && loads('local') ? [join(cwd, '.claude', 'settings.local.json')] : []),
