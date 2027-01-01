@@ -20,15 +20,6 @@ export function mountSideQuick({ doc, strip, scroller, menu, mirrors = strip }) 
       if (b.hidden !== src.hidden) b.hidden = src.hidden;
       if (b.textContent !== src.textContent) b.textContent = src.textContent;
     }
-    for (const btn of strip.querySelectorAll('button[data-nav]')) {
-      const row = menu ? menu.querySelector(`button[data-nav="${btn.dataset.nav}"]`) : null;
-      if (!row) continue;
-      for (const attr of ['aria-label', 'title']) {
-        const v = row.getAttribute(attr);
-        if (v == null) btn.removeAttribute(attr);
-        else if (btn.getAttribute(attr) !== v) btn.setAttribute(attr, v);
-      }
-    }
   }
   return { paint, sync, destroy() {} };
 }
