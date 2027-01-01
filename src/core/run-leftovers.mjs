@@ -4,14 +4,17 @@ import { readdir, readFile, readlink } from 'node:fs/promises';
 import { dirname, join, basename } from 'node:path';
 import { pathInside } from './fs-scope.mjs';
 import { readUiInstance } from './ui-instance.mjs';
+import { firstLine } from '../shared/error-text.mjs';
 
 const GRACE_MS = 5000;
 const POLL_MS = 100;
 const CMD_OPTS = { encoding: 'utf8', timeout: 10_000, maxBuffer: 64 * 1024 * 1024 };
 
-const output = (cmd, args) => new Promise((done, fail) => {
-  execFile(cmd, args, CMD_OPTS, (err, out) => { if (err && !out) fail(err); else done(String(out)); });
+const output = (cmd, args, { accept = () => false } = {}) => new Promise((done, fail) => {
+  execFile(cmd, args, CMD_OPTS, (err, out, stderr) => { if (err && !accept(err, out, stderr)) fail(err); else done(out); });
 });
+
+const someProcessesEnded = (err, out, stderr) => err.code === 1 && Boolean(out || !stderr);
 
 const psRow = (line) => {
   const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
@@ -58,7 +61,7 @@ async function workingFolders(pids) {
   }
   const found = new Map();
   let pid = null;
-  for (const line of (await output('lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-Fpn']).catch(() => '')).split('\n')) {
+  for (const line of (await output('lsof', ['-a', '-d', 'cwd', '-p', pids.join(','), '-Fpn'], { accept: someProcessesEnded })).split('\n')) {
     if (line[0] === 'p') pid = Number(line.slice(1));
     else if (line[0] === 'n') found.set(pid, line.slice(1));
   }
@@ -102,14 +105,18 @@ export async function stopRunLeftovers(runRoot, scratchDir, { keep = [process.pi
     const at = await cwds(pids);
     return pids.filter((pid) => at.get(pid) && roots.some((r) => pathInside(r, at.get(pid))));
   };
+  const findOrWarn = () => find().catch((err) => {
+    console.warn(`[worca] could not look for processes left behind in ${runRoot}, some may keep running: ${firstLine(err?.message || String(err))}`);
+    return [];
+  });
   const stopped = new Set();
   const signal = (pids, sig) => { for (const pid of pids) { stopped.add(pid); kill(pid, sig); } };
-  let left = await find();
+  let left = await findOrWarn();
   signal(left, 'SIGTERM');
   for (const end = Date.now() + graceMs; left.length && Date.now() < end;) {
     await new Promise((r) => setTimeout(r, POLL_MS));
     left = await find().catch(() => left);
   }
-  if (left.length) signal(await find().catch(() => []), 'SIGKILL');
+  if (left.length) signal(await findOrWarn(), 'SIGKILL');
   return [...stopped];
 }

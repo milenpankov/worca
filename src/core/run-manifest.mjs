@@ -125,7 +125,7 @@ export async function rmGuarded(runRoot, { worcaHome, pipelineId } = {}) {
   if (basename(target) !== pipelineId) {
     return { ok: false, removed: false, reason: `refusing to remove ${target}: basename !== pipelineId ${pipelineId}` };
   }
-  const stopped = await stopRunLeftovers(target, runScratchDir(target)).catch(() => []);
+  const stopped = await stopRunLeftovers(target, runScratchDir(target));
   if (stopped.length) console.warn(`[worca] stopped ${stopped.length} process(es) that run ${pipelineId} had left behind (pid ${stopped.join(', ')})`);
   try {
     await removeFolderTree(dirname(target), target);
