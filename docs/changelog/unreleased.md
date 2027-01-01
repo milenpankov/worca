@@ -3,6 +3,13 @@
 Notes on merged features that have no release page yet. `/worca-changelog` folds
 them into the next page and empties this file.
 
+## Opus 5.6 and Sonnet 5.6 are the new defaults
+
+Worca's own defaults move up one version. **Deep thinking** now runs Opus 5.6 and **Everyday tasks** Sonnet 5.6. The
+factory defaults follow: Plan Review in role reviews runs Sonnet 5.6 · medium, the Second-opinion reviewer Opus 5.6 ·
+medium, and the Chat model menu falls back to Opus 5.6 · high. Quick jobs stay on Haiku 5.5. Both new models cost the
+same as the ones they replace. A role or model you picked yourself is never changed.
+
 ## A new memory: two short lists, and Hindsight
 
 **The first start of this version deletes Worca's old memory for good. There is no copy.**
