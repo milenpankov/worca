@@ -10,7 +10,7 @@ import { fetchRemote, isSafeRemoteName, scrubGitText, scrubGitTail } from '../..
 import { SHIP_MODES } from '../../src/shared/ship-modes.mjs';
 import { draftReleasesOnMerge } from '../../src/core/draft-release.mjs';
 import {
-  pushBranch, createPr, listRemotes, listRemoteBranches, prBaseBranch, sameRepo, readPrBody, editPrBody, prProviderFor, anyPrHost, issueClosingLine,
+  pushBranch, createPr, listRemotes, listRemoteBranches, prBaseBranch, sameRepo, sameHost,readPrBody, editPrBody, prProviderFor, anyPrHost, issueClosingLine,
   promptIssueRefLine, parseGithubIssueUrl,
 } from '../../src/core/git-info.mjs';
 import { prNumberFromUrl } from '../../src/core/forge.mjs';
@@ -169,6 +169,15 @@ function defaultPrRemotes(remotes, remembered) {
   const pushRemote = has(remembered?.pushRemote) ? remembered.pushRemote : (has('origin') ? 'origin' : first);
   const baseRemote = has(remembered?.baseRemote) ? remembered.baseRemote
     : (has('upstream') ? 'upstream' : (has('origin') ? 'origin' : first));
+  const pushR = remotes.find((r) => r.name === pushRemote);
+  const baseR = remotes.find((r) => r.name === baseRemote);
+  if (pushR && baseR && !sameHost(pushR, baseR)) {
+    const sameHostName = ['origin', ...names].find((n) => {
+      const r = remotes.find((x) => x.name === n);
+      return r && sameHost(r, baseR);
+    });
+    return { pushRemote: sameHostName, baseRemote };
+  }
   return { pushRemote, baseRemote };
 }
 
@@ -201,6 +210,11 @@ async function pickPrRemotes(body, repoDir) {
 function forkPrRefusal(pushR, baseR) {
   const refuse = prProviderFor(baseR).forkRefusal;
   return refuse && pushR && !sameRepo(pushR, baseR) ? refuse(baseR) : null;
+}
+
+function hostPrRefusal(pushR, baseR) {
+  if (!pushR || !baseR || sameHost(pushR, baseR)) return null;
+  return `The push remote \`${pushR.name}\` is on ${pushR.host} and the pull request goes into \`${baseR.name}\` on ${baseR.host}: a pull request cannot go between two hosts. Choose remotes on the same host for Push remote and Into.`;
 }
 
 function isPrStoreKey(key) {
@@ -295,6 +309,8 @@ async function createRunPr({ id, state, target, base, memberKey = null, remotes:
   if (picked.error) return { ok: false, status: picked.status, error: picked.error };
   const { remotes, pushRemote, baseRemote, pushR, baseR } = picked;
   if (!remotes.length && (await listRemotes(repoDir)).ok) return { ok: false, status: 409, error: 'This project has no git remote, so there is nowhere to create a PR. Link a remote on its project page, or merge the branch locally.' };
+  const hostRefusal = hostPrRefusal(pushR, baseR);
+  if (hostRefusal) return { ok: false, status: 422, error: hostRefusal, kind: 'unsupported' };
   base = await prBaseBranch(repoDir, base, remotes.map((r) => r.name));
   const repo = baseR?.slug || null;
   const crossRepo = !!(pushR?.slug && baseR?.slug && !sameRepo(pushR, baseR));
@@ -387,7 +403,7 @@ async function crosslinkMemberPrs(pipelineId, state) {
 }
 
 return {
-  NO_PR_HOST, livePr, settleShipped, shipChainNow, sequencePrProbes, releasesPass, defaultPrRemotes, pickPrRemotes, forkPrRefusal, isPrStoreKey,
+  NO_PR_HOST, livePr, settleShipped, shipChainNow, sequencePrProbes, releasesPass, defaultPrRemotes, pickPrRemotes, forkPrRefusal, hostPrRefusal, isPrStoreKey,
   prTargetFor, resolvePrPipeline, runSourceIssue, chainRootFor, stackedBaseFor, openMemberPr, createRunPr, PR_TITLE_MAX, crosslinkMemberPrs,
 };
 }

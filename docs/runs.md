@@ -403,6 +403,9 @@ alias counts as its real host. [Azure DevOps](azure-devops.md) and [Bitbucket Cl
 between repositories yet: push to the base repository instead. **Sync remote** can stay `origin` for Watch PR, which
 takes the base from the remote of the PR's own repository.
 
+The push remote and **Into** must be on the same host. A pair on two hosts, for example GitHub and Bitbucket, is refused
+before anything is pushed. Publish does not change the remotes Create PR starts with.
+
 ### Create a PR when a run finishes
 
 `pr.open` decides whether a finished run opens a PR: **Don't create a PR** (the default), **Create a draft PR** or
