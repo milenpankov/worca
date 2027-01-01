@@ -404,7 +404,9 @@ between repositories yet: push to the base repository instead. **Sync remote** c
 takes the base from the remote of the PR's own repository.
 
 The push remote and **Into** must be on the same host. A pair on two hosts, for example GitHub and Bitbucket, is refused
-before anything is pushed. Publish does not change the remotes Create PR starts with.
+before anything is pushed. Publish does not change the remotes Create PR starts with. Create PR starts with the push
+remote `origin` (or the pair you used last) and **Into** `upstream` only when it is on the same host as the push remote;
+a remembered pair on two hosts is not used.
 
 ### Create a PR when a run finishes
 

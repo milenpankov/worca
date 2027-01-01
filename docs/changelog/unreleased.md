@@ -426,7 +426,11 @@ Pull requests (add each number when it opens):
 
 **Create PR no longer pushes your branch to Bitbucket when the pull request was meant for GitHub.**
 
-A push remote on one host and an **Into** remote on another, for example `bit` on bitbucket.org and `origin` on github.com, cannot make a pull request. Worca used to push the branch and only then fail. It now refuses the pair at once, names both remotes and both hosts, and pushes nothing. The remotes Create PR starts with always share one host, and Publish no longer changes them.
+A push remote on one host and an **Into** remote on another, for example `bit` on bitbucket.org and `origin` on
+github.com, cannot make a pull request. Worca used to push the branch and only then fail. It now refuses the pair at
+once, names both remotes and both hosts, and pushes nothing. The remotes Create PR starts with always share one host,
+and the push remote never moves to another host: a project with `origin` on Bitbucket and `upstream` on GitHub starts
+with `origin` for both. Publish no longer changes them.
 
 Chips: Pull requests
 

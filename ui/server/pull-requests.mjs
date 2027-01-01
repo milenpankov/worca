@@ -10,7 +10,7 @@ import { fetchRemote, isSafeRemoteName, scrubGitText, scrubGitTail } from '../..
 import { SHIP_MODES } from '../../src/shared/ship-modes.mjs';
 import { draftReleasesOnMerge } from '../../src/core/draft-release.mjs';
 import {
-  pushBranch, createPr, listRemotes, listRemoteBranches, prBaseBranch, sameRepo, sameHost,readPrBody, editPrBody, prProviderFor, anyPrHost, issueClosingLine,
+  pushBranch, createPr, listRemotes, listRemoteBranches, prBaseBranch, sameRepo, sameHost, readPrBody, editPrBody, prProviderFor, anyPrHost, issueClosingLine,
   promptIssueRefLine, parseGithubIssueUrl,
 } from '../../src/core/git-info.mjs';
 import { prNumberFromUrl } from '../../src/core/forge.mjs';
@@ -165,19 +165,14 @@ function releasesPass() {
 function defaultPrRemotes(remotes, remembered) {
   const names = remotes.map((r) => r.name);
   const has = (n) => !!n && names.includes(n);
+  const byName = (n) => remotes.find((r) => r.name === n);
   const first = names[0] || null;
-  const pushRemote = has(remembered?.pushRemote) ? remembered.pushRemote : (has('origin') ? 'origin' : first);
-  const baseRemote = has(remembered?.baseRemote) ? remembered.baseRemote
-    : (has('upstream') ? 'upstream' : (has('origin') ? 'origin' : first));
-  const pushR = remotes.find((r) => r.name === pushRemote);
-  const baseR = remotes.find((r) => r.name === baseRemote);
-  if (pushR && baseR && !sameHost(pushR, baseR)) {
-    const sameHostName = ['origin', ...names].find((n) => {
-      const r = remotes.find((x) => x.name === n);
-      return r && sameHost(r, baseR);
-    });
-    return { pushRemote: sameHostName, baseRemote };
-  }
+  const pair = has(remembered?.pushRemote) && has(remembered?.baseRemote)
+    && !sameHost(byName(remembered.pushRemote), byName(remembered.baseRemote)) ? null : remembered;
+  const pushRemote = has(pair?.pushRemote) ? pair.pushRemote : (has('origin') ? 'origin' : first);
+  const pushR = byName(pushRemote);
+  const baseRemote = [pair?.baseRemote, 'upstream', 'origin', first, pushRemote]
+    .find((n) => has(n) && sameHost(byName(n), pushR)) || null;
   return { pushRemote, baseRemote };
 }
 
@@ -201,7 +196,7 @@ async function pickPrRemotes(body, repoDir) {
   if (pushPick.error) return { status: 400, error: pushPick.error };
   const basePick = pick('baseRemote', 'base');
   if (basePick.error) return { status: 400, error: basePick.error };
-  const defaults = defaultPrRemotes(remotes, readPrRemotePrefs(repoDir));
+  const defaults = defaultPrRemotes(remotes, pushPick.name && !basePick.name ? { pushRemote: pushPick.name } : readPrRemotePrefs(repoDir));
   const pushRemote = pushPick.name || defaults.pushRemote || 'origin';
   const baseRemote = basePick.name || defaults.baseRemote || 'origin';
   return { remotes, pushRemote, baseRemote, pushR: byName.get(pushRemote) || null, baseR: byName.get(baseRemote) || null };
@@ -403,7 +398,7 @@ async function crosslinkMemberPrs(pipelineId, state) {
 }
 
 return {
-  NO_PR_HOST, livePr, settleShipped, shipChainNow, sequencePrProbes, releasesPass, defaultPrRemotes, pickPrRemotes, forkPrRefusal, hostPrRefusal, isPrStoreKey,
+  NO_PR_HOST, livePr, settleShipped, shipChainNow, sequencePrProbes, releasesPass, defaultPrRemotes, pickPrRemotes, forkPrRefusal, isPrStoreKey,
   prTargetFor, resolvePrPipeline, runSourceIssue, chainRootFor, stackedBaseFor, openMemberPr, createRunPr, PR_TITLE_MAX, crosslinkMemberPrs,
 };
 }
