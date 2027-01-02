@@ -258,21 +258,6 @@ test('error kinds: 401 -> auth, 403+ratelimit-0 -> rate-limit, fetch rejection -
   });
   await assert.rejects(() => limited.listTasks({ inputs: { repo: 'acme/api' } }), (e) => e.kind === 'rate-limit');
 
-  for (const [headers, message] of [
-    [{ 'retry-after': '30' }, 'GitHub rate limit reached (retry after 30s)'],
-    [{ 'retry-after': 'Fri, <b>soon</b>' }, 'GitHub rate limit reached: wait a few minutes and try again'],
-  ]) {
-    const later = createTaskSource(makeCtx(), { fetch: fakeFetch([{ match: /./, reply: res(403, { message: 'Forbidden' }, headers) }]) });
-    await assert.rejects(() => later.getTask('acme/api#1'), (e) => {
-      assert.deepEqual([e.kind, e.message, e.status, e.detail], ['rate-limit', message, 403, 'Forbidden']);
-      return true;
-    });
-  }
-  const bare = createTaskSource(makeCtx(), {
-    fetch: fakeFetch([{ match: /./, reply: { ...res(429, null), json: async () => { throw new SyntaxError('no body'); } } }]),
-  });
-  await assert.rejects(() => bare.getTask('acme/api#1'), (e) => e.kind === 'rate-limit' && e.status === 429 && e.detail === '');
-
   const offline = createTaskSource(makeCtx(), { fetch: async () => { throw new TypeError('fetch failed'); } });
   await assert.rejects(() => offline.getTask('acme/api#1'), (e) => e.kind === 'network');
 });

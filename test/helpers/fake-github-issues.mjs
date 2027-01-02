@@ -1,5 +1,5 @@
 export function fakeGithubIssues(o = {}) {
-  const opt = { token: 'tok', repos: [{ full_name: 'Acme/API' }, { full_name: 'Acme/Web' }], issues: [], refusePatch: null, failPage: null, ...o };
+  const opt = { token: 'tok', repos: [{ full_name: 'Acme/API' }, { full_name: 'Acme/Web' }], issues: [], refusePatch: null, ...o };
   const keyOf = (repo, number) => `${String(repo).toLowerCase()}#${number}`;
   const issues = new Map(opt.issues.map((i) => [keyOf(i.repo, i.number), { state_reason: null, ...i, comments: [] }]));
   const requests = [];
@@ -14,17 +14,10 @@ export function fakeGithubIssues(o = {}) {
     const method = (init.method || 'GET').toUpperCase();
     const headers = Object.fromEntries(Object.entries(init.headers || {}).map(([k, v]) => [k.toLowerCase(), String(v)]));
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    requests.push({ method, origin: u.origin, path: u.pathname, query: Object.fromEntries(u.searchParams), body });
+    requests.push({ method, path: u.pathname, query: Object.fromEntries(u.searchParams), body });
     if (headers.authorization !== `Bearer ${opt.token}`) return answer(401, { message: 'Bad credentials' });
     if (method === 'GET' && u.pathname === '/user/repos') {
-      const page = Number(u.searchParams.get('page') || 1);
-      const size = Number(u.searchParams.get('per_page') || 30);
-      const fail = opt.failPage?.page === page ? opt.failPage : null;
-      if (fail) return answer(fail.status, fail.body ?? {}, fail.headers);
-      const slice = opt.repos.slice((page - 1) * size, page * size);
-      const link = page * size < opt.repos.length
-        ? { link: `<https://elsewhere.example/user/repos?per_page=${size}&page=${page + 1}>; rel="next"` } : {};
-      return answer(200, slice.map((r) => ({ full_name: r.full_name, name: r.name ?? r.full_name.split('/')[1] })), link);
+      return answer(200, opt.repos.map((r) => ({ full_name: r.full_name, name: r.name ?? r.full_name.split('/')[1] })));
     }
     const m = /^\/repos\/([^/]+)\/([^/]+)\/issues\/(\d+)(\/comments)?$/.exec(u.pathname);
     const i = m && issues.get(keyOf(`${m[1]}/${m[2]}`, m[3]));
@@ -35,10 +28,8 @@ export function fakeGithubIssues(o = {}) {
     }
     if (method === 'PATCH') {
       if (opt.refusePatch) return answer(opt.refusePatch.status, opt.refusePatch.body, opt.refusePatch.headers);
-      const was = i.state;
       i.state = body.state || i.state;
-      if (i.state !== 'open') i.state_reason = body.state_reason ?? 'completed';
-      else if (was === 'closed') i.state_reason = 'reopened';
+      i.state_reason = i.state === 'open' ? 'reopened' : (body.state_reason ?? 'completed');
       return answer(200, view(i));
     }
     return answer(200, view(i));

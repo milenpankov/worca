@@ -12,15 +12,11 @@ export const AGILE = [
 const ORG = 'acme';
 
 export function fakeAzureBoards(o = {}) {
-  const opt = { token: 'pat', projects: ['Shop'], types: { Shop: AGILE }, hidden: { Shop: ['Code Review Request'] }, items: [], refusePatch: null, failTypes: null, failCategories: null, ...o };
+  const opt = { token: 'pat', projects: ['Shop'], types: { Shop: AGILE }, hidden: { Shop: ['Code Review Request'] }, items: [], refusePatch: null, ...o };
   const items = new Map(opt.items.map((w) => [w.id, { ...w, comments: [] }]));
   const requests = [];
   const auth = `Basic ${Buffer.from(`:${opt.token}`).toString('base64')}`;
   const answer = (status, body) => new Response(body == null ? null : JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
-  const failed = (f) => {
-    if (f.network) throw new TypeError('fetch failed');
-    return answer(f.status, f.body ?? { message: 'no' });
-  };
   const projectOf = (name) => Object.keys(opt.types).find((k) => k.toLowerCase() === String(name).toLowerCase());
   const view = (w) => ({ id: w.id, rev: 1, fields: { 'System.Id': w.id, 'System.Title': `Item ${w.id}`, 'System.State': w.state,
     'System.WorkItemType': w.type, 'System.TeamProject': w.project, 'System.Tags': '', 'System.ChangedDate': '2026-10-01T00:00:00Z' } });
@@ -44,11 +40,9 @@ export function fakeAzureBoards(o = {}) {
       return answer(400, { message: `The requested version "${version}" of the resource is under preview. The -preview flag must be supplied in the api-version for such requests.` });
     }
     if (method === 'GET' && rest === '_apis/wit/workitemtypes') {
-      if (opt.failTypes) return failed(opt.failTypes);
       return answer(200, { count: types.length, value: types.map((t) => ({ name: t.name, isDisabled: !!t.isDisabled, states: t.states.map((s) => ({ ...s, color: '007acc' })) })) });
     }
     if (method === 'GET' && rest === '_apis/wit/workitemtypecategories') {
-      if (opt.failCategories) return failed(opt.failCategories);
       return answer(200, { count: 1, value: [{ name: 'Hidden Types Category', referenceName: 'Microsoft.HiddenCategory',
         workItemTypes: (opt.hidden[project] || []).map((name) => ({ name })) }] });
     }
@@ -66,7 +60,7 @@ export function fakeAzureBoards(o = {}) {
       return answer(200, { totalCount: w.comments.length, comments: w.comments.map((text) => ({ text, createdBy: { displayName: 'Worca' }, createdDate: '2026-10-01T00:00:00Z' })) });
     }
     if (m && method === 'PATCH') {
-      if (opt.refusePatch) return failed(opt.refusePatch);
+      if (opt.refusePatch) return answer(opt.refusePatch.status, opt.refusePatch.body);
       const op = (Array.isArray(body) ? body : []).find((x) => x.path === '/fields/System.State');
       const t = types.find((x) => x.name === w.type);
       if (op && !t.states.some((s) => s.name === op.value)) {

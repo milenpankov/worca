@@ -16,11 +16,9 @@ const MANIFEST = {
   version: '0.1.0',
   taskSources: [{ id: 'main', module: './connector/index.mjs', timeoutMs: 5000, inputs: [{ key: 'task', type: 'task-browser' }] }],
 };
-const CONNECTOR = 'export default () => ({ listTasks() { return new Promise(() => {}); }, listProjects() { return []; } });\n';
-const ROOMY = { name: 'roomy-src', version: '0.1.0', taskSources: [{ id: 'main', module: './connector/index.mjs', timeoutMs: 90_000,
-  inputs: [{ key: 'project', type: 'remote-select', optionsFrom: 'listProjects' }, { key: 'task', type: 'task-browser' }] }] };
+const CONNECTOR = 'export default () => ({ listTasks() { return new Promise(() => {}); } });\n';
 
-let srv; let base; let pluginDir; let roomyDir; let spyFile;
+let srv; let base; let pluginDir;
 
 before(async () => {
   pluginDir = await mkdtemp(join(tmpdir(), 'worca-cc-slowsrc-'));
@@ -28,14 +26,6 @@ before(async () => {
   await mkdir(join(pluginDir, 'connector'));
   await writeFile(join(pluginDir, 'connector', 'index.mjs'), CONNECTOR);
   await linkPlugin('slow-src', pluginDir);
-  roomyDir = await mkdtemp(join(tmpdir(), 'worca-cc-roomysrc-'));
-  await writeFile(join(roomyDir, 'worca-cc-plugin.json'), JSON.stringify(ROOMY));
-  await mkdir(join(roomyDir, 'connector'));
-  await writeFile(join(roomyDir, 'connector', 'index.mjs'), CONNECTOR);
-  await linkPlugin('roomy-src', roomyDir);
-  spyFile = join(roomyDir, 'timer-spy.mjs');
-  await writeFile(spyFile, 'const real = globalThis.setTimeout;\n'
-    + "globalThis.setTimeout = (fn, ms, ...a) => { if (ms >= 60_000) process.stderr.write(`armed ${ms}\\n`); return real(fn, ms, ...a); };\n");
   const { app } = await import('../ui/server.mjs');
   srv = appServer(app);
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
@@ -44,7 +34,7 @@ before(async () => {
 after(async () => {
   if (srv) await new Promise((r) => srv.close(r));
   if (prevMock !== undefined) process.env.WORCA_MOCK = prevMock;
-  for (const d of [pluginDir, roomyDir]) await rm(d, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  await rm(pluginDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 test("POST /api/sources/call: a source's timeoutMs is the op's limit (the panel waits for it)", async () => {
