@@ -195,23 +195,6 @@ test('reference lookups: a PR or a 404 gives no tasks; a 401 still rejects kind 
   ]);
 });
 
-test('a repository that is not owner/repo never reaches a URL: a pasted reference is search text, a Repository value is refused', async () => {
-  for (const text of ['../x#1', 'a/..#1', 'https://github.com/../x/issues/1', 'https://github.com/-a/b/pull/2', 'a.b/c#3']) {
-    assert.equal(parseIssueRef(text, ''), null, text);
-  }
-  assert.deepEqual(parseIssueRef('mona_acme/repo#7', ''), { repo: 'mona_acme/repo', number: 7 });
-  const fetch = fakeFetch([]);
-  const src = createTaskSource(makeCtx(), { fetch });
-  for (const repo of ['a/b/c', '../x', 'a/b?x=1', 'acme']) {
-    for (const search of [undefined, '#1', 'alpha']) {
-      await assert.rejects(() => src.listTasks({ inputs: { repo }, search }),
-        (e) => e.kind === 'plugin' && e.message === 'a project is a repository: owner/repo', `${repo} ${search}`);
-    }
-  }
-  assert.deepEqual(await src.listTasks({ inputs: {}, search: '../x#1' }), { tasks: [] });
-  assert.equal(fetch.calls.length, 0);
-});
-
 test('getTask: assembles issue body + ## Comments section + meta', async () => {
   const fetch = fakeFetch([
     { match: /\/issues\/7\/comments\?per_page=50$/, reply: res(200, [

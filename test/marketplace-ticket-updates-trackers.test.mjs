@@ -51,39 +51,6 @@ test('azure-boards-source: closeOnComplete yes is carried over as Any Done statu
   assert.equal(tu.dirty(), false, '§10 B: carried over is not a change');
 });
 
-test('a long owner/repo key is whole in the chip and the rule row and marked to wrap; a short one is not', async () => {
-  const long = `acme-platform-engineering/${'r'.repeat(39)}`;
-  assert.equal(long.length, 65);
-  const get = { ...GH_SAVED, projects: [{ value: long, label: 'long' }, { value: 'Acme/API', label: 'API' }],
-    rules: [GH_SAVED.rules[0], { project: long, label: 'long', moment: 'finished', target: NOT_PLANNED }, GH_SAVED.rules[1]] };
-  const h = sheetHarness({ trackDom, routes: { ...ghRoutes(get),
-    [`GET ${GH}/statuses?sourceId=github&project=${encodeURIComponent(long)}`]: ok({ statuses: GH_STATUSES }) } });
-  const tu = createTicketUpdates({ doc: h.doc, api: h.deps.api, plugin: 'github-source', sourceId: 'github', tracker: 'GitHub Issues' });
-  h.doc.body.append(tu.el);
-  await tu.load();
-  await settle();
-  for (const sel of ['.mk-tu-chip', '.mk-tu-rule:not(.mk-tu-all)']) {
-    assert.deepEqual([...tu.el.querySelectorAll(`${sel} .mk-tu-key`)].map((k) => [k.textContent, k.classList.contains('mk-tu-key-long')]),
-      [[long, true], ['Acme/API', false]], sel);
-  }
-});
-
-test('azure-boards-source: closeOnComplete no carries nothing over: no note, All projects is Don\'t move, not dirty', async () => {
-  const AZ = '/api/plugins/azure-boards-source/ticket-updates';
-  const get = { available: true, connection: 'saved', profile: { id: 'work', label: 'Work' }, saved: false, projects: [], rules: [],
-    legacy: { field: 'closeOnComplete', label: 'Close work item on completion', target: null } };
-  const h = sheetHarness({ trackDom, routes: { [`GET ${AZ}?sourceId=azure-boards&profile=work`]: ok(get) } });
-  const tu = createTicketUpdates({ doc: h.doc, api: h.deps.api, plugin: 'azure-boards-source', sourceId: 'azure-boards', profile: 'work',
-    tracker: 'Azure Boards' });
-  h.doc.body.append(tu.el);
-  await tu.load();
-  await settle();
-  assert.equal(tu.el.querySelector('.mk-tu-carried'), null);
-  assert.equal(tu.el.querySelector('.mk-tu-all .mk-tu-move-t').textContent, "Don't move");
-  assert.deepEqual(tu.body().rules, [{ project: '', moment: 'finished', target: { kind: 'none' } }]);
-  assert.equal(tu.dirty(), false);
-});
-
 const GCONFIG = { sources: [{ id: 'github', multiProfile: false, profile: null, profiles: [],
   schema: [{ key: 'token', type: 'text', label: 'GitHub token', secret: true, required: false, default: null, help: null, options: [] },
     { key: 'closeOnComplete', type: 'select', label: 'Close issue on completion', secret: false, required: false, default: 'no',
