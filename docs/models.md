@@ -458,8 +458,8 @@ resolves, at run time, to Worca's default:
 
 | Role | Claude Code | Codex (derived from the catalog by price tier) |
 |---|---|---|
-| Deep thinking | Opus 5.5 | the cheapest top-tier model (`gpt-5.6-sol` today) |
-| Everyday tasks | Sonnet 5.5 | the cheapest strong-tier model, Codex's own default on a tie (`gpt-6.2-sol`) |
+| Deep thinking | Opus 5.6 | the cheapest top-tier model (`gpt-5.6-sol` today) |
+| Everyday tasks | Sonnet 5.6 | the cheapest strong-tier model, Codex's own default on a tie (`gpt-6.2-sol`) |
 | Quick jobs | Haiku 5.5 | the cheapest model that is not free and takes tool calls (`gpt-6-luna`) |
 
 A Worca default carries no effort and is never a premium model. It applies on
@@ -509,8 +509,8 @@ its factory default applies to role reviews only:
 
 | Where you set it | Used by | Factory default |
 |---|---|---|
-| Models › Jobs › Steps › Plan Review | role reviews of a plan (a Plan Review step that declares roles) | Sonnet 5.5 · medium |
-| Models › Jobs › Helper jobs › Second-opinion reviewer | the one role a role review names as its second opinion | Opus 5.5 · medium |
+| Models › Jobs › Steps › Plan Review | role reviews of a plan (a Plan Review step that declares roles) | Sonnet 5.6 · medium |
+| Models › Jobs › Helper jobs › Second-opinion reviewer | the one role a role review names as its second opinion | Opus 5.6 · medium |
 | Settings › Runs › Workspaces | the workspace scan | on Claude Code: your Everyday tasks role (else Sonnet 5 · medium), project agents `sonnet` · medium; on another engine: the engine's Workspace scan helper slot, then its Everyday tasks role, then its Worca default, else the scan asks for a model, and the project agents run on the scan model |
 
 **Which engine a workspace scan runs on.** The wizard, the pick-a-model window and Settings › Runs › Workspaces
@@ -540,7 +540,7 @@ in to Claude Code (for example one that runs GitHub Copilot models), a factory
 default that needs the sign-in is dropped. The step uses what it would use with
 nothing set: your role for that step, else the run's model, else Claude's own
 default. The run log says so once per setting, for example
-`Second-opinion reviewer: Opus 5.5 needs Claude Code sign-in; using Copilot Claude Sonnet 4.6 · high`.
+`Second-opinion reviewer: Opus 5.6 needs Claude Code sign-in; using Copilot Claude Sonnet 4.6 · high`.
 When the second opinion has no other model, it runs on its step's model at the
 next effort the model offers (`(same model and effort as the step)` when there
 is none). A model routed through a provider, or one whose own `env` signs the
@@ -551,7 +551,7 @@ factory default stays.
 **A model you set is never replaced.** If a model you, your team, the project
 or the run set needs the sign-in while Claude Code is signed out, the start is
 refused before anything runs, naming the setting and the model, for example
-``Claude Code isn't signed in, and Models › Jobs › Steps › Plan Review names Opus 5.5, which needs it; pick a model routed through a provider on the Models page, or sign in (run `claude`, then /login)``.
+``Claude Code isn't signed in, and Models › Jobs › Steps › Plan Review names Opus 5.6, which needs it; pick a model routed through a provider on the Models page, or sign in (run `claude`, then /login)``.
 A workspace scan on Claude Code is refused the same way, naming the workspace scan model (Settings › Runs › Workspaces).
 The sign-in refusal is Claude-only: a scan on another engine that is not ready is refused before the run starts, and
 one with no usable model answers "No scan model is set for <Engine>; choose one to scan."
