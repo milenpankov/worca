@@ -114,7 +114,11 @@ point with the pending proposal, so a pause, a cost cap or a server restart resu
 into the same proposal without a second classifier call; Accept re-checks for a twin
 before saving a row. The recipe guide (`src/core/auto/recipes.mjs`) is an additive
 ladder (implementer only, + reviewer, + clarify/planner, + refiner) with the web
-test pair, the decomposer and the plan reviewer as signal-gated modifiers.
+test pair, the decomposer and the plan reviewer as signal-gated modifiers. A stage of a
+shape names an agent, or a script with fixed ports (`{ "script": "<key>" }`). The
+classifier may not choose a script: Worca itself adds `discardTests` as the last stage
+when an agent of the shape has `sideEffect: 'code'`, unless the classifier answered
+`testsWanted: true` (`finishShape`, `src/core/auto/recipes.mjs`).
 
 **Which harness decides.** The classifier is a helper job, like titles and summaries:
 it runs on the run's default harness when that harness runs helpers (Claude Code, Codex,
@@ -143,7 +147,7 @@ forced fan-out), so the same row also runs on a project.
 switch, so the run body carries `humanInLoop` (absent ⇒ true), and `--yes`/`auto` still
 forces it off. There is no decomposer on a workspace in this version; the classifier is
 told not to apply the large-task modifier, because the workspace implementer already runs
-one sub-agent per plan task (cap 8).
+one sub-agent per plan task (cap 12).
 
 **Designing a workflow for a workspace from Chat.** `propose_workflow` takes
 `workspaceId` or `projectKey` (at most one; neither ⇒ the chat's scope, refused in a No-project chat; one outside the chat's scope is refused). The chat's repo

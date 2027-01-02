@@ -210,13 +210,14 @@ const SCHEMA = {
   b: (description) => ({ type: 'boolean', description }),
   size: (description) => ({ type: 'object', additionalProperties: false, description,
     properties: {
-      parts: { type: 'integer', minimum: 1, maximum: 20, description: 'results the task holds that could each ship and be used on their own' },
+      parts: { type: 'integer', minimum: 1, maximum: 20, description: 'results the task holds that could each ship and be used on their own; each numbered section of the brief is one' },
       areas: { type: 'integer', minimum: 1, maximum: 12, description: 'subsystems the change touches' },
       unknowns: { type: 'string', enum: ['none', 'some', 'many'], description: 'decisions that only the person can make' },
+      untraced: { type: 'integer', minimum: 0, maximum: 20, description: 'symptoms in the brief whose cause you have not traced: every unknown cause and every unexplained failing or flaky test is one' },
       risk: { type: 'string', enum: ['low', 'high'], description: 'high when it touches stored data, money, sign-in or security, or an interface other code or teams rely on' },
       person: { type: 'string', enum: ['plan', 'run'], description: 'only when the person said to plan first (plan) or to just run it (run)' },
     },
-    required: ['parts', 'areas', 'unknowns', 'risk'] }),
+    required: ['parts', 'areas', 'unknowns', 'untraced', 'risk'] }),
 };
 const SCHEDULE_WHEN = SCHEMA.s('run ONCE at: "02:00" (its next occurrence), "today 22:00", "tomorrow 02:00", "+90m", "+2h", "2026-09-19 02:00", or ISO 8601 with an offset');
 const SCHEDULE_EVERY = SCHEMA.s('REPEAT: "day 03:30", "3 days 02:00", "weekdays 02:00", "weekends 09:00", "mon,wed,fri 02:00", "2 weeks mon 02:00", "month 1 02:00", "month last 02:00"; several a day: "day 09:00,13:00,17:00", "15m", "2h 08:00-20:00", "30m 09:00-18:00 weekdays" (at least 15 minutes apart)');
@@ -298,7 +299,7 @@ export function createAskTools(deps) {
     { name: 'list_runs',
       description: 'Find past runs, newest first. Optional filters: projectKey OR workspaceId, status (e.g. done, running, error, stopped), query (title substring), startedBy (the person who started the run, exactly as list_people names them, case-insensitive; "me" = the person signed in to this chat, only on a shared sign-in). Each row carries startedBy (a person, "local" for this machine, null before attribution). limit defaults to 20, max 100. Optional pr: only the runs whose recorded pull request matches (a URL matches that PR exactly; owner/repo#N that repo\'s PR; a bare number the PR with that number in any project of the scope). A row with a PR carries pr {url, number, state}; a workspace run carries prs[], one per member project. A row with fixesPr is a Watch PR fix run on an existing PR, not the run that opened it; with pr, those rows come after the runs that opened it.',
       inputSchema: SCHEMA.obj({ projectKey: SCHEMA.s('project key from list_projects'), workspaceId: SCHEMA.s('workspace id from list_projects'),
-        pr: SCHEMA.s('pull request: a PR URL (GitHub, Azure DevOps, Bitbucket), owner/repo#N, or a number'),
+        pr: SCHEMA.s('pull request: a PR URL (GitHub, Azure DevOps, Bitbucket, Gitea, Forgejo, Codeberg), owner/repo#N, or a number'),
         status: SCHEMA.s('run status to match'), limit: SCHEMA.i('max results (1-100)', 1, L.listRunsMaxLimit), query: SCHEMA.s('case-insensitive title substring'),
         startedBy: SCHEMA.s('who started the run (a name from list_people, or "me")') }) },
     { name: 'list_people',
@@ -321,7 +322,7 @@ export function createAskTools(deps) {
         noProject: SCHEMA.b('true = a run with no project, in its own empty folder (never with projectKey / workspaceId)'),
         workflowId: SCHEMA.s('workflow id (default wf_default; "wf_auto" = Auto)'),
         presetId: SCHEMA.s('a run preset id (rp_…) from list_presets: its workflow, engine, guardrails, agent models, branches and tags fill the card; any field you also pass wins. A preset on Permissive guardrails is refused unless you pass guardrailsId'),
-        brief: SCHEMA.s(`the full task description for the run (≤ ${L.briefMaxChars} chars); omit when you give source`),
+        brief: SCHEMA.s(`the full task description for the run (≤ ${L.briefMaxChars} chars); omit when you give source, and leave it empty for wf_hindsight`),
         source: { type: 'object', additionalProperties: false, required: ['plugin', 'sourceId', 'taskId'],
           description: 'a task in an installed task source (list_task_sources) — the run reads it at start',
           properties: { plugin: SCHEMA.s('plugin name'), sourceId: SCHEMA.s('task source id'), taskId: SCHEMA.s('the task id as find_tasks / get_task return it'),
@@ -332,7 +333,8 @@ export function createAskTools(deps) {
         title: SCHEMA.s('run title, at most 5 words'), guardrailsId: SCHEMA.s('guardrail set id, only when the user names one; omitted, the run takes the install\'s default'),
         tags: { type: 'array', items: { type: 'string' },
           description: 'run tags for cost allocation, always "key:value" (client:acme, team:web). Only when the user names them.' },
-        memoryScope: SCHEMA.s('Memory defragment workflow only: "global" | "project"'),
+        scanRuns: SCHEMA.i('wf_hindsight only: how many finished runs to scan, 10, 20, 50 or 100. Leave it out unless the user said the number', 10, 100),
+        scanRunsNamed: SCHEMA.b('wf_hindsight only: true = the user said the number in scanRuns themselves; without it the card waits for the user'),
         engine: SCHEMA.s('claude | codex | copilot | cursor | gemini | goose | opencode | qwen — only when the user asked for that engine; omit for the default. Every engine but claude is beta: never pick one on your own'),
         execEnv: SCHEMA.s(`${(Array.isArray(deps.execEnvNames) && deps.execEnvNames.length ? deps.execEnvNames : ['local', 'e2b', 'docker']).join(' | ')} — where the run's agents and scripts execute (get_execution_environments lists them, ready or not); every name but local is a sandbox: one container or VM per run, while commits, pushes and PRs stay on this machine; a sandbox needs a project target (one git project)` + (deps.remoteEngines?.length ? ` on the ${deps.remoteEngines.length > 1 ? `${deps.remoteEngines.slice(0, -1).join(', ')} or ${deps.remoteEngines.at(-1)}` : deps.remoteEngines[0]} engine` : '') + '. Only when the user asks for it; omit for the default'),
         sourceBranch: SCHEMA.s('branch to start from. With the project\'s "Chat runs: source branch" setting (set per project in its Settings › Chat; the context\'s source branch line shows it): Auto (HEAD) (default) = omitted means the checked-out branch; Chat asks me = omitted is refused, so ask the user which branch first; Chat decides = you may choose a branch from the conversation, and with nothing to go on omit it (the checked-out branch is used); Fixed branch = omitted means the project\'s fixed branch (refused if that branch is gone). A branch you name always wins'), featureBranch: SCHEMA.s('feature branch name'),
@@ -453,7 +455,7 @@ export function createAskTools(deps) {
     return row;
   }
 
-  const PR_HOSTS = new Set(['github.com', 'www.github.com', 'dev.azure.com', 'bitbucket.org']);
+  const PR_HOSTS = new Set(['github.com', 'www.github.com', 'dev.azure.com', 'bitbucket.org', 'codeberg.org', ...(deps.prHosts || [])]);
   function safePrUrl(value) {
     if (value == null) return null;
     const text = String(value).replace(/^[\s\u0000-\u001f\u007f-\u009f]+|[\s\u0000-\u001f\u007f-\u009f]+$/g, '');
@@ -770,7 +772,7 @@ export function createAskTools(deps) {
       if (prText) {
         if (typeof deps.parsePrRef !== 'function' || typeof deps.prRefMatches !== 'function') throw new AskToolError('list_runs: PR lookup is not available');
         ref = deps.parsePrRef(prText);
-        if (!ref) throw new AskToolError('list_runs: pr must be a pull request URL (GitHub, Azure DevOps or Bitbucket), owner/repo#N, or a number');
+        if (!ref) throw new AskToolError('list_runs: pr must be a pull request URL (GitHub, Azure DevOps, Bitbucket, Gitea, Forgejo or Codeberg), owner/repo#N, or a number');
       }
       const index = typeof deps.runPrIndex === 'function' ? deps.runPrIndex() : null;
       const rows = await deps.listAllPipelines({ lite: true, limit: (wantKey || ref) ? -1 : L.runsScanLimit });
@@ -817,13 +819,12 @@ export function createAskTools(deps) {
     async get_run(input) {
       const row = await resolveRow(input, 'get_run');
       const run = shapeRun(row);
-      const memory = typeof deps.readRunMemory === 'function' ? await deps.readRunMemory(row) : null;
       const policy = runPolicy(row);
       const actions = typeof deps.readRunActions === 'function' ? await deps.readRunActions(row) : [];
       const baseMoved = await baseMovedOf(row, run.baseSha, run.sourceBranch);
       const prs = typeof deps.readRunPrs === 'function' ? await deps.readRunPrs(row) : null;
       const execEnv = typeof deps.runExecEnvOf === 'function' ? await deps.runExecEnvOf(row, deps).catch(() => null) : null;
-      return { ...run, hasDiff: !run.archived && await deps.hasDiffPatch(row), ...(memory ? { memory } : {}), ...(policy ? { policy } : {}),
+      return { ...run, hasDiff: !run.archived && await deps.hasDiffPatch(row), ...(policy ? { policy } : {}),
         ...(execEnv ? { execEnv } : {}),
         ...(baseMoved ? { baseMoved } : {}),
         ...prFieldsOf(prs),

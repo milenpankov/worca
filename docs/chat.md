@@ -24,7 +24,7 @@ take the format away ([Chat home](chat-home.md#the-feature-tabs)); a plain chat 
 
 ## A chat that is the home page
 
-Open **Chat** from the first sidebar row or the worca logo. It's also the last row of the top bar's search (⌘K /
+Open **Chat** from the **Chats** tab in the sidebar or the worca logo. It's also the last row of the top bar's search (⌘K /
 Ctrl K).
 
 Chat answers from Worca's own records: runs with their diffs, progress and clarify answers, workflows and agents,
@@ -158,12 +158,16 @@ the Copy link button"`), and **Start run** starts it with the plan there too.
 - the parts it holds that could each ship and be used on their own;
 - the areas of the code it touches;
 - the decisions only you can make: none, some or many;
+- the causes it has not traced: every problem in the task whose cause is still unknown, such as a failing or flaky test
+  nobody has explained;
 - the risk: high when it touches stored data, money, sign-in or security, or something other code or teams rely on.
 
 Worca reads the counts, not Chat. A task is large with 3 or more parts, 2 parts in 3 or more areas, many open
-decisions, or a high risk with 2 parts or some open decisions. A small or medium task is one run on the ordinary run
-card. Chat says in one sentence what it counted and what happens next, for example "I counted 4 parts in 3 areas, so
-this is planned first." Say "plan it first" or "just run it" in your message to decide yourself.
+decisions, 2 or more untraced causes, 1 untraced cause with 2 parts, or a high risk with 2 parts, some open decisions
+or 1 untraced cause. Worca also checks the parts against the task text Chat wrote: a text with more numbered sections
+than counted parts is sent back to be counted again. A small or medium task is one run on the ordinary run card. Chat
+says in one sentence what it counted and what happens next, for example "I counted 4 parts in 3 areas, so this is
+planned first." Say "plan it first" or "just run it" in your message to decide yourself.
 
 **A large task is planned first.** Chat proposes one card: under its title it reads "{project} · plans first, then
 {workflow}", the workflow that builds each plan (a chat app's card reads **plans first, then build**). It starts by
@@ -267,6 +271,8 @@ It is not woken:
 - once the total cost limit is reached.
 
 A run sequence started from a card in this chat wakes it once when the line of runs stops, and once when it is done.
+When the plans of a [planning run](run-sequences.md#plans-first) rest on answers nobody gave, it also wakes once as the
+builds are queued, and the reply names those assumptions so you can still object; a stop on open points names them too.
 A member's own question wakes it as any run's does, but a member that finishes, fails or is stopped wakes nothing by
 itself: the stop says it ("stopped at run 2 of 4, "Invites": it failed.", with how many runs after it wait, and the
 note that its card offers Retry, Skip and Cancel the rest, which only the person decides), and so does the end ("is
@@ -545,19 +551,21 @@ once.
 
 ## Memory
 
-Say "remember …" or state a lasting preference, and Ask saves it to Worca's memory. Global memory is for how you
-work. Project memory is for facts about one repository. Pipeline agents load the same memory. You can view, edit or
-delete a note, and restore an earlier snapshot of the notes, on Settings › **Memory** and on a project's **Memory**
-tab. More in [Memory](memory.md).
+Worca's memory is two short lists: **This project** and **Everywhere**. The chat gets both with every message, and so do
+the agents of a run. Say "remember that…" and the chat writes one line. Say "forget that…" and it takes one out. It does
+so only when you ask for it. More in [Memory](memory.md).
 
-- A run loads memory as it was when the run started, and a resume loads that same set. Each step records which set
-  it loaded (a sha256 in the step record; the files are in the run's `memory.json`).
-- A pipeline agent writes its notes into memory itself, after each step of the run. A run in a sandbox (Docker or
-  E2B) proposes them instead: they wait under **Waiting for approval** on the Memory page (or
-  `worca memory proposals`) until you approve or reject them.
-- A note with `roles: reviewer` (agent keys, comma-separated; `ask` is the chat) loads only into those agents.
+- **The card.** After each change the chat shows a small card, for example "Remembered for shop", with **Undo**. **Everywhere
+  instead** moves the line to the other list. In a chat about a workspace it first asks which project you mean.
+- **A full list.** A list holds 40 lines. When it is full, the card asks which one goes and names two. **None, leave it**
+  changes nothing.
+- **A wrong line.** When the chat's own work shows that a line is wrong, it corrects the line and says why. The card has
+  **Change back**, or **Bring back** for a line it took out. After that no agent may touch the line.
+- **"Scan my runs"** gives a card for [Hindsight](memory.md#hindsight) with the number of runs to scan. It starts by itself
+  only when you said the number. Ask for a repeating scan and you get a card for a schedule.
+- After a change to a list, the next message of an open chat costs more, once.
 - **Run without memory** on the New run page (`--no-memory`, or `noMemory: true` in `POST /api/run`) starts a run
-  that loads none and writes none, to compare runs with and without it.
+  whose agents get no lines and correct none, to compare runs with and without it.
 - Pipeline agents on Claude load only the project's own Claude Code settings, not your `~/.claude` hooks, plugins or
   skills. The project setting **Runs load my Claude Code setup** brings them back.
 

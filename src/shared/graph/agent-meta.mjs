@@ -1,13 +1,14 @@
 import { PORT_TYPES, MAX_PORTS_PER_SIDE, PORT_ID_RE } from './constants.mjs';
 import { normalizeAskBlock } from '../forms/form-def.mjs';
 import { isIconImageUrl } from './agent-icon.mjs';
+import { MODEL_ROLES, isModelRole } from '../model-roles.mjs';
 
 const AGENT_KEY_RE = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/;
 const RESERVED_PORT_ID = 'await';
 const DOMAIN_RE = /^[a-z][a-z0-9-]{0,31}$/;
 const COLORS = new Set(['green', 'peach', 'red', 'blue', 'violet', 'amber']);
 const RUNNER_TYPES = new Set(['producer', 'verifier', 'clarifier']);
-const SIDE_EFFECTS = new Set(['code', 'memory']);
+const WRITES = new Set(['outputs']);
 export const PROGRESS_STAGES = Object.freeze(['plan', 'build', 'review']);
 const PROGRESS_STAGE_SET = new Set(PROGRESS_STAGES);
 const INPUT_AS = new Set(['file', 'answers', 'fix-review', 'worktree']);
@@ -58,6 +59,10 @@ export function readHumanEffort(raw, warn = () => {}) {
   return out;
 }
 
+export function modelRoleProblem(raw) {
+  return raw?.modelRole === undefined || isModelRole(raw.modelRole) ? '' : `modelRole must be one of ${MODEL_ROLES.join(', ')}; ignored`;
+}
+
 export function normalizeAgentMeta(raw, opts = {}) {
   const errors = [];
   const err = (msg) => errors.push(msg);
@@ -102,7 +107,16 @@ export function normalizeAgentMeta(raw, opts = {}) {
   }
 
   const scope = raw.scope === 'workspace-only' ? 'workspace-only' : 'project';
-  if (raw.sideEffect !== undefined && !SIDE_EFFECTS.has(raw.sideEffect)) err(`sideEffect must be one of ${[...SIDE_EFFECTS].join(', ')}`);
+  if (raw.writes !== undefined) {
+    if (!WRITES.has(raw.writes)) err(`writes must be one of ${[...WRITES].join(', ')}`);
+    else {
+      if (raw.sideEffect !== undefined) err('writes "outputs" cannot go with sideEffect');
+      if (!outputs.length && !verdict) err('writes "outputs" needs an output port or a verdict to write');
+      for (const p of Array.isArray(raw.outputs) ? raw.outputs : []) {
+        if (p && typeof p === 'object' && p.extraFiles !== undefined) err(`writes "outputs" cannot go with extraFiles (outputs.${p.id})`);
+      }
+    }
+  }
   if (raw.progressStage !== undefined && !PROGRESS_STAGE_SET.has(raw.progressStage)) {
     err(`progressStage must be one of ${PROGRESS_STAGES.join(', ')}`);
   }
@@ -118,6 +132,8 @@ export function normalizeAgentMeta(raw, opts = {}) {
     else if (scope !== 'workspace-only') err('workspaceVariantOf requires scope "workspace-only"');
     else workspaceVariantOf = target;
   }
+  const roleProblem = modelRoleProblem(raw);
+  if (roleProblem) warn(`[agent-registry] ${key || '<unkeyed>'}: ${roleProblem}`);
   let mockRole = null;
   if (raw.mockRole !== undefined) {
     const role = typeof raw.mockRole === 'string' ? raw.mockRole.trim() : '';
@@ -165,7 +181,8 @@ export function normalizeAgentMeta(raw, opts = {}) {
   meta.portSummary = derivePortSummary(meta);
   if (verdict) meta.verdict = verdict;
   if (askBlock && Object.keys(askBlock.forms).length) meta.ask = { forms: askBlock.forms };
-  if (SIDE_EFFECTS.has(raw.sideEffect)) meta.sideEffect = raw.sideEffect;
+  if (raw.sideEffect === 'code') meta.sideEffect = 'code';
+  if (WRITES.has(raw.writes) && raw.sideEffect === undefined && (outputs.length || verdict)) meta.writes = raw.writes;
   if (PROGRESS_STAGE_SET.has(raw.progressStage)) meta.progressStage = raw.progressStage;
   const humanEffort = readHumanEffort(raw.humanEffort, (m) => warn(`[agent-meta] "${key || '<unkeyed>'}": ${m}`));
   if (humanEffort) meta.humanEffort = humanEffort;
@@ -173,6 +190,7 @@ export function normalizeAgentMeta(raw, opts = {}) {
     if (isIconImageUrl(raw.iconImage)) meta.iconImage = raw.iconImage;
     else warn(`[agent-meta] "${key || '<unkeyed>'}": iconImage must be a png or svg base64 data URL within the size cap; ignored`);
   }
+  if (isModelRole(raw.modelRole)) meta.modelRole = raw.modelRole;
   if (mockRole) meta.mockRole = mockRole;
   if (raw.wantsRequest) meta.wantsRequest = true;
   if (raw.needsRepo === true) meta.needsRepo = true;

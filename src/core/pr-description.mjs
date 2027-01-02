@@ -8,6 +8,7 @@ import { helperCost } from './title.mjs';
 import { forgetBridgeTag } from './bridge/telemetry.mjs';
 import { runsOn } from '../shared/connections.mjs';
 import { AUX_EFFORT, helperEngineFor } from './model-env.mjs';
+import { FORGE_LABEL, isFamilyForge } from './forge.mjs';
 import { lookupPipelineRow, runDirForRow, projectDirOfRow } from './runs/run-rows.mjs';
 import { upsertSubAgent } from './runs/run-parts.mjs';
 import { readPipelineExtras } from './runs/run-record.mjs';
@@ -17,6 +18,7 @@ import { findPrTemplate, templateRefs, dropEmptyIssueRefs, fillIssueRef, enforce
 import { DESCRIPTION_MAX } from './pr/azure.mjs';
 import { branchTips, commitMessages, diffNameStatus, diffNumstat, diffPatch } from './git-info.mjs';
 import { readRegularText } from './regular-file.mjs';
+import { plainMentions } from './file-read-guard.mjs';
 
 const PATCH_CAP = 60_000;
 const PROMPT_CAP = 8_000;
@@ -40,7 +42,7 @@ export const PR_DESCRIPTION_SYSTEM_PROMPT = [
   'Write GitHub-flavored markdown with exactly three sections:',
   '"## Summary" (1-3 sentences: what the change does and why),',
   '"## Changes" (a bullet list of what changed, grouped by area), and',
-  '"## Testing" (how the change was tested or verified, from the tests in the diff and the review;',
+  '"## Testing" (how the change was tested or verified, from the review summaries, and the diff when it holds tests;',
   'say plainly when nothing shows it was tested).',
   'Report a test result only as a review summary states it, naming which tests ran (related tests are not',
   'the full suite); never claim a run the summaries do not show.',
@@ -71,6 +73,7 @@ function withTemplateRule(prompt, template) {
 }
 
 function hostPrompt(forge) {
+  if (isFamilyForge(forge)) return PR_DESCRIPTION_SYSTEM_PROMPT.replace('a GitHub pull request', `a ${FORGE_LABEL[forge]} pull request`);
   if (forge === 'bitbucket' || forge === 'bitbucket-server') {
     return PR_DESCRIPTION_SYSTEM_PROMPT
       .replace('a GitHub pull request', 'a Bitbucket pull request')
@@ -281,6 +284,7 @@ export async function generatePrDescription(key, id, {
     // Codex shell can still read files, so a person must see the draft first.
     tools: [],
     strictMcpConfig: true,
+    mentionsAsText: true,
     model: model || undefined,
     modelEnv: onClaude ? resolveModelEnv(model, { tag: bridgeTag }) : undefined,
     ...(onClaude ? {} : { engine, sandbox: 'read-only' }),
@@ -305,7 +309,7 @@ export async function generatePrDescription(key, id, {
     subagentType: 'pr-description',
   });
 
-  const reply = typeof text === 'string' ? text.replace(/\r\n?/g, '\n') : text;
+  const reply = typeof text === 'string' ? plainMentions(text).replace(/\r\n?/g, '\n') : text;
   if (!template) {
     const description = sanitizePrDescription(reply);
     if (!description) throw new Error('the model returned an empty description');

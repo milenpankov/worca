@@ -8,6 +8,7 @@ import { join, resolve, isAbsolute, basename } from 'node:path';
 import { WORCA_PLUGIN_APIS, WORCA_ASK_FORMS_API } from './plugin-api.mjs';
 import { atomicTmpName } from './fs-atomic.mjs';
 import { pathInside } from './fs-scope.mjs';
+import { regularFileUnder } from './regular-file.mjs';
 import {
   normalizeManifest, validatePluginDir, apiSatisfies, dataContractIssues, apiMismatch, negotiatedApi,
   mcpBlockIgnored, MCP_NEEDS_API_5,
@@ -38,6 +39,7 @@ import { agentIdentity } from './agent-user.mjs';
 import { gitAvailable } from './git-available.mjs';
 import { withNoGitPath } from './nogit-stub.mjs';
 import { runNpm } from './npm-command.mjs';
+import { onExit } from './on-exit.mjs';
 import { killTree, trackChild } from './graph/script-runner.mjs';
 
 export const PLUGIN_EXEC_LIMITS = Object.freeze({ stepMs: 120_000, setupMs: 600_000 });
@@ -75,7 +77,7 @@ const GIT_TERM_GRACE_MS = 1_000;
 
 const liveGitChildren = new Set();
 const stillRunning = (child) => child.exitCode === null && child.signalCode === null;
-process.on('exit', () => {
+onExit(() => {
   for (const child of liveGitChildren) if (stillRunning(child)) child.kill('SIGTERM');
 });
 
@@ -297,6 +299,7 @@ export function buildInstallInventory(versionDir) {
   });
   const modelSecrets = (manifest.modelSecrets || []).map((f) => ({ key: f.key, label: f.label }));
   const mcpServers = Object.keys(manifest.mcpServers).sort().map((n) => mcpInventoryRow(n, manifest.mcpServers[n]));
+  const projectFiles = (manifest.projectFiles || []).map((f) => ({ to: f.to, starter: f.starter === true }));
   const skills = [];
   const sDir = join(versionDir, 'skills');
   if (existsSync(sDir)) {
@@ -317,7 +320,7 @@ export function buildInstallInventory(versionDir) {
   const setupCommands = [];
   if (manifest.setup?.node) setupCommands.push(`npm ci --prefix ${versionDir} --ignore-scripts --omit=dev`);
   if (manifest.setup?.python === 'pyproject') setupCommands.push(`uv sync --project ${versionDir}`);
-  return { agents, scripts, taskSources, chatChannels, models, modelSecrets, mcpServers, skills: skills.sort(), workflows, depCount, setupCommands };
+  return { agents, scripts, taskSources, chatChannels, models, modelSecrets, mcpServers, projectFiles, skills: skills.sort(), workflows, depCount, setupCommands };
 }
 
 export function installedInventory(name) {
@@ -854,6 +857,12 @@ export async function doctorPlugin(name) {
     let onPath = true;
     try { await defaultExec('uv', ['--version']); } catch { onPath = false; }
     c('uv', onPath, onPath ? 'uv on PATH' : 'uv not found on PATH (required by setup.python)');
+  }
+  if (manifest?.projectFiles?.length) {
+    const missing = manifest.projectFiles.filter((f) => !regularFileUnder(cur, f.from)).map((f) => f.from);
+    const names = manifest.projectFiles.map((f) => `${f.to}${f.starter ? ' (starter)' : ''}`).join(', ');
+    c('project-files', missing.length === 0,
+      missing.length ? `missing or not a regular file: ${missing.join(', ')}` : `can bring: ${names}; see: worca plugin files ${name}`);
   }
   if (entry.linked) c('linked', true, 'dev-linked plugin: pin/hash checks reduced');
   for (const s of pluginModelSecretStatus(name)) {

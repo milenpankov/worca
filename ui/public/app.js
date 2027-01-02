@@ -16,7 +16,7 @@ const state = {
   guardrailsDefault: 'normal',
   mcpOptOut: [],
   mcpPreview: null,
-  memoryScope: 'global',
+  scanRuns: SCAN_DEFAULT,
   engine: 'claude',
   runDefaults: null,
   engineTouched: false,
@@ -63,19 +63,20 @@ import { jsonFetch, jsonResult, safeJson, refusalText } from './http.mjs';
 import { NO_PROJECT_KEY } from './run-kind.mjs';
 import {
   AUTO_WORKFLOW_ID, AUTO_WORKFLOW_NAME, DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME, LEAN_WORKFLOW_ID, LEAN_WORKFLOW_NAME,
-  MEMORY_DEFRAG_WORKFLOW_ID, MEMORY_DEFRAG_WORKFLOW_NAME, capabilitiesOf,
+  GONE_WORKFLOW_NAMES, NOT_SHARED_TEXT, goneWorkflowText,
 } from '../../src/shared/workflow-capabilities.mjs';
+import { HINDSIGHT_NAME, HINDSIGHT_WORKFLOW_ID, SCAN_DEFAULT } from '../../src/shared/hindsight.mjs';
 import { openQuestion } from '../../src/shared/run-status.mjs';
 import { fmtUsd, fmtUsd4, fmtDuration } from '../../src/shared/format.mjs';
 import { escapeHtml } from '../../src/shared/html.mjs';
 import { countNeedsYou } from './runs-list.mjs';
 import { setNumeral, stepRunMs } from './run-overview.mjs';
-import { patchRunRefs } from './memory-view.mjs';
 import { createScriptsController, nextCopyKey } from './scripts-view.mjs';
 import { renderShipItStrip, shipItTryState, renderRunningActionRows, historyActionBadges, withPort } from './actions-view.mjs';
 import { editorFieldEl, renderProjectActionsEditor, renderStackEditor } from './actions-config-view.mjs';
 import { createConnectorLayers } from './mcp-servers/connectors-layers.mjs';
 import { createMcpView, parseMcpParam } from './mcp-view.mjs';
+import { mountSideResize, SIDE_W_DEFAULT } from './side-resize.mjs';
 import { refreshChatPrWatch } from './chat/action-cards.mjs';
 import { createTerminalTool } from './terminal-pane.mjs';
 import { createToolPanel } from './tool-panel.mjs';
@@ -115,7 +116,9 @@ import {
 } from './guardrails-view.mjs';
 import { renderStatsBody, renderStatsView, statsQuery, groupsToCsv, statsRangeLabel, DEFAULT_FMT } from './stats-view.mjs';
 import { createCostReport } from './cost-report.mjs';
-import { personInitials, describeAccount, paintAccountCorner, paintIdentityCard, renderSpendCard, paintAwayRow, paintAppearanceIcon } from './account-menu.mjs';
+import { personInitials, describeAccount, paintAccountCorner, paintIdentityCard, renderSpendCard, paintAwayRow, paintAppearanceIcon, paintAcctPages } from './account-menu.mjs';
+import { mountSideQuick } from './side-quick.mjs';
+import { mountSideLists } from './side-lists.mjs';
 import { usageModel, ringParts, paintUsageRings, paintUsageRow, renderUsageMenu } from './usage-view.mjs';
 import { createComposer, isReservedWorkflowId, isBuiltinWorkflow } from './graph/composer.mjs';
 import { createWorkflowsShell, toSpawnEntry } from './workflows/shell.mjs';
@@ -138,6 +141,7 @@ import { createUpdateUi } from './update-view.mjs';
 import { renderReasonOptions, renderOptIns, previewText, reportBlobParts, REPORT_PREVIEW_DEBOUNCE_MS } from './report-run.mjs';
 import { openScheduleSheet, closeScheduleSheet } from './schedule-sheet.mjs';
 import { openScheduleDialog, closeScheduleDialog } from './scheduled-runs/schedule-dialog.mjs';
+import { scanSizeOf } from './scheduled-runs/schedule-words.mjs';
 import { freshSyncState } from './branch-sync.mjs';
 import { describeAwayRow } from '../../src/shared/away-mode/describe.mjs';
 import { createSchedulesView } from './schedules-view.mjs';
@@ -153,7 +157,7 @@ import { createDesignActivity } from './design/activity.mjs';
 import { createLevelController, levelAtLeast, currentLevel, keepVisible, LEVEL_INFO } from './ui-level.mjs';
 import { applyFlags, currentFlags, decorateFlagChips, flagOn, onFlagChange } from './flags.mjs';
 import { gitOn, applyGit, onGitChange as onGitFlip, refreshGit, GIT_MISSING_TEXT } from './git-gate.mjs';
-import { renderAutomations, renderAutomationsOverview } from './automations-view.mjs';
+import { renderAutomations, renderAutomationsOverview, ruleGuardrailField, ruleGuardrailsId, budgetEditField, BUDGET_ADD_FIELD, budgetLimits, reviewOptions, replyWorkflowField } from './automations-view.mjs';
 import { createTagInput, fetchTagVocabulary } from './tag-input.mjs';
 import { createFlagsView, bindFlagSwitch } from './flags-view.mjs';
 import { createFlyout } from './side-flyout.mjs';
@@ -201,7 +205,7 @@ import { createPolicyLine } from './team-policy/policy-line.mjs';
 import { createRequiredPlugins } from './team-policy/required-plugins.mjs';
 import { createResumeEngine } from './runs/resume-engine.mjs';
 import { closeTlPopover, createMetricsView, mergePrStatus } from './team-metrics/metrics-page.mjs';
-import { createSettingsView, paintMemoryModelLink } from './settings/settings-page.mjs';
+import { createSettingsView } from './settings/settings-page.mjs';
 import { createInfoTips } from './settings/info-tips.mjs';
 import { createLookSettings } from './settings/look.mjs';
 import { testFlow, testModelRow } from './models/model-lists.mjs';
@@ -218,7 +222,7 @@ import { createParkedCopies } from './runs/parked-copies.mjs';
 import {
   $, $$, coalesce, COMMENT_POKE_MS, estTitle, mcpApi, oneWrite, pluginApi, projectName, reportStatus, runScopeQuery, testHookInt, viewApi,
 } from './page-util.mjs';
-import { createMemoryControllers, safeDecode } from './settings/memory-controllers.mjs';
+import { safeDecode } from './dom.mjs';
 import { createMentions } from './new-run/mentions.mjs';
 import { createNewRunPage } from './new-run/new-run-page.mjs';
 import { listWorkflowsApi } from './new-run/workflow-picker.mjs';
@@ -345,7 +349,10 @@ const leaving = (name, fn) => (next, nextParam) => { if (next !== name) fn(next,
 const VIEWS = {
   chat: {
     leave: leaving('chat', () => chatPage.leave()),
-    enter: (param, prev) => enterChatView(param, prev),
+    enter: (param, prev) => {
+      if (prev !== 'chat') sideLists?.select('chats');
+      enterChatView(param, prev);
+    },
   },
   new: { leave: leaving('new', () => newRunForm.leave()), enter: (param, prev) => newRunForm.enter(param, prev) },
   runs: { enter: (param, prev) => enterRuns(prev) },
@@ -432,7 +439,6 @@ const VIEWS = {
       if (tab === 'guardrails' && grvState.wizard) {
         grvState.wizard = null; grvState.editing = null; closePluginModal();
       }
-      if (tab === 'memory' && memoryControllers.memoryTabCtl) { memoryControllers.memoryTabCtl.destroy(); memoryControllers.memoryTabCtl = null; }
     },
     enter: (param) => showSettingsTab(param),
   },
@@ -454,12 +460,17 @@ const VIEWS = {
   },
 };
 
+function loadRunsList() {
+  loadHistoryView();
+  void withWorkspaces().then(() => schedulesView.load()).then(() => { sharedHead.routeChainsSettled = true; if (inRunsView()) { paintRunsList(); repaintOpenRunGroupLine(); } repaintLimitNotices(); paintGroupPageNow(); });
+}
+
 function enterRuns(prevView, open) {
   const entering = !RUNS_VIEWS.has(prevView);
-  if (entering) measureRunsLayout();
   if (entering) {
-    loadHistoryView();
-    void withWorkspaces().then(() => schedulesView.load()).then(() => { sharedHead.routeChainsSettled = true; if (inRunsView()) { paintRunsList(); repaintOpenRunGroupLine(); } repaintLimitNotices(); paintGroupPageNow(); });
+    measureRunsLayout();
+    sideLists?.select('runs');
+    loadRunsList();
   }
   open?.(entering);
   paintRunsList();
@@ -467,7 +478,7 @@ function enterRuns(prevView, open) {
 }
 
 const router = createRouter({
-  win: window, doc: document, views, navLinks: $$('.nav button[data-nav], #acct-settings'), movedRoutes: MOVED_ROUTES, table: VIEWS,
+  win: window, doc: document, views, navLinks: $$('.nav button[data-nav], .side-quick button[data-nav], #acct-settings'), movedRoutes: MOVED_ROUTES, table: VIEWS,
   deps: {
     flagOn,
     routeAsked(name) {
@@ -518,7 +529,9 @@ const router = createRouter({
     paintSearchPlaceholder: () => paintSearchPlaceholder(),
   },
 });
-const { showView, parseHash, currentView, inRunsView, repaintChatNav } = router;
+const { showView, parseHash, currentView, repaintChatNav } = router;
+let sideLists = null;
+const inRunsView = (v) => router.inRunsView(v) || !!sideLists?.runsShown();
 
 const MAX_LOG_LINES = testHookInt('maxLogLines', 4000);
 
@@ -610,8 +623,9 @@ const el = {
   humanInLoop: $('#humanInLoop'),
   nightMode: $('#nightMode'),
   noMemory: $('#noMemory'),
-  memoryScopeRow: $('#memory-scope-row'),
-  memoryScopeSeg: $('#memory-scope-seg'),
+  scanRunsRow: $('#scan-runs-row'),
+  scanRunsSeg: $('#scan-runs-seg'),
+  scanTargetNote: $('#scanTargetNote'),
   engineSelect: $('#engineSelect'),
   execEnvSelect: $('#execEnvSelect'),
   execEnvStatus: $('#exec-env-status'),
@@ -820,7 +834,6 @@ const el = {
   guardrailCreateBtn: $('#guardrail-create-btn'),
 
   memoryHost: $('#memory-host'),
-  memoryMsg: $('#memory-msg'),
 
   flagsHost: $('#flags-host'),
   flagsMsg: $('#flags-msg'),
@@ -868,6 +881,7 @@ const {
   persistIdSet, markLingering, acknowledgeRun,
 } = runStore;
 
+let sideResize = null;
 const chatPage = createChatPage({
   deps: {
     state, router, localStorage, loadAskMarkdown, diffHljsLoader, pinpoint, runs,
@@ -893,6 +907,8 @@ const chatPage = createChatPage({
     groupAction: (...a) => groupAction(...a), runAction: (...a) => runAction(...a), runDecorFor: (...a) => runDecorFor(...a),
     rdElapsedMs: (...a) => rdElapsedMs(...a), graphModelLabel: (...a) => graphModelLabel(...a),
     applySidebarCollapsed: (...a) => applySidebarCollapsed(...a), repaintNavMode: (...a) => repaintNavMode(...a),
+    closeSideNav: () => setMobileNavOpen(false), toggleSideRail: () => toggleSideRail(), revealSideList: () => revealSideList(),
+    syncSideQuick: () => sideQuick().sync(),
     get designStudio() { return designStudio; }, get designChatHost() { return designChatHost; }, get toolPanel() { return toolPanel; },
     get historyCache() { return historyCache; }, get frameVerdicts() { return frameVerdicts; }, get runDetailState() { return livePage.runDetailState; },
     get historyDetail() { return historyDetail; }, get tpState() { return tpState; }, get tmState() { return tmState; },
@@ -939,7 +955,7 @@ const historyDetail = createHistoryDetail({
   host: el,
   deps: {
     hdMarkdown, state, MAX_LOG_LINES,
-    bindMarkdownReady: (...a) => bindMarkdownReady(...a), pageMarkdown: (...a) => pageMarkdown(...a), buildHdMemory: (...a) => buildHdMemory(...a),
+    bindMarkdownReady: (...a) => bindMarkdownReady(...a), pageMarkdown: (...a) => pageMarkdown(...a),
     buildHdTask: (...a) => buildHdTask(...a), detailTabsOf: (...a) => detailTabsOf(...a), initDetailTabs: (...a) => initDetailTabs(...a),
     buildHdDiff: (...a) => buildHdDiff(...a), personShown: (...a) => personShown(...a), personLabel: (...a) => personLabel(...a),
     buildHdActions: (...a) => buildHdActions(...a), buildChangesTab: (...a) => buildChangesTab(...a),
@@ -1078,12 +1094,11 @@ const {
 
 const taskTab = createTaskTab({
   deps: {
-    state,
-    hdStoreKey: (...a) => hdStoreKey(...a), bindMarkdown: (...a) => bindMarkdown(...a), bindMarkdownReady: (...a) => bindMarkdownReady(...a),
+    bindMarkdown: (...a) => bindMarkdown(...a), bindMarkdownReady: (...a) => bindMarkdownReady(...a),
     openRunArtifactPopup: (...a) => openRunArtifactPopup(...a),
   },
 });
-const { rdMemoryRows, buildHdMemory, buildRdMemory, runTaskCard, paintTaskTab, buildHdTask } = taskTab;
+const { runTaskCard, paintTaskTab, buildHdTask } = taskTab;
 
 const detailTabs = createDetailTabs();
 const { detailTabsOf, initDetailTabs, relayoutDetailTabs } = detailTabs;
@@ -1151,8 +1166,7 @@ const projectsPage = createProjectsView({
   deps: {
     state, localStorage, router, parseHash, showView,
     openPolicyEnableDialog: (...a) => openPolicyEnableDialog(...a), ensureHistoryLoaded: (...a) => ensureHistoryLoaded(...a),
-    memoryApi: (...a) => memoryApi(...a), createMemoryController: (...a) => createMemoryController(...a),
-    createTeamMemoryController: (...a) => createTeamMemoryController(...a), confirmModal: (...a) => confirmModal(...a),
+    confirmModal: (...a) => confirmModal(...a),
     renderProjectOptions: (...a) => renderProjectOptions(...a), setRunTarget: (...a) => setRunTarget(...a),
     workspaceById: (...a) => workspaceById(...a), paintProjectCells: (...a) => paintProjectCells(...a),
     openTmEnableDialog: (...a) => openTmEnableDialog(...a), buildPdActions: (...a) => buildPdActions(...a),
@@ -1254,7 +1268,7 @@ const settingsPage = createSettingsView({
     scanModelsFrom: (...a) => scanModelsFrom(...a), paintScanModelPickers: (...a) => paintScanModelPickers(...a),
     readScanModelPickers: (...a) => readScanModelPickers(...a), paintScanEffort: (...a) => paintScanEffort(...a),
     wireScanEngineChange: (...a) => wireScanEngineChange(...a), openFolderBrowser: (...a) => openFolderBrowser(...a),
-    pickFolder: (...a) => pickFolder(...a), loadPresetsView: (...a) => loadPresetsView(...a), loadMemoryTab: (...a) => loadMemoryTab(...a),
+    pickFolder: (...a) => pickFolder(...a), loadPresetsView: (...a) => loadPresetsView(...a),
     loadFlagsTab: (...a) => loadFlagsTab(...a), loadGuardrailsView: (...a) => loadGuardrailsView(...a),
     paintLevelBanner: (...a) => paintLevelBanner(...a),
     loadAutomationsView: (...a) => loadAutomationsView(...a),
@@ -1386,21 +1400,6 @@ const { endParkedCopy, settleFinishedParkedCopy, parkedInHistory, historyMayBeOu
   },
 });
 
-const memoryControllers = createMemoryControllers({
-  host: el,
-  deps: {
-    state, MEMORY_DEFRAG_WORKFLOW_ID,
-    histDetailParam: (...a) => histDetailParam(...a), confirmModal: (...a) => confirmModal(...a),
-    openNewScheduleDialog: (...a) => openNewScheduleDialog(...a), pluginModal: (...a) => pluginModal(...a),
-    pluginModalShows: (...a) => pluginModalShows(...a), closePluginModal: (...a) => closePluginModal(...a),
-    selectedProjectPath: (...a) => selectedProjectPath(...a), ensureHistoryLoaded: (...a) => ensureHistoryLoaded(...a),
-    get historyAll() { return historyCache.historyAll; },
-  },
-});
-const {
-  memoryApi, memoryRunInfo, memoryHosts, createMemoryController, createTeamMemoryController, loadMemoryTab, pokeGlobalMemory,
-} = memoryControllers;
-
 const mentions = createMentions({
   host: el,
   deps: {
@@ -1490,7 +1489,7 @@ const {
   shownExtrasNames, newRunHash, newRunHashInput, selectedProjectPath, selectedProjectName, selectedProjectRow, paintFormWorkMode,
   loadProjects, renderProjectOptions, onProjectChanged, refreshBranches, wantBranches, effectiveBase, syncApplies, OUTCOME_ICONS,
   refreshSyncStatusQuiet, paintSameAsSource, hideAddProject, setAddMsg, setRunTarget, renderWorkspaceSourceBranches,
-  ensureWorkspaceOptions, buildRunBody, openScheduleExample, openNewScheduleDialog, closeStartMenu, beginRun, setFormMsg, openNewPipeline,
+  ensureWorkspaceOptions, buildRunBody, openScheduleExample, closeStartMenu, beginRun, setFormMsg, openNewPipeline,
   paintNewRunAwayHint, presetTargetNow,
 } = newRunForm;
 
@@ -1650,7 +1649,7 @@ const {
 
 const liveTabRow = createLiveTabRow({
   deps: {
-    buildRdWorkflow, buildRdQa, buildRdTask, buildRdOverview, rdMemoryRows, buildRdMemory, buildRdActions, buildRdDiff, buildRdChanges,
+    buildRdWorkflow, buildRdQa, buildRdTask, buildRdOverview, buildRdActions, buildRdDiff, buildRdChanges,
     rdFolderMembers, buildRdArtifacts, rdFolderChanges, initDetailTabs, detailTabsOf, destroyGraphMounts, trimLogDom, appendLogRec,
     schedulePinToBottom, buildLogFilterBar, stepModelByNode, stepModelPillHtml, hdCurrentRecord, focusLogExecution, runDecorFor,
     paintActionsHeaders, MAX_LOG_LINES, historyDetail, hdScreenHash, setHdMode, cloneLogViewSeg, applyRunLogFilter,
@@ -1792,9 +1791,11 @@ function navMedia(q) {
 const phoneNavMq = navMedia(PHONE_NAV_QUERY);
 const railTierMq = navMedia(RAIL_TIER_QUERY);
 const isPhoneNav = () => !!(phoneNavMq && phoneNavMq.matches);
+const isRailTier = () => !isPhoneNav() && !!(railTierMq && railTierMq.matches);
+let mobileNavOpen = false;
 function railCollapsed() {
   if (isPhoneNav()) return false;
-  if (railTierMq && railTierMq.matches) return true;
+  if (isRailTier()) return !mobileNavOpen;
   if (chatPage.askSide && chatPage.askSide.forcesRail()) return true;
   return sidebarCollapsed;
 }
@@ -1805,6 +1806,12 @@ function paintSideEdges() {
   if (!aside || !band) return;
   aside.classList.toggle('under-top', band.scrollTop > 0);
   aside.classList.toggle('under-bottom', band.scrollTop + band.clientHeight < band.scrollHeight - 1);
+  sideQuick().paint();
+}
+function sideQuick() {
+  return sideQuick.ctl || (sideQuick.ctl = mountSideQuick({ doc: document, strip: document.getElementById('side-quick'),
+    scroller: document.getElementById('side-scroll'), menu: document.querySelector('#side-scroll > .nav'),
+    mirrors: document.getElementById('side-rail') || undefined }));
 }
 {
   const band = document.getElementById('side-scroll');
@@ -1815,6 +1822,8 @@ function paintSideEdges() {
     ro.observe(band);
     const nav = band.querySelector(':scope > .nav');
     if (nav) ro.observe(nav);
+    const lists = document.getElementById('side-lists');
+    if (lists) ro.observe(lists);
   }
 }
 
@@ -1843,6 +1852,8 @@ function applySidebarCollapsed() {
       delete b.dataset.railTitle;
     }
   }
+  sideResize?.paint();
+  sideLists?.sync();
 }
 
 function repaintNavMode() {
@@ -1859,7 +1870,39 @@ function setSidebarCollapsed(v) {
   repaintNavMode();
 }
 
-$('#side-toggle')?.addEventListener('click', () => { if (!document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(!sidebarCollapsed); });
+function toggleSideRail() {
+  if (isPhoneNav() || isRailTier()) { setMobileNavOpen(!mobileNavOpen); return; }
+  if (!document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(!sidebarCollapsed);
+}
+function revealSideList() {
+  sideLists?.select('chats');
+  if (isPhoneNav() || isRailTier()) { setMobileNavOpen(true); return mobileNavOpen; }
+  if (railCollapsed() && !document.body.classList.contains('ask-side-rail')) setSidebarCollapsed(false);
+  return !railCollapsed();
+}
+$('#side-toggle')?.addEventListener('click', toggleSideRail);
+
+{
+  const aside = $('.sidebar');
+  if (aside) {
+    sideResize = mountSideResize({
+      doc: document, win: window, storage: localStorage, aside,
+      isRail: railCollapsed,
+      setRail: setSidebarCollapsed,
+      locked: () => isPhoneNav() || !!(railTierMq && railTierMq.matches) || document.body.classList.contains('ask-side-rail'),
+      room: () => (chatPage.askSide ? chatPage.askSide.menuRoom() : Infinity),
+    });
+  }
+}
+
+sideLists = mountSideLists({
+  doc: document, storage: localStorage, shell: el.runsShell, pane: el.runsListPane,
+  canDock: () => !isPhoneNav() && !isRailTier() && !railCollapsed(),
+  onDock: () => measureRunsLayout(),
+  onRunsShown: () => { loadRunsList(); paintRunsList(); },
+  openRunsPage: () => { setMobileNavOpen(false); goRunsList(); },
+  openChatPage: () => { if (currentView() !== 'chat') { setMobileNavOpen(false); location.hash = 'chat'; } },
+});
 
 const sideActionsTile = $('#side-actions-tile');
 const sideActionsFly = $('#side-actions-fly');
@@ -1952,7 +1995,7 @@ if (topnavSearchRoot) createTopnavSearch({
   chatsFirst: () => document.body.classList.contains('view-chat'),
 });
 
-const railAtBoot = railCollapsed() ? $('.sidebar') : null;
+const railAtBoot = (railCollapsed() || (sideResize && sideResize.shown() !== SIDE_W_DEFAULT)) ? $('.sidebar') : null;
 if (railAtBoot) railAtBoot.style.transition = 'none';
 applySidebarCollapsed();
 if (railAtBoot) {
@@ -1960,11 +2003,10 @@ if (railAtBoot) {
   railAtBoot.style.transition = '';
 }
 
-let mobileNavOpen = false;
 const mbarMenu = $('#mbar-menu');
 const navScrim = $('#nav-scrim');
 function setMobileNavOpen(open) {
-  const next = !!open && isPhoneNav();
+  const next = !!open && (isPhoneNav() || isRailTier());
   if (next === mobileNavOpen) return;
   mobileNavOpen = next;
   const aside = $('.sidebar');
@@ -1976,8 +2018,9 @@ function setMobileNavOpen(open) {
     if (n) n.toggleAttribute('inert', next);
   }
   paintAskSideCover();
+  if (!isPhoneNav()) repaintNavMode();
   if (next) $('#side-close')?.focus();
-  else if (hadFocus) mbarMenu?.focus();
+  else if (hadFocus) (isPhoneNav() ? mbarMenu : $('#side-toggle'))?.focus();
 }
 mbarMenu?.addEventListener('click', () => setMobileNavOpen(!mobileNavOpen));
 navScrim?.addEventListener('click', () => setMobileNavOpen(false));
@@ -1986,6 +2029,9 @@ $('.sidebar')?.addEventListener('click', (e) => {
   if (!mobileNavOpen) return;
   const b = e.target.closest && e.target.closest('button');
   if (!b || b.matches('[aria-haspopup]') || (b.closest('[role="menu"]') && !b.matches('[data-nav]'))) return;
+  const lists = document.getElementById('side-lists');
+  // Why: the list repaints under the click, so the pressed button is often detached by now.
+  if (lists && (lists.contains(b) || (typeof e.composedPath === 'function' && e.composedPath().includes(lists)))) return;
   setMobileNavOpen(false);
 });
 document.addEventListener('keydown', (e) => {
@@ -1994,7 +2040,7 @@ document.addEventListener('keydown', (e) => {
   setMobileNavOpen(false);
 });
 function onNavTierChange() {
-  if (!isPhoneNav()) setMobileNavOpen(false);
+  setMobileNavOpen(false);
   repaintNavMode();
 }
 for (const m of [phoneNavMq, railTierMq]) {
@@ -2218,10 +2264,15 @@ acctMenu.addEventListener('click', (e) => {
 });
 
 const DEDUP_RESET_FRAMES = new Set(['hello', 'flags', 'git']);
+const pokeMemoryPage = coalesce(() => {
+  if (currentView() === 'settings' && router.currentSettingsTab === 'memory') settingsPage.loadMemory();
+  if (currentView() === 'projects') void projectPage.projDetail?.memory?.load();
+}, COMMENT_POKE_MS);
 const FRAMES = {
   hello(msg) {
     const asked = historyCache.historyLoadToken;
     conn.back();
+    pokeMemoryPage();
     onHello(msg, { historyAsked: historyCache.historyLoadToken !== asked });
     refreshRunningActions();
     void refreshUsage();
@@ -2280,7 +2331,11 @@ const FRAMES = {
     if (chatPage.askPanel) chatPage.chatWidgetsHost.onFrame(msg);
   },
 
+  'memory-changed'({ scope }) {
+    if (currentView() === 'settings' || scope === 'everywhere' || projectPage.projDetail?.key === scope) pokeMemoryPage();
+  },
   'pipelines-changed'(msg) {
+    pokeMemoryPage();
     if (msg.settledRunId && runs.has(msg.settledRunId)) runs.get(msg.settledRunId).settled = true;
     scheduleOnboardingRefresh();
     refreshAllCounts();
@@ -2308,6 +2363,7 @@ const FRAMES = {
   'requirements-changed'(msg) { if (currentView() === 'requirements') void requirementsView.changed(msg.seq, msg.brief); },
   'workflow-tests-changed'(msg) { wfvTests.changed(msg); },
   'schedules-changed'(msg) {
+    pokeMemoryPage();
     refreshAllCounts();
     gatherRunGroups();
     if (currentView() === 'schedules' || inRunsView() || router.currentShownView === 'group') void schedulesView.load().then(() => { if (inRunsView()) { paintRunsList(); rdRepaintOpenGlance(); } repaintLimitNotices(); paintGroupPageNow(); });
@@ -2320,9 +2376,6 @@ const FRAMES = {
     if (currentView() === 'schedules') void schedulesView.loadFeed();
   },
   'settings-changed'(msg) {
-    if (memoryControllers.memoryTabCtl) void memoryControllers.memoryTabCtl.load(memoryControllers.memoryTabCtl.selectedName(), { keepDraft: true });
-    delete state.workflowCache[MEMORY_DEFRAG_WORKFLOW_ID];
-    if (currentView() === 'new' && capabilitiesOf(state.workflowId).takesMemoryScope) void renderWorkflowConfig(state.workflowId);
     void refreshAwayBodies().catch(() => {});
     if (currentView() === 'new') void loadRunDefaults(state.runTarget === 'workspace' ? '' : (state.projectDir || ''));
     if (currentView() === 'models') void loadModelsView();
@@ -2392,15 +2445,6 @@ const FRAMES = {
   },
   'workflows-changed'() { if (router.currentShownView === 'workflows' && gvComposer) void wfvRefreshWorkflows(); },
   'actions-changed'() { refreshRunningActions(); for (const c of actionControllers) c.refresh(); refreshActionsStrips(); },
-  'memory-changed'(msg) {
-    const scope = String(msg.scope || '');
-    if (scope === 'global' && currentView() === 'settings' && router.currentSettingsTab === 'memory' && memoryControllers.memoryTabCtl) pokeGlobalMemory();
-    else if (scope && currentView() === 'projects' && projectPage.projDetail && projectPage.projDetail.memCtl && projectPage.projDetail.memCtl.scopeKey === scope) {
-      pokeProjectMemory();
-      if (projectPage.projDetail.memView === 'team') pokeProjectTeam();
-    }
-  },
-  'memory-team-changed'(msg) { if (currentView() === 'projects' && projectPage.projDetail && projectPage.projDetail.teamCtl && projectPage.projDetail.memView === 'team' && projectPage.projDetail.key === msg.projectKey) pokeProjectTeam(); },
 
   'diff-comments-changed'(msg) {
     if (diffTab.hdCommentState && diffTab.hdCommentState.key === msg.storeKey && diffTab.hdCommentState.id === msg.pipelineId) {
@@ -2972,10 +3016,17 @@ async function openBuildFromAsk(build) {
   else location.hash = 'workflows';
 }
 
+function refuseSharing(id, title) {
+  if (id !== HINDSIGHT_WORKFLOW_ID) return false;
+  notify({ tone: 'err', title, detail: NOT_SHARED_TEXT });
+  return true;
+}
+
 async function wfvOpenSaved(id, { copy = false } = {}) {
+  if (refuseSharing(id, 'Could not open the workflow')) return null;
   const mine = wfvOpens += 1, full = await gvApi.readWorkflow(id).catch(() => null);
   if (!full) {
-    notify({ tone: 'err', title: 'Could not open the workflow', detail: `"${id}" was deleted or renamed, or Worca did not answer.` });
+    notify({ tone: 'err', title: 'Could not open the workflow', detail: goneWorkflowText(id) ?? `"${id}" was deleted or renamed, or Worca did not answer.` });
     return null;
   }
   if (mine !== wfvOpens || !(await wfvTests.guardOpen(copy ? null : id))) return false;
@@ -3170,7 +3221,7 @@ function wfvLibraryActions() {
       if (!r.ok) { notify({ tone: 'err', title: failedTitle(r.status, 'Not deleted', 'It may not have been deleted'), detail: r.error }); return; }
       await wfvRefreshWorkflows();
     },
-    exportWorkflow: (wf) => openExportModal({ id: wf.id, name: wf.name || wf.id, versionable: workflowCanHaveVersions(wf) }),
+    exportWorkflow: (wf) => refuseSharing(wf.id, 'Not exported') || openExportModal({ id: wf.id, name: wf.name || wf.id, versionable: workflowCanHaveVersions(wf) }),
     newAgent: () => { location.hash = 'workflows/agents/new'; },
     newScript: () => { location.hash = 'workflows/scripts/new'; },
     viewAgent: (key) => { location.hash = `workflows/agents/${key}`; },
@@ -3262,7 +3313,6 @@ if (typeof window !== 'undefined') {
     progressText,
     paintHdHeaderMeta,
     buildHdOverview,
-    buildHdMemory,
     paintRdHeader,
     runStatusMeta,
     histStatusMeta,
@@ -3335,7 +3385,7 @@ function showClaudeSignedOut(hint, restore) {
 workspacesPage.wire();
 
 function pageEscapeYields(e) {
-  return e.key !== 'Escape' || !!chatPage.askPanel?.ownsKey(e) || !!e.target?.closest?.('.term-pane, #ask-side, .ask-changes')
+  return e.key !== 'Escape' || !!chatPage.askPanel?.ownsKey(e) || !!e.target?.closest?.('.term-pane, #ask-side, #side-chats, .ask-changes')
     || dialogOpen(document) || !!document.querySelector('.guide-layer');
 }
 
@@ -3398,13 +3448,14 @@ async function patchSchedule(id, body) {
   await schedulesView.load();
 }
 async function editSeries(s) {
+  const scanRuns = scanSizeOf(s.summary);
   const res = await openScheduleDialog({
-    mode: 'edit', task: s.title || 'Untitled run', targetLabel: projectLabel(s),
+    mode: 'edit', task: s.title || 'Untitled run', targetLabel: projectLabel(s), scanRuns,
     initial: { rule: s.rule, overlap: s.overlap, maxFailures: s.maxFailures, ifMissed: s.ifMissed, graceMin: s.graceMin, runsCount: s.runsCount },
     defaults: schedulesView.defaults,
     submit: async (r) => {
       try {
-        await jsonFetch('PATCH', `/api/schedules/${s.id}`, { rule: r.repeat.rule, overlap: r.repeat.overlap, maxFailures: r.repeat.maxFailures, ifMissed: r.ifMissed, graceMin: r.graceMin });
+        await jsonFetch('PATCH', `/api/schedules/${s.id}`, { rule: r.repeat.rule, overlap: r.repeat.overlap, maxFailures: r.repeat.maxFailures, ifMissed: r.ifMissed, graceMin: r.graceMin, scanRuns: r.scanRuns });
         return { ok: true };
       } catch (err) { return { error: err.message }; }
     },
@@ -4059,6 +4110,12 @@ function grvDirty(rootEl) {
   return JSON.stringify(collectGuardrailEditor(rootEl)) !== JSON.stringify(grvState.saved);
 }
 
+function grvFlipSwitch(s, sw) {
+  if (sw.classList.contains('gr-confine')) { if (s.confineReads) delete s.confineReads; else s.confineReads = true; return; }
+  const fld = sw.classList.contains('gr-honor') ? 'honorProjectSettings' : 'envScrub';
+  s[fld] = !s[fld];
+}
+
 function grvMutate(rootEl, fn) {
   const cur = collectGuardrailEditor(rootEl);
   fn(cur.settings);
@@ -4579,8 +4636,7 @@ if (el.pluginModalBody) {
     if (!root) return;
     const sw = t.closest('.switch');
     if (sw && !sw.classList.contains('disabled')) {
-      const fld = sw.classList.contains('gr-honor') ? 'honorProjectSettings' : 'envScrub';
-      return grvMutate(root, (s) => { s[fld] = !s[fld]; });
+      return grvMutate(root, (s) => grvFlipSwitch(s, sw));
     }
     const rm = t.closest('.gr-rm');
     if (rm) {
@@ -4624,8 +4680,7 @@ if (el.pluginModalBody) {
     if (!root) return;
     if (e.target.classList?.contains('switch') && !e.target.classList.contains('disabled')) {
       e.preventDefault();
-      const fld = e.target.classList.contains('gr-honor') ? 'honorProjectSettings' : 'envScrub';
-      return grvMutate(root, (s) => { s[fld] = !s[fld]; });
+      return grvMutate(root, (s) => grvFlipSwitch(s, e.target));
     }
     if (e.key === 'Enter' && e.target.matches?.('.gr-add input')) {
       e.preventDefault();
@@ -4752,16 +4807,7 @@ function paintHistory() {
   refreshProjOverview();
   rdHandOffOpen();
   scheduleGroupPagePaint();
-  for (const h of memoryHosts) patchRunRefs(h, memoryRunInfo);
 }
-const pokeProjectMemory = coalesce(() => {
-  const ctl = projectPage.projDetail && projectPage.projDetail.memCtl;
-  if (ctl) void ctl.load(ctl.selectedName(), { fromFrame: true });
-}, COMMENT_POKE_MS);
-const pokeProjectTeam = coalesce(() => {
-  const ctl = projectPage.projDetail && projectPage.projDetail.teamCtl;
-  if (ctl && projectPage.projDetail.memView === 'team') void ctl.load();
-}, COMMENT_POKE_MS);
 
 costPopover.wire();
 
@@ -4791,7 +4837,7 @@ document.addEventListener('keydown', (e) => {
   if (document.querySelector('.wfv-menu, .group-picker, .label-picker')) return;
   if (currentView() !== 'projects') return;
   if (!el.projShell || !el.projShell.classList.contains('detail-open')) return;
-  if (e.target && typeof e.target.closest === 'function' && e.target.closest('.mem-editor')) return;
+  if (e.target && typeof e.target.closest === 'function' && e.target.closest('.memory-edit')) return;
   void leaveProjDetail();
 }, true);
 
@@ -5089,7 +5135,7 @@ const schedulesView = createSchedulesView({
     workflowLabel: (id) => {
       const opt = el.workflowSelect ? [...el.workflowSelect.options].find((o) => o.value === id) : null;
       if (opt) return opt.textContent.trim();
-      return { [DEFAULT_WORKFLOW_ID]: DEFAULT_WORKFLOW_NAME, [LEAN_WORKFLOW_ID]: LEAN_WORKFLOW_NAME, [AUTO_WORKFLOW_ID]: AUTO_WORKFLOW_NAME, [MEMORY_DEFRAG_WORKFLOW_ID]: MEMORY_DEFRAG_WORKFLOW_NAME }[id] || id;
+      return { [DEFAULT_WORKFLOW_ID]: DEFAULT_WORKFLOW_NAME, [LEAN_WORKFLOW_ID]: LEAN_WORKFLOW_NAME, [AUTO_WORKFLOW_ID]: AUTO_WORKFLOW_NAME, [HINDSIGHT_WORKFLOW_ID]: HINDSIGHT_NAME, ...GONE_WORKFLOW_NAMES }[id] || id;
     },
     onCounts: (c) => paintScheduleCounts(c),
     personLabel: (v) => personLabel(v),
@@ -5266,8 +5312,11 @@ function updateNavCounts() {
     const railed = !!rb.closest('.sidebar.collapsed');
     if (t !== 'Runs' || railed) rb.title = t; else rb.removeAttribute('title');
     rb.setAttribute('aria-label', t);
+    const tab = $('#side-tab-runs');
+    if (tab) { tab.title = t; tab.setAttribute('aria-label', t); }
   }
   activityMenu?.refresh();
+  sideQuick().sync();
 }
 
 async function refreshAllCounts() {
@@ -5300,6 +5349,7 @@ function paintScheduleCounts(c) {
     el.navSchedulesUnread.textContent = String(c.unread);
     el.navSchedulesUnread.hidden = !c.unread;
   }
+  sideQuick().sync();
 }
 
 guides.wire();
@@ -5344,7 +5394,7 @@ const VIEW_MIN_LEVEL = Object.freeze({
   'team-metrics': 'expert', 'team-policy': 'expert',
   schedules: 'advanced', marketplace: 'advanced', connectors: 'advanced', models: 'expert',
 });
-const SETTINGS_TAB_MIN_LEVEL = Object.freeze({ ask: 'advanced', guardrails: 'advanced', memory: 'advanced', presets: 'advanced' });
+const SETTINGS_TAB_MIN_LEVEL = Object.freeze({ ask: 'advanced', guardrails: 'advanced', presets: 'advanced' });
 const VIEW_TITLES = Object.freeze({
   chat: 'Chat', stats: 'Statistics', workflows: 'Workflows', workspaces: 'Workspaces', 'workspace-create': 'Workspaces',
   'team-metrics': 'Team metrics', 'team-policy': 'Team policy',
@@ -5357,14 +5407,24 @@ function pageMinLevel() {
   if (router.currentShownView === 'settings') return { key: router.currentSettingsTab, min: SETTINGS_TAB_MIN_LEVEL[router.currentSettingsTab] || 'simple' };
   return { key: router.currentShownView, min: VIEW_MIN_LEVEL[router.currentShownView] || 'simple' };
 }
+function paintAcctPagesNow() {
+  paintAcctPages(document, { level: currentLevel(), flagOn: (k) => flagOn(k) });
+}
 function paintLevelBanner() {
   const banner = document.getElementById('level-banner');
   const { key, min } = pageMinLevel();
   const above = !levelAtLeast(min);
-  for (const b of $$('.nav button[data-nav]')) {
+  for (const b of $$('.nav button[data-nav], .side-quick button[data-nav]')) {
     const nav = b.dataset.nav;
     keepVisible(b, (above && nav === router.currentShownView) || (nav === 'schedules' && schedulesInUse));
   }
+  for (const b of $$('#acct-menu .mi-page[data-nav]')) {
+    const on = above && b.dataset.nav === router.currentShownView;
+    keepVisible(b, on);
+    const group = b.closest('.msub');
+    if (group) keepVisible(group, [...group.querySelectorAll('.mi-page[data-nav]')].some((x) => above && x.dataset.nav === router.currentShownView));
+  }
+  paintAcctPagesNow();
   const runsFilter = document.getElementById('settings-runs-filter');
   if (runsFilter && !runsFilter.dataset.bound) {
     runsFilter.dataset.bound = '1';
@@ -5440,6 +5500,7 @@ function mcpTab() {
 }
 levelCtl.paint();
 decorateFlagChips(document);
+paintAcctPagesNow();
 void mcpApi('GET', '/api/flags').then((r) => {
   if (r.ok && r.data && Array.isArray(r.data.flags)) applyFlags(Object.fromEntries(r.data.flags.map((f) => [f.key, f.on])));
 });
@@ -5448,6 +5509,7 @@ onLevelChange(() => paintHiddenSettings());
 onLevelChange(() => repaintOpenRunGroupLine());
 onLevelChange(() => scheduleGroupPagePaint());
 onLevelChange(() => paintShelf());
+document.addEventListener('worca:flags', () => paintAcctPagesNow());
 onLevelChange(() => { reselectHiddenDetailTabs(); relayoutDetailTabs(); });
 onLevelChange(() => {
   for (const host of $$('.run-flow.gv-host')) { const slot = GRAPH_MOUNTS.get(host); if (slot && slot.m.repaint) slot.m.repaint(); }
@@ -5475,10 +5537,12 @@ function isDesignRoute(name, param) {
   b.title = 'New run';
   $('#runs-new-slot')?.replaceChildren(b);
 }
-$('#runs-new')?.addEventListener('click', () => {
-  if (location.hash.slice(1) === 'new') showView('new');
-  else location.hash = 'new';
-});
+for (const id of ['runs-new', 'side-runs-new']) {
+  document.getElementById(id)?.addEventListener('click', () => {
+    if (location.hash.slice(1) === 'new') showView('new');
+    else location.hash = 'new';
+  });
+}
 
 function activityRuns() {
   return {
@@ -5616,7 +5680,7 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
   const [r, wf] = await Promise.all([mcpApi('GET', `/api/automations?${q}`), mcpApi('GET', '/api/workflows')]);
   if (stale() || !sec.isConnected) return;
   if (!r.ok) { sec.replaceChildren(automationsErr(r)); return; }
-  const workflows = (wf.ok && Array.isArray(wf.data?.workflows) ? wf.data.workflows : []).map((w) => ({ id: w.id, name: w.name || w.id }));
+  const workflows = (wf.ok && Array.isArray(wf.data?.workflows) ? wf.data.workflows : []).map((w) => ({ id: w.id, name: w.name || w.id, answersThreads: w.answersThreads === true }));
   const workflowNames = Object.fromEntries([[DEFAULT_WORKFLOW_ID, DEFAULT_WORKFLOW_NAME], ...workflows.map((w) => [w.id, w.name])]);
   const fail = automationsFail;
   const lim = r.data.defaultLimits || {};
@@ -5635,10 +5699,11 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
       const v = await promptModal({ title: 'Edit limits', confirmLabel: 'Save limits', fields: [
         { id: 'dailyRuns', label: 'Runs per day', value: String(l.dailyRuns), hint: '1 to 200. Past it, new events wait in the queue and start the next day (the count resets at midnight UTC).' },
         { id: 'maxCostUsd', label: 'Cost cap per run (USD)', value: String(l.maxCostUsd), hint: '0.1 to 1000. A run that passes it is stopped.' },
-        { id: 'maxConcurrent', label: `Runs at a time in ${where}`, value: String(l.maxConcurrent), hint: '1 to 10. Past it, new events wait and start when a run ends.' }] });
+        { id: 'maxConcurrent', label: `Runs at a time in ${where}`, value: String(l.maxConcurrent), hint: '1 to 10. Past it, new events wait and start when a run ends.' },
+        ...budgetEditField(rule)] });
       if (!v) return;
       fail(await mcpApi('PATCH', `/api/automations/rules/${encodeURIComponent(rule.id)}`,
-        { limits: { dailyRuns: v.dailyRuns, maxCostUsd: v.maxCostUsd, maxConcurrent: v.maxConcurrent } }), 'Could not change the limits', 'The limits may not have changed');
+        { limits: { dailyRuns: v.dailyRuns, maxCostUsd: v.maxCostUsd, maxConcurrent: v.maxConcurrent, ...budgetLimits(rule.action, v, { keepEmpty: true }) } }), 'Could not change the limits', 'The limits may not have changed');
       await reload();
     },
     onApprove: async (ev) => { await approveAutomation(ev); await reload(); },
@@ -5646,6 +5711,8 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
     onRemoveQueued: async (ev) => { await removeAutomationQueued(ev); await reload(); },
     onOpenRun: (ev) => openRun(ev, r.data),
     onAddRule: async () => {
+      const guardrailField = ruleGuardrailField((await mcpApi('GET', '/api/guardrails')).data?.guardrails);
+      const replyField = replyWorkflowField(workflows);
       const v = await promptModal({ title: 'Add rule', confirmLabel: 'Add rule', fields: [
         { id: 'when', label: 'When', value: 'issue.opened:propose', options: [
           { value: 'issue.opened:propose', text: 'An issue is opened → triage, then propose a fix or a plan', group: 'Issues' },
@@ -5654,11 +5721,13 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
           { value: 'issue.opened:triage', text: 'An issue is opened → run a workflow, post one comment and set labels', group: 'Issues' },
           { value: 'pr.opened:review', text: 'A PR is created or ready → review it', group: 'Pull requests' },
           { value: 'pr.opened:run', text: 'A PR is created or ready → run a workflow', group: 'Pull requests' }] },
-        { id: 'workflowId', label: 'Workflow (for "run a workflow"; for the comment and labels rule, Default is the ready-made triage workflow)', value: DEFAULT_WORKFLOW_ID,
-          options: [{ value: DEFAULT_WORKFLOW_ID, text: DEFAULT_WORKFLOW_NAME }, ...workflows.filter((w) => w.id !== DEFAULT_WORKFLOW_ID).map((w) => ({ value: w.id, text: w.name }))] },
+        { id: 'workflowId', label: 'Workflow (for "run a workflow"; for the comment and labels rule, Default is the ready-made triage workflow; for "review it", Default is the ready-made review workflow)', value: DEFAULT_WORKFLOW_ID,
+          options: [{ value: DEFAULT_WORKFLOW_ID, text: DEFAULT_WORKFLOW_NAME }, ...workflows.filter((w) => w.id !== DEFAULT_WORKFLOW_ID && !(target.workspaceId && w.id === HINDSIGHT_WORKFLOW_ID)).map((w) => ({ value: w.id, text: w.name }))] },
+        ...(guardrailField ? [guardrailField] : []),
         { id: 'labels', label: 'Only with these labels', placeholder: 'bug, regression', hint: 'Comma separated; empty: any.' },
         { id: 'excludeLabels', label: 'Skip issues with these labels', placeholder: 'status: in progress, wontfix', hint: 'Comma separated. Any one of them stops the rule.' },
-        { id: 'comments', label: 'Run again on new comments (issues, run a workflow)', value: 'no', options: [{ value: 'no', text: 'No' }, { value: 'yes', text: 'Yes, a trusted author\'s new comment starts another round' }] },
+        { id: 'comments', label: 'Run again on new comments (issues: run a workflow; PRs: review again and answer review threads)', value: 'no', options: [{ value: 'no', text: 'No' }, { value: 'yes', text: 'Yes, a trusted author\'s new comment starts another round' }] },
+        ...(replyField ? [replyField] : []),
         { id: 'debounceMinutes', label: 'Wait for quiet (minutes)', placeholder: '3 with comments, else 0', hint: 'A run starts only after this long without a new issue or trusted comment.' },
         { id: 'labelMap', label: 'Labels for the workflow\'s values (comment and labels rule)', placeholder: 'needs-info = status: needs clarification; S = size: S',
           hint: 'value = label name, separated by ; (size=M = size: M when a value means different things).' },
@@ -5669,6 +5738,7 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
           hint: 'Comma separated. An issue with one of them starts only once a maintainer adds the trigger label, whoever opened it.' },
         { id: 'dailyRuns', label: 'Runs per day', value: String(lim.dailyRuns ?? 10) },
         { id: 'maxCostUsd', label: 'Cost cap per run (USD)', value: String(lim.maxCostUsd ?? 5) },
+        BUDGET_ADD_FIELD,
         { id: 'maxConcurrent', label: `Runs at a time in ${where}`, value: String(lim.maxConcurrent ?? 1) }] });
       if (!v) return;
       const [event, action] = v.when.split(':');
@@ -5679,13 +5749,15 @@ async function buildAutomationsTab(sec, { target, where, stale, reload, openRun 
         ...(v.comments === 'yes' && (action === 'run' || action === 'triage') ? { comments: true } : {}),
         ...(String(v.debounceMinutes || '').trim() ? { debounceMinutes: v.debounceMinutes } : {}),
         ...(action === 'triage' ? { labelMap, labelGroups } : {}),
-      } : {};
+      } : event === 'pr.opened' && action === 'review' ? reviewOptions(v) : {};
+      const gid = ruleGuardrailsId(v);
       const res = await mcpApi('POST', '/api/automations/rules', { ...target, event, action,
-        ...(action === 'run' || (action === 'triage' && v.workflowId !== DEFAULT_WORKFLOW_ID) ? { workflowId: v.workflowId } : {}),
+        ...(action === 'run' || ((action === 'triage' || action === 'review') && v.workflowId !== DEFAULT_WORKFLOW_ID) ? { workflowId: v.workflowId } : {}),
+        ...(gid ? { guardrailsId: gid } : {}),
         options,
         filter: { labels: v.labels, excludeLabels: v.excludeLabels, triggerLabel: v.triggerLabel, allowLogins: v.allowLogins,
           untrustedLabels: v.untrustedLabels },
-        limits: { dailyRuns: v.dailyRuns, maxCostUsd: v.maxCostUsd, maxConcurrent: v.maxConcurrent } });
+        limits: { dailyRuns: v.dailyRuns, maxCostUsd: v.maxCostUsd, maxConcurrent: v.maxConcurrent, ...budgetLimits(action, v) } });
       fail(res, 'Could not add the rule', 'The rule may not have been added');
       await reload();
     },
@@ -5795,7 +5867,6 @@ Promise.resolve().then(() => fetch('/api/settings')).then((r) => safeJson(r)).th
   setChatLinksPref(!(d && d.chatLinksInPanel === false));
   setPreviewPortGate(d);
   if (setWorcaBox(d && d.box)) paintRunExecEnv();
-  paintMemoryModelLink(d);
   paintScreensaver(d && d.screensaver);
 }).catch(() => { setChatLinksPref(true); });
 onFlagChange('commandSummaries', () => { chatPage.askPanel?.refreshCommandCards(); repaintJobs(); });
@@ -5807,6 +5878,7 @@ onFlagChange('commandSummaries', () => applyLogView(document, logView()));
 chatPage.mountHome();
 
 router.start();
+sideLists?.start();
 refreshAllCounts();
 refreshBudget();
 startBudgetTick();
