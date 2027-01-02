@@ -36,6 +36,7 @@ import { sweepRunRoots, sweepLegacyWorktreesAll } from '../../src/core/worktree.
 import { sweepBenchDirs, benchRoot } from '../../src/core/script-bench.mjs';
 import { sweepRepoLooks } from '../../src/core/auto/repo-look.mjs';
 import { runBootStep } from '../../src/core/boot-steps.mjs';
+import { ensureLegacyProfiles } from '../../src/core/legacy-profiles.mjs';
 
 export function createBootMaintenance(ctx) {
 function settleBeforeListen(summary, onReconciled) {
@@ -95,7 +96,7 @@ async function collectFixesOfInterruptedRuns() {
 }
 
 async function bootMaintenance({ log, onReconciled } = {}) {
-  const summary = { reconciled: 0, sweptV1: 0, recoveredBriefs: 0, recoveredAttachmentReads: 0, attachmentReadFolders: null, attachmentTempBodies: null, runRoots: null, testCopies: null, legacy: null, ask: null, askWorktrees: null, repoLooks: null, requirementsRepoLooks: null, bench: null, e2b: null, memoryFixes: null };
+  const summary = { reconciled: 0, sweptV1: 0, recoveredBriefs: 0, recoveredAttachmentReads: 0, attachmentReadFolders: null, attachmentTempBodies: null, runRoots: null, testCopies: null, legacy: null, ask: null, askWorktrees: null, repoLooks: null, requirementsRepoLooks: null, bench: null, e2b: null, memoryFixes: null, legacyProfiles: null };
   const sink = (scope) => (typeof log === 'function' ? (level, msg) => log(scope, level, msg) : undefined);
 
   const askEarly = settleBeforeListen(summary, onReconciled);
@@ -184,6 +185,7 @@ async function bootMaintenance({ log, onReconciled } = {}) {
     if (r.removed.length) console.log(`[worca-ui] ${what}: removed ${r.removed.length} ${removedNoun}`);
     if (r.failed.length) console.error(`[worca-ui] ${what}: ${r.failed.length} ${failedNoun} could not be removed`);
   };
+  await runBootStep(summary, { key: 'legacyProfiles', label: 'legacy task-source profiles', run: () => ensureLegacyProfiles({ log: sink('plugins') }) });
   await runBootStep(summary, { key: 'repoLooks', label: 'repo-look sweep', run: () => sweepRepoLooks(path.join(worcaHome(), 'tmp', 'ask'), { log: sink('repo-look') }), report: tally('repo-look sweep', 'stale look dir(s)', 'dir(s)') });
   await runBootStep(summary, { key: 'requirementsRepoLooks', label: 'requirements repo-look sweep', run: () => sweepRepoLooks(path.join(worcaHome(), 'tmp', 'requirements'), { log: sink('repo-look') }), report: tally('requirements repo-look sweep', 'stale look dir(s)', 'dir(s)') });
   await runBootStep(summary, { key: 'attachmentReadFolders', label: 'requirements read-folder sweep', run: () => sweepReadFolders(path.join(worcaHome(), 'tmp', 'requirements')), report: tally('requirements read-folder sweep', 'folder(s)') });

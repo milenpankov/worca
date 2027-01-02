@@ -13,6 +13,7 @@ import { WORCA_PLUGIN_API } from './plugin-api.mjs';
 import { normalizeManifest, negotiatedApi, DEFAULT_OP_TIMEOUT_MS } from './plugin-manifest.mjs';
 import { readPluginsLock, pluginCurrentDir } from './plugins-lock.mjs';
 import { readPluginConfig, readPluginState, writePluginState, listProfileIds, DEFAULT_PROFILE } from './plugin-config.mjs';
+import { LegacyProfileGone, profileForSaved } from './legacy-profiles.mjs';
 import { agentSpawn, killAgentGroup, pluginIdentity } from './agent-user.mjs';
 
 const CHILD_PATH = fileURLToPath(new URL('./plugin-shim-child.mjs', import.meta.url));
@@ -180,12 +181,22 @@ function saidShort(said) {
   return ends.includes(why) ? ends : `${why} (${clipMiddle(said, 200)})`;
 }
 
-export async function callSource({ plugin, sourceId, op, args = {}, profile, timeoutMs, logger, allowLegacyDefault = false } = {}) {
+async function savedProfile({ plugin, sourceId, profile }) {
+  try {
+    return await profileForSaved({ plugin, sourceId, profile });
+  } catch (err) {
+    if (err instanceof LegacyProfileGone) throw new PluginOpError('plugin', err.message);
+    throw err;
+  }
+}
+
+export async function callSource({ plugin, sourceId, op, args = {}, profile: given, timeoutMs, logger, allowLegacyDefault = false } = {}) {
   const log = typeof logger === 'function'
     ? logger
     : (level, msg) => console.error(`[plugin:${plugin}] ${level}: ${msg}`);
-  const prof = profile || DEFAULT_PROFILE;
   await (await import('./settings.mjs')).primeSettingsVaultIfEnabled();
+  const profile = given || allowLegacyDefault ? given : await savedProfile({ plugin, sourceId, profile: given });
+  const prof = profile || DEFAULT_PROFILE;
 
   if (mockMode()) {
     let mockSource = null;

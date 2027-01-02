@@ -38,13 +38,13 @@ export async function copyStoreRefs(store, items, { home, env, subject = 'The se
     if (!vault) throw new VaultError('store-unavailable');
     return await vault.transaction(async (tx) => {
       const out = [];
-      for (const { ref, field } of items) {
+      for (const { ref, field, to } of items) {
         let value;
         try { value = await tx.resolve(ref, { store, field }); } catch (err) {
           if (err instanceof VaultError && ['unknown-ref', 'cross-owner', 'bad-ref'].includes(err.code)) { out.push(null); continue; }
           throw err;
         }
-        out.push(await tx.put({ store, field, value }));
+        out.push(await tx.put({ store, field: to ?? field, value }));
       }
       return out;
     });

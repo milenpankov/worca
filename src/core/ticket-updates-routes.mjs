@@ -2,6 +2,7 @@ import { requireFlag } from './flags.mjs';
 import { redactAskText } from './ask/redact.mjs';
 import { callSource as shimCallSource, raisedTimeoutMs } from './plugin-shim.mjs';
 import { listProfiles, isValidProfileId, redactedConfig, readTicketUpdates, writeTicketUpdates, DEFAULT_PROFILE } from './plugin-config.mjs';
+import { legacyProfileOf } from './legacy-profiles.mjs';
 import { actorOf } from './identity.mjs';
 import { reachSentence } from './source-reach.mjs';
 import { validateTicketUpdates, isProjectKey, TU_CATEGORIES, TU_LIMITS } from './ticket-updates.mjs';
@@ -97,7 +98,9 @@ export function registerTicketUpdatesRoutes(app, { requirePlugin, readManifest, 
     }
   };
   async function capable(ctx) {
-    const probe = !ctx.profile && ctx.source.multiProfile ? { profile: DEFAULT_PROFILE, allowLegacyDefault: true } : {};
+    const migrated = !ctx.profile && ctx.source.multiProfile ? legacyProfileOf(ctx.name, ctx.source.id) : null;
+    const probe = migrated?.exists ? { profile: migrated.profile }
+      : !ctx.profile && ctx.source.multiProfile ? { profile: DEFAULT_PROFILE, allowLegacyDefault: true } : {};
     try {
       const caps = await run(ctx, 'capabilities', { inputs: {} }, probe);
       return !!(caps && caps.ticketUpdates === true);

@@ -80,7 +80,7 @@ A rule that names a state moves the item to that state of its own type; a type w
 is and says so (`Not moved: Shop's Task type has no status named Resolved.`). An item already Completed or Removed stays.
 A move Azure refuses reads `Not moved: Azure Boards refused the move to Closed: <Azure's message>.`
 
-**GitHub Issues.** Three statuses: Open, Closed (as completed) and Closed as not planned. Any Done status closes an open
+**GitHub Issues.** One connection per server (github.com, `<name>.ghe.com` or a GitHub Enterprise Server), each with its own rules. Three statuses: Open, Closed (as completed) and Closed as not planned. Any Done status closes an open
 issue as completed; a closed issue stays as it is, so one closed as not planned is never turned into a completed one. A rule
 may also close as not planned, or reopen (Open). GitHub Projects' own Status fields are not used. A move GitHub refuses reads
 `Not moved: GitHub refused the move to Closed: <GitHub's message>.`
@@ -101,13 +101,13 @@ nothing changes until you save. After that, the old setting reads "Moved to Tick
 
 ## Where it is stored
 
-`<Worca home>/plugins/<plugin>/data/ticket-updates.json`, per connection (profile). Removing a profile removes its Ticket
+`<Worca home>/plugins/<plugin>/data/ticket-updates.json`, per connection (profile). GitHub Issues' first connection, `github.com`, is made from the settings and rules saved before connections existed. Removing a profile removes its Ticket
 updates; uninstalling a plugin keeps them, purging removes them. With the flag off the file is kept, so turning the flag on
 again restores the rules.
 
 ## For plugin authors
 
 The plugin contract (`listStatuses`, `legacyMove`, `reportResult`'s `move`) is in the creating-plugins skill and in
-`plugin-api.mjs`. The plugin API stays 5: a plugin without these keeps its old behaviour. A project key may hold one `/`
+`plugin-api.mjs`. These keys need no new API level (level 6 only adds the profile migration of GitHub Issues): a plugin without these keeps its old behaviour. A project key may hold one `/`
 (GitHub's `owner/repo`), each part 1 to 100 characters and never `.` or `..`; control characters, `\`, `?`, `#` and `%` are
 refused.

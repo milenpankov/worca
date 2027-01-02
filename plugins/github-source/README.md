@@ -7,6 +7,35 @@ back as an issue comment (optionally closing the issue).
 
     worca plugin install github-source
 
+## Connections
+
+Each connection (profile) reads one server: github.com, a `<name>.ghe.com` tenant, or a GitHub Enterprise Server. Add one
+per server in Marketplace › Installed › GitHub Issues › Profiles. A connection has its own server, token and
+**Close issue on completion**, and keeps its own cache and login. It needs a Worca with plugin API 6.
+
+Worca creates a **github.com** connection (id `github-com`) from the values you saved before, once, when this version is
+installed or updated, or at the next start. Runs, schedules and chat cards saved earlier use it. If you delete it, it is not
+brought back, and something saved for it says so instead of using another connection: add a connection with the id `github-com`
+or start it again with another one.
+
+## Server
+
+Type the server only: `github.com`, `example.ghe.com` or `github.example.com`. `https://` and a trailing `/` are accepted and
+dropped; `www.github.com` and `api.github.com` mean `github.com`; a port is kept. Refused, with the reason under the field:
+`http://`, a user name, a path such as `/api/v3`, a query and a fragment. The API address follows from it:
+
+| Server | API |
+|---|---|
+| `github.com` | `https://api.github.com` |
+| `<name>.ghe.com` | `https://api.<name>.ghe.com` |
+| anything else (GitHub Enterprise Server) | `https://<server>/api/v3` |
+
+An issue link pasted into the search box must be on the connection's server; a link on another server is refused with the
+name of that server. Change the token when you change the server: the old token would go to the new address.
+
+If a server cannot be found or does not answer, the message names it and suggests the VPN or a proxy (`HTTPS_PROXY`). For a
+certificate your computer does not trust, point `NODE_EXTRA_CA_CERTS` at your company's CA file.
+
 ## Auth
 
 The `token` config field is **optional** (stored in
@@ -15,31 +44,33 @@ DB). Any of:
 
 1. A fine-grained PAT with **Issues: Read and write** + **Metadata: Read-only**
    on the repos you want to pull from (github.com/settings/personal-access-tokens).
-2. Environment indirection — set the field value to `{"$env":"GH_TOKEN"}` and
+2. Environment indirection for a hand-edited `secrets.json` — set the value to `{"$env":"GH_TOKEN"}` and
    export `GH_TOKEN` in the worca server's environment; the token never touches disk.
-3. Leave it blank. The connector then runs `gh auth token` and uses whatever
-   account the GitHub CLI is logged in as — the same identity the `gh` CLI
-   uses on this machine. It works under the connector's scrubbed env because
+3. Leave it blank. The connector then runs `gh auth token --hostname <this connection's server>` and uses the account the
+   GitHub CLI is logged in as for that server. It works under the connector's scrubbed env because
    `PATH` finds the binary and `HOME` finds `~/.config/gh` (and the OS keyring).
+
+A token is sent only to its own connection's API. A redirect inside that API (a renamed or transferred repository) is
+followed; a redirect to any other address is refused and the token stays where it is.
 
 Blank is the least setup and the **most** privilege: a `gh auth login` token
 typically carries `repo`, `workflow`, `read:org` and `gist` across every repo
 your account can reach, where option 1 grants Issues on named repos only. Prefer
-a PAT wherever the extra scope matters. Blank also means one identity for all
-profiles — two profiles pointed at different accounts each need their own token.
+a PAT wherever the extra scope matters. Log in with `gh auth login --hostname <server>` for each server you use.
 
-If the CLI is missing or logged out, ops fail with an `auth` error naming `gh`'s
-own stderr; nothing silently falls through to an anonymous request.
+If the CLI is missing or has no login for the server, ops fail with an `auth` error naming the server; nothing silently
+falls through to an anonymous request or to another server's login.
 
 Verify with "Test connection" in the settings UI, or:
 
-    worca plugin exec github-source github validateConfig
+    worca plugin exec github-source github validateConfig --profile github-com
 
 ## Config
 
 | key | type | default | meaning |
 |---|---|---|---|
-| token | secret text | — | GitHub token; blank falls back to `gh auth token` (see Auth) |
+| server | text | github.com | the server this connection reads (see Server) |
+| token | secret text | — | GitHub token; blank falls back to `gh auth token --hostname <server>` (see Auth) |
 | closeOnComplete | select yes/no | no | the old setting: once **Ticket updates** is saved (Labs flag `ticketUpdates`), Worca no longer uses it. Until then: close the issue (`state_reason: completed`) when a run finishes successfully |
 
 ## Ticket updates
@@ -74,7 +105,7 @@ the task browser searches titles client-side.
 
 Pasting an issue reference into the search box skips the Filter and fetches
 that one issue, whatever its state or assignee: a full URL
-(`https://github.com/owner/repo/issues/123`), `owner/repo#123`, or `#123` /
+(`https://github.com/owner/repo/issues/123`, on the connection's server), `owner/repo#123`, or `#123` /
 `123` against the selected repo. A pull request or a missing issue shows no
 results.
 

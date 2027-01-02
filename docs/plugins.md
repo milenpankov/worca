@@ -93,6 +93,8 @@ issue or work item when the run succeeds. Ask Worca can also find a ticket and p
 A source that shares attachments (Jira does) copies the ticket's files into the run: up to 20, 25 MB each, 100 MB in
 all. Any it could not copy are named in the run log and at the end of the task.
 
+A GitHub Issues connection reads one server: github.com, a `<name>.ghe.com` tenant or a GitHub Enterprise Server. Add one connection per server, each with its own token (or the `gh` login for that server). It needs a Worca with plugin API 6; an older Worca keeps the version it has and refuses the update.
+
 See [GitHub Issues](../plugins/github-source/README.md), [Azure Boards](azure-devops.md) and
 [Jira](../plugins/jira-source/README.md).
 

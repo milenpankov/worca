@@ -69,7 +69,60 @@ function files(name) {
     state: join(dir, 'state.json'),
     profiles: join(dir, 'profiles.json'),
     ticketUpdates: join(dir, 'ticket-updates.json'),
+    marks: join(dir, 'migrations.json'),
   };
+}
+
+export function readPluginMarks(name) {
+  return readJsonFileSync(files(name).marks, {}, { accept: 'record' });
+}
+
+export function writePluginMark(name, key, value) {
+  const file = files(name).marks;
+  writeJsonAtomic(file, { ...readJsonToChange(file), [key]: value });
+}
+
+export async function adoptDefaultBucket(name, profile, { log = () => {}, stillNeeded = () => true } = {}) {
+  const pid = profileId(profile);
+  if (pid === DEFAULT_PROFILE) throw new Error(`profile id "${DEFAULT_PROFILE}" is reserved`);
+  const f = files(name);
+  const copied = [];
+  const fresh = (file) => {
+    const all = readBuckets(file, TO_CHANGE);
+    const from = all[DEFAULT_PROFILE];
+    return !(pid in all) && isObj(from) && Object.keys(from).length ? { all, from } : null;
+  };
+  for (const [label, file] of [['config', f.config], ['state', f.state], ['ticketUpdates', f.ticketUpdates]]) {
+    const hit = fresh(file);
+    if (!hit) continue;
+    writeBucket(file, pid, structuredClone(hit.from));
+    copied.push(label);
+  }
+  const raw = rawText(f.secrets);
+  const hit = fresh(f.secrets);
+  if (hit) {
+    const bag = structuredClone(hit.from);
+    const refs = bucketRefs(name, DEFAULT_PROFILE, bag);
+    if (refs.length) {
+      const vault = await storeVault();
+      let resealed = refs.map(() => null);
+      if (vault) {
+        resealed = await vault.copyStoreRefs('plugin', refs.map((r) => ({ ref: r.ref, field: r.field, to: secretField(name, pid, r.key) })));
+      }
+      if (!stillNeeded()) return { copied, stale: true };
+      refs.forEach((r, i) => {
+        if (resealed[i]) bag[r.key] = resealed[i];
+        else {
+          delete bag[r.key];
+          log(`plugin ${name}: the stored ${r.key} could not be carried to profile ${pid}; it is left blank`);
+        }
+      });
+    }
+    hit.all[pid] = bag;
+    if (writeUnlessStale(f.secrets, hit.all, raw)) copied.push('secrets');
+    else if (!fresh(f.secrets)) copied.push('secrets');
+  }
+  return { copied };
 }
 
 export function configStamp(name) {

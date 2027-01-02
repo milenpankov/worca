@@ -65,7 +65,7 @@ Only `name` is required. Unknown fields are warnings (errors under `--strict`).
 |---|---|
 | `name` | kebab-case, ≤64 chars, machine-unique, used as a dir name |
 | `version` | optional — absent means the pinned SHA **is** the version; the Marketplace offers an update only when the marketplace lists a higher `x.y.z` on the branch your install follows |
-| `engines.worca-cc-api` | `">=4 <5"` (what `plugin init` writes); `">=5 <6"` to ship MCP servers. Integer host API. Unparseable → fails closed, won't install. Host APIs are a SET ([1, 2, 3, 4, 5]); the highest version your range admits is **negotiated**, and that is what decides which features you get. API 3 adds meta v2 sidecars and v2 graph templates; **API 4 honours an agent's `ask.forms`**; **API 5 honours the manifest's `mcpServers`** |
+| `engines.worca-cc-api` | `">=4 <5"` (what `plugin init` writes); `">=5 <6"` to ship MCP servers. Integer host API. Unparseable → fails closed, won't install. Host APIs are a SET ([1, 2, 3, 4, 5, 6]); the highest version your range admits is **negotiated**, and that is what decides which features you get. API 3 adds meta v2 sidecars and v2 graph templates; **API 4 honours an agent's `ask.forms`**; **API 5 honours the manifest's `mcpServers`**; **API 6 marks a host that migrates a single-profile source into a named profile** (core table in `src/core/legacy-profiles.mjs`; github-source needs it, and an older Worca refuses such a manifest) |
 | `setup.node` | `true` → `npm ci --ignore-scripts --omit=dev` at install. **Lockfile mandatory** |
 | `setup.python` | only `"pyproject"` → `uv sync`. Worca CC never *runs* python; your JS spawns it |
 | `taskSources[].id` | kebab-case |
@@ -725,8 +725,8 @@ device names (`con`, `nul`, `com1`, …).
 ## The example worth reading
 
 `plugins/github-source/` — a complete, zero-dependency GitHub Issues source:
-ETag revalidation via `ctx.state`, `remote-select` repo picker, a filter micro-syntax,
-`{"$env":"GH_TOKEN"}` token config, and write-back that comments and optionally closes the issue.
+ETag revalidation via `ctx.state`, one profile per server (`multiProfile`, a `server` field, per-host `gh auth token --hostname`, redirects kept inside its own API), `remote-select` repo picker, a filter micro-syntax,
+and write-back that comments and optionally closes the issue.
 Copy its shape for a plain HTTP-API source.
 
 Patterns it doesn't show, for connectors that need them: with `multiProfile`, key any

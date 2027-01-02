@@ -19,6 +19,7 @@ import {
 } from '../core/projects.mjs';
 import { projectKey } from '../core/store.mjs';
 import { getDb } from '../core/db.mjs';
+import { ensureLegacyProfiles } from '../core/legacy-profiles.mjs';
 import { effectiveDebugSpawn, migrateCorporateProxyFlag, migrateSecretVaultFlag, readinessIgnore, tightenSettingsFileMode, warnSettingsProblem } from '../core/settings.mjs';
 import { flagArgs } from './args.mjs';
 import { resumeRun } from './resume.mjs';
@@ -612,6 +613,7 @@ async function main() {
   warnSettingsProblem();
   await migrateCorporateProxyFlag();
   await migrateSecretVaultFlag();
+  await ensureLegacyProfiles();
   const startsVault = command.primesVault;
   if (startsVault) {
     const { startSecretVault, vaultFilePresent } = await import('../core/secrets/flag.mjs');

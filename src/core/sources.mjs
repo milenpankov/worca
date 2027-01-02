@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { callSource } from './plugin-shim.mjs';
+import { LegacyProfileGone, profileForSaved } from './legacy-profiles.mjs';
 import { enabledPlugins } from './plugins-lock.mjs';
 import { listProfiles, DEFAULT_PROFILE } from './plugin-config.mjs';
 import { pluginManifest } from './plugin-manifest-read.mjs';
@@ -108,9 +109,13 @@ export async function resolveTaskInput(source, { projectDir } = {}) {
   }
 
   if (type === 'plugin') {
+    const profile = await profileForSaved(src).catch((err) => {
+      if (err instanceof LegacyProfileGone) throw new Error(err.message);
+      throw err;
+    }) || src.profile;
     const task = await callSource({
       plugin: src.plugin, sourceId: src.sourceId, op: 'getTask',
-      args: { id: src.taskId }, profile: src.profile,
+      args: { id: src.taskId }, profile,
     });
     if (!task) {
       throw new Error(`task-source ${src.plugin}/${src.sourceId}: task "${src.taskId}" not found`);
@@ -122,7 +127,7 @@ export async function resolveTaskInput(source, { projectDir } = {}) {
         plugin: src.plugin,
         sourceId: src.sourceId,
         taskId: src.taskId,
-        profile: src.profile || null,
+        profile: profile || null,
         inputs: src.inputs && typeof src.inputs === 'object' ? src.inputs : null,
         url: task.url ?? null,
         title: task.title ?? null,
@@ -212,7 +217,7 @@ export async function reportResultForPipeline(pipelineRow, resultsBundle, { even
     try { ref = pipelineRow.source_ref ? JSON.parse(pipelineRow.source_ref) : null; } catch { ref = null; }
     if (!ref?.plugin || !ref?.sourceId || !ref?.taskId) return { ok: true, skipped: true };
 
-    const profile = ref.profile || null;
+    const profile = ref.profile || await profileForSaved(ref) || null;
     const allowLegacyDefault = !profile && isMultiProfileSource(ref.plugin, ref.sourceId);
     const callRef = {
       plugin: ref.plugin,

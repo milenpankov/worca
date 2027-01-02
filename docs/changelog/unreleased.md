@@ -1869,3 +1869,22 @@ Chips: Runs · Pull requests
 Pull requests (add each number when it opens):
 
 - A run's PR follows its branch's upstream (#1962)
+
+## GitHub Issues from several servers
+
+**GitHub Issues can now read github.com and one or more GitHub Enterprise Servers at once.** Add a connection per server in
+Marketplace › Installed › GitHub Issues › Profiles: its server, its own token (or the `gh` login for that server) and its
+own **Close issue on completion**. A token is sent only to its own server's API, and an issue link on another server is
+refused. If a server cannot be reached, the message names it and points to the VPN, a proxy or a company certificate.
+
+Nothing to do for what you have: a **github.com** connection is made from your saved settings, and runs, schedules and chat
+cards saved earlier use it. If you delete it, nothing takes its place. The new plugin version needs Worca with plugin API 6:
+an older Worca keeps the version it has and no longer offers the update.
+
+Chips: Task sources · Plugins
+
+Read it: [GitHub Issues](../../plugins/github-source/README.md)
+
+Pull requests (add each number when it opens):
+
+- GitHub Issues from several servers

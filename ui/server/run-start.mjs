@@ -17,6 +17,7 @@ import { gitState } from '../../src/core/git-available.mjs';
 import { DEFAULT_WORKFLOW_ID, capabilitiesOf } from '../../src/core/graph/builtin-workflows.mjs';
 import { defaultGuardrailSetId } from '../../src/core/guardrail-store.mjs';
 import { callerStartOrigin, resolveIdentity, sharedNameOf } from '../../src/core/identity.mjs';
+import { LegacyProfileGone, profileForSaved } from '../../src/core/legacy-profiles.mjs';
 import { listProfileIds } from '../../src/core/plugin-config.mjs';
 import { checkRunPrBody } from '../../src/core/pr-auto.mjs';
 import { CLAUDE_SIGNED_OUT_CODE, CLAUDE_SIGNED_OUT_MESSAGE } from '../../src/core/preflight.mjs';
@@ -208,6 +209,14 @@ async function readStart(asked, origin) {
     const m = ctx.readInstalledManifest(source.plugin);
     const ts = m && (m.taskSources || []).find((s) => s.id === source.sourceId);
     if (ts && ts.multiProfile) {
+      if (!source.profile) {
+        try {
+          source.profile = await profileForSaved(source) || source.profile;
+        } catch (err) {
+          if (err instanceof LegacyProfileGone) return bad(err.message);
+          throw err;
+        }
+      }
       if (!source.profile) {
         return bad(`source.profile is required: task source "${source.sourceId}" has per-profile configuration`);
       }

@@ -1,23 +1,31 @@
 {
   "name": "github-source",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Pull tasks from GitHub Issues, write results back",
   "author": "Denislav Prinov",
   "homepage": "https://github.com/denislavprinov/maestro",
   "license": "MIT",
-  "engines": { "worca-cc-api": ">=1 <2" },
+  "engines": { "worca-cc-api": ">=6 <7" },
   "taskSources": [
     {
       "id": "github",
       "displayName": "GitHub Issues",
+      "multiProfile": true,
       "module": "./connector/index.mjs",
       "configSchema": [
+        {
+          "key": "server",
+          "type": "text",
+          "label": "Server",
+          "default": "github.com",
+          "help": "github.com, <name>.ghe.com, or your GitHub Enterprise Server's address such as github.example.com. https only"
+        },
         {
           "key": "token",
           "type": "text",
           "secret": true,
           "label": "GitHub token",
-          "help": "Optional. Fine-grained PAT (Issues R/W + Metadata R) or {\"$env\":\"GH_TOKEN\"}. Leave blank to use the account the `gh` CLI is logged in as — note that token's scopes are usually far broader than this plugin needs"
+          "help": "Optional. Fine-grained PAT (Issues R/W + Metadata R). Leave blank to use the account the `gh` CLI is logged in as for this server (`gh auth token --hostname <server>`) — note that token's scopes are usually far broader than this plugin needs"
         },
         {
           "key": "closeOnComplete",

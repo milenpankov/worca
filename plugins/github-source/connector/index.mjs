@@ -1,5 +1,6 @@
-import { ghFetch } from './github-api.mjs';
+import { createClient, ghFetch } from './github-api.mjs';
 import { ghAuthToken } from './gh-cli.mjs';
+import { parseServer } from './server.mjs';
 
 const PER_PAGE = 30;
 
@@ -46,10 +47,16 @@ export function parseFilter(filter) {
   return q;
 }
 
-export function parseIssueRef(search, selectedRepo) {
+export function parseIssueRef(search, selectedRepo, host = 'github.com') {
   const s = String(search || '').trim();
-  let m = /^(?:https?:\/\/)?(?:www\.)?github\.com\/([^\s/#?]+\/[^\s/#?]+)\/(?:issues|pull)\/(\d+)(?:[/?#]\S*)?$/i.exec(s);
-  if (m) return { repo: m[1], number: Number(m[2]) };
+  let m = /^(?:https?:\/\/)?([^\s/#?]+\.[^\s/#?]+)\/([^\s/#?]+\/[^\s/#?]+)\/(?:issues|pull)\/(\d+)(?:[/?#]\S*)?$/i.exec(s);
+  if (m) {
+    const linkHost = m[1].toLowerCase() === 'www.github.com' ? 'github.com' : m[1].toLowerCase();
+    if (linkHost !== host) {
+      throw Object.assign(new Error(`That link is on ${linkHost}, but this connection reads ${host}. Pick the connection for ${linkHost}`), { kind: 'plugin' });
+    }
+    return { repo: m[2], number: Number(m[3]) };
+  }
   m = /^([^\s#/]+\/[^\s#/]+)#(\d+)$/.exec(s);
   if (m) return { repo: m[1], number: Number(m[2]) };
   m = /^#?(\d+)$/.exec(s);
@@ -70,22 +77,28 @@ function toSummary(repo, it) {
 
 export default function createTaskSource(ctx, deps = {}) {
   const resolveToken = deps.ghAuthToken || ghAuthToken;
+  let server = null;
+  const serverOf = () => (server ??= parseServer(ctx.config?.server));
   let token = String(ctx.config?.token || '') || null;
-  const gh = {
+  let gh = null;
+  const client = () => (gh ??= createClient({
+    ...serverOf(),
     fetch: deps.fetch || globalThis.fetch,
-    get token() { return token ?? (token = resolveToken()); },
-  };
+    token: () => token ?? (token = resolveToken(serverOf().host)),
+  }));
+  const api = (path, init) => ghFetch(client(), path, init);
+  const stateKey = (kind, repo) => `${kind}@${serverOf().apiBase}${repo === undefined ? '' : `@${repo}`}`;
   const closeOnComplete = toBool(ctx.config?.closeOnComplete);
 
   async function login() {
-    const cached = await ctx.state.get('login');
+    const cached = await ctx.state.get(stateKey('login'));
     if (cached) return cached;
-    const { json } = await ghFetch(gh, '/user');
-    await ctx.state.set('login', json.login);
+    const { json } = await api('/user');
+    await ctx.state.set(stateKey('login'), json.login);
     return json.login;
   }
 
-  const repoList = async () => (await ghFetch(gh, '/user/repos?per_page=100&sort=updated')).json;
+  const repoList = async () => (await api('/user/repos?per_page=100&sort=updated')).json;
 
   const githubSaid = (e) => (String(e?.detail || '').trim() || 'GitHub gave no reason').replace(/\.+$/, '');
   // Why: A returned line is final and a throw can be retried, so an outage or a rate limit must throw.
@@ -95,12 +108,12 @@ export default function createTaskSource(ctx, deps = {}) {
     const none = { note: '', moved: null };
     const want = move.category === 'done' ? 'completed' : (typeof move.status === 'string' ? move.status.trim() : '');
     if (move.none === true || !want) return none;
-    const now = statusOf((await ghFetch(gh, `/repos/${repo}/issues/${number}`)).json);
+    const now = statusOf((await api(`/repos/${repo}/issues/${number}`)).json);
     if (move.category === 'done' ? now.value !== 'open' : now.value === want) return { ...none, note: `Already in ${now.label}.` };
     const to = STATUSES.find((s) => s.value === want);
     if (!to) return { ...none, note: `Not moved: ${repo} has no status named ${move.name || want} any more.` };
     try {
-      await ghFetch(gh, `/repos/${repo}/issues/${number}`, { method: 'PATCH',
+      await api(`/repos/${repo}/issues/${number}`, { method: 'PATCH',
         body: to.value === 'open' ? { state: 'open' } : { state: 'closed', state_reason: to.value } });
     } catch (e) {
       if (refusedMove(e)) return { ...none, note: `Not moved: GitHub refused the move to ${to.label}: ${githubSaid(e)}.` };
@@ -112,10 +125,11 @@ export default function createTaskSource(ctx, deps = {}) {
   return {
     async validateConfig() {
       try {
-        const { json } = await ghFetch(gh, '/user');
-        await ctx.state.set('login', json.login);
-        return { ok: true, identity: json.login };
+        const { json } = await api('/user');
+        await ctx.state.set(stateKey('login'), json.login);
+        return { ok: true, identity: `${json.login} on ${serverOf().host}` };
       } catch (e) {
+        if (e.field === 'server' || e.kind === 'network') return { ok: false, errors: [{ field: 'server', message: e.message }] };
         if (e.kind === 'auth') return { ok: false, errors: [{ field: 'token', message: e.message }] };
         throw e;
       }
@@ -131,11 +145,11 @@ export default function createTaskSource(ctx, deps = {}) {
 
     async listTasks({ inputs = {}, search, cursor } = {}) {
       const repo = String(inputs.repo || '');
-      const ref = parseIssueRef(search, repo);
+      const ref = parseIssueRef(search, repo, serverOf().host);
       if (ref) {
         let it;
         try {
-          it = (await ghFetch(gh, `/repos/${ref.repo}/issues/${ref.number}`)).json;
+          it = (await api(`/repos/${ref.repo}/issues/${ref.number}`)).json;
         } catch (e) {
           if (e.status === 404 || e.status === 410) return { tasks: [] };
           throw e;
@@ -150,14 +164,14 @@ export default function createTaskSource(ctx, deps = {}) {
       if (f.labels.length) params.set('labels', f.labels.join(','));
       const path = `/repos/${repo}/issues?${params}`;
 
-      const etagKey = `etag:${repo}`;
-      const cacheKey = `cache:${repo}`;
+      const etagKey = stateKey('etag', repo);
+      const cacheKey = stateKey('cache', repo);
       const reqHeaders = {};
       if (page === 1) {
         const etag = await ctx.state.get(etagKey);
         if (etag) reqHeaders['if-none-match'] = etag;
       }
-      const res = await ghFetch(gh, path, { headers: reqHeaders });
+      const res = await api(path, { headers: reqHeaders });
       let items;
       if (res.status === 304) {
         items = JSON.parse((await ctx.state.get(cacheKey)) || '[]');
@@ -178,8 +192,8 @@ export default function createTaskSource(ctx, deps = {}) {
 
     async getTask(id) {
       const { repo, number } = parseId(id);
-      const issue = (await ghFetch(gh, `/repos/${repo}/issues/${number}`)).json;
-      const comments = (await ghFetch(gh, `/repos/${repo}/issues/${number}/comments?per_page=50`)).json;
+      const issue = (await api(`/repos/${repo}/issues/${number}`)).json;
+      const comments = (await api(`/repos/${repo}/issues/${number}/comments?per_page=50`)).json;
       let body = issue.body || '';
       if (comments.length) {
         body += '\n\n## Comments\n';
@@ -209,13 +223,13 @@ export default function createTaskSource(ctx, deps = {}) {
       }
       if (move && typeof move === 'object') {
         const out = await applyMove(repo, number, move);
-        await ghFetch(gh, `/repos/${repo}/issues/${number}/comments`, { method: 'POST',
+        await api(`/repos/${repo}/issues/${number}/comments`, { method: 'POST',
           body: { body: out.note ? `${body.replace(/\s+$/, '')}\n\n${out.note}` : body } });
         return { commented: true, moved: out.moved, note: out.note };
       }
-      await ghFetch(gh, `/repos/${repo}/issues/${number}/comments`, { method: 'POST', body: { body } });
+      await api(`/repos/${repo}/issues/${number}/comments`, { method: 'POST', body: { body } });
       if (status === 'completed' && closeOnComplete) {
-        await ghFetch(gh, `/repos/${repo}/issues/${number}`, {
+        await api(`/repos/${repo}/issues/${number}`, {
           method: 'PATCH',
           body: { state: 'closed', state_reason: 'completed' },
         });

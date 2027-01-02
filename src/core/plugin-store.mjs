@@ -22,6 +22,7 @@ import {
   importPluginWorkflows, readPluginWorkflows, removePluginWorkflows,
   referencedPluginAgents, referencedPluginScripts, pluginWorkflowPins,
 } from './plugin-workflows.mjs';
+import { ensureLegacyProfile } from './legacy-profiles.mjs';
 import { loadAgentRegistry } from './agent-registry.mjs';
 import { loadScriptRegistry } from './script-registry.mjs';
 import { normalizeCases } from '../shared/graph/script-cases.mjs';
@@ -516,6 +517,7 @@ async function installPluginNow({ repoUrl, subdir = '', name, sha, marketplace }
       ...(ref ? { ref } : {}),
     };
     writePluginsLock(fresh);
+    await migrateLegacyProfile(name);
     let workflowSkips = null;
     try {
       const wf = await importPluginWorkflows(name, versionDir);
@@ -533,6 +535,14 @@ async function installPluginNow({ repoUrl, subdir = '', name, sha, marketplace }
     if (refused) dropOwnVersion(name, versionDir);
     else cleanupFailedVersion(name, versionDir, prevCurrent);
     throw err;
+  }
+}
+
+async function migrateLegacyProfile(name) {
+  try {
+    await ensureLegacyProfile(name);
+  } catch (err) {
+    console.warn(`[plugin-store] ${name}: legacy profile not created yet (${err?.message || err}); will retry`);
   }
 }
 
@@ -586,6 +596,7 @@ async function updatePluginNow(name, { exec = defaultExec, expectSha = null } = 
     };
     writePluginsLock(fresh);
     gcVersions(name, [sha7, current.pinnedSha.slice(0, 7)]);
+    await migrateLegacyProfile(name);
     let workflowSkips = null;
     try {
       const wf = await importPluginWorkflows(name, versionDir);
@@ -910,6 +921,7 @@ export async function linkPlugin(name, absDir) {
     installedAt: new Date().toISOString(), linked: true,
   };
   writePluginsLock(lock);
+  await migrateLegacyProfile(name);
   await assignPluginBases(name, v.manifest.mcpServers);
   let workflows = { imported: [], skipped: [] };
   try {
